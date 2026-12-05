@@ -44,8 +44,8 @@ func TestRenderFragment_gpsWithPPS(t *testing.T) {
 		"# Role: gps\n\n" +
 		"keys /var/etc/ntp.keys\n" +
 		"trustedkey 1\n\n" +
-		"# gpsd shared memory: SHM(0) NMEA, SHM(1) PPS\n" +
-		"server 127.127.28.0 minpoll 4 maxpoll 4\n" +
+		"# gpsd shared memory: SHM(0) NMEA (noselect: PPS carries the time), SHM(1) PPS\n" +
+		"server 127.127.28.0 minpoll 4 maxpoll 4 noselect\n" +
 		"fudge 127.127.28.0 time1 0.000 refid GPS\n" +
 		"server 127.127.28.1 minpoll 4 maxpoll 4 prefer\n" +
 		"fudge 127.127.28.1 refid PPS\n\n" +
@@ -67,8 +67,8 @@ func TestRenderFragment_variants(t *testing.T) {
 		{
 			name:          "gps without pps has only the NMEA refclock",
 			params:        timesync.Params{Role: timesync.RoleGPS, Subnet: mustSubnet(t, "10.41.0.0/16")},
-			contains:      []string{"server 127.127.28.0 ", "broadcast 10.41.255.255 key 1 minpoll 6\n"},
-			notContains:   []string{"127.127.28.1", "PPS"},
+			contains:      []string{"server 127.127.28.0 minpoll 4 maxpoll 4\n", "broadcast 10.41.255.255 key 1 minpoll 6\n"},
+			notContains:   []string{"127.127.28.1", "PPS", "noselect"},
 			wantBroadcast: true,
 		},
 		{

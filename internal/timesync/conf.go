@@ -131,16 +131,23 @@ func RenderFragment(p Params) ([]byte, error) {
 }
 
 // writeRefclocks adds the gpsd shared-memory refclocks: SHM(0) NMEA and,
-// when a PPS source exists, SHM(1) PPS marked prefer.
+// when a PPS source exists, SHM(1) PPS marked prefer. With PPS present the
+// NMEA refclock is noselect: NMEA arrives tens to hundreds of milliseconds
+// late, and with only two sources ntpd's intersection algorithm finds no
+// majority and marks both falsetickers, so the node never syncs. NMEA stays
+// configured so its reachability still shows in the status page.
 func writeRefclocks(b *strings.Builder, pps bool) {
 	header := "# gpsd shared memory: SHM(0) NMEA\n"
+	nmeaSelect := ""
+
 	if pps {
-		header = "# gpsd shared memory: SHM(0) NMEA, SHM(1) PPS\n"
+		header = "# gpsd shared memory: SHM(0) NMEA (noselect: PPS carries the time), SHM(1) PPS\n"
+		nmeaSelect = " noselect"
 	}
 
 	b.WriteString(header)
 
-	fmt.Fprintf(b, "server 127.127.28.0 minpoll %d maxpoll %d\n", refclockPoll, refclockPoll)
+	fmt.Fprintf(b, "server 127.127.28.0 minpoll %d maxpoll %d%s\n", refclockPoll, refclockPoll, nmeaSelect)
 	b.WriteString("fudge 127.127.28.0 time1 0.000 refid GPS\n")
 
 	if pps {
