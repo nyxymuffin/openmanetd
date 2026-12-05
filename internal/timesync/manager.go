@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"net"
 	"strings"
 	"sync"
@@ -87,11 +88,19 @@ type Deps struct {
 	// PPSReach returns the reach register of ntpd's PPS refclock, and false
 	// when ntpd does not answer or has no PPS refclock; nil skips the check.
 	PPSReach func(ctx context.Context) (uint8, bool)
+	// NTPDStatus reads ntpd's associations for the anchor election (see
+	// anchorElection); nil turns the election off.
+	NTPDStatus func(ctx context.Context) (ControlStatus, error)
+	// Now is the clock for the anchor election; nil means time.Now.
+	Now func() time.Time
 	// Paths are the file locations; the zero value means DefaultPaths.
 	Paths Paths
 	// PPSGrace overrides how long the PPS refclock may stay unreachable;
 	// zero means ppsGrace.
 	PPSGrace time.Duration
+	// AnchorDelay overrides how long a client hears no source before it
+	// becomes the anchor; zero means anchorStartDelay plus a random jitter.
+	AnchorDelay time.Duration
 }
 
 // State is the manager's last outcome, for the status API.
@@ -105,6 +114,8 @@ type State struct {
 	Restarts   int
 	PPS        bool
 	Broadcasts bool
+	// Anchor: this node was elected the mesh time anchor (no GPS heard).
+	Anchor bool
 }
 
 // Manager keeps the ntpd key, fragment and service settings in step with
@@ -171,6 +182,8 @@ type managerStatus struct {
 	ppsDead bool
 	// noPoolLogged keeps "no DHCP pool" to one debug line.
 	noPoolLogged bool
+	// anchor is the anchor election's state.
+	anchor anchorElection
 }
 
 // NewManager returns a manager. alwaysBroadcast makes a node without GPS
@@ -189,8 +202,17 @@ func NewManager(log zerolog.Logger, deps Deps, alwaysBroadcast bool, interval ti
 		deps.PPSGrace = ppsGrace
 	}
 
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+
+	delay := deps.AnchorDelay
+	if delay <= 0 {
+		delay = anchorStartDelay + rand.N(anchorJitter) //nolint:gosec // G404: start jitter, not a secret
+	}
+
 	return &Manager{
-		log: log, deps: deps, status: &managerStatus{}, keys: &keyCache{},
+		log: log, deps: deps, status: &managerStatus{anchor: anchorElection{delay: delay}}, keys: &keyCache{},
 		interval: interval, alwaysBroadcast: alwaysBroadcast,
 	}
 }
@@ -257,6 +279,7 @@ func (m *Manager) reconcileAndRecord(ctx context.Context) {
 	if ntpdOK {
 		st.Applied = time.Now()
 		st.Broadcasts = params.Broadcasts()
+		st.Anchor = params.Role == RoleClient && params.AlwaysBroadcast
 	} else {
 		st.Applied = m.status.state.Applied
 	}
@@ -315,7 +338,7 @@ func (m *Manager) reconcile(ctx context.Context) (Params, []string, error) {
 
 	params := Params{
 		Subnet: facts.Subnet, Role: RoleClient, PPS: facts.PPS && m.ppsUsable(ctx, facts),
-		AlwaysBroadcast: m.alwaysBroadcast, KeysPath: m.deps.Paths.Keys,
+		AlwaysBroadcast: m.alwaysBroadcast || m.electAnchor(ctx, facts.GPS), KeysPath: m.deps.Paths.Keys,
 	}
 	if facts.GPS {
 		params.Role = RoleGPS
@@ -364,6 +387,44 @@ func (m *Manager) settleGPS(facts *Facts) {
 	if !facts.GPS || !facts.PPS {
 		m.status.ppsSince, m.status.ppsDead = time.Time{}, false
 	}
+}
+
+// electAnchor runs the anchor election (see anchorElection) for a client
+// without GPS and reports whether this node is the anchor. A node with
+// alwaysBroadcast set is an anchor anyway; while ntpd does not answer the
+// last decision stands.
+func (m *Manager) electAnchor(ctx context.Context, gps bool) bool {
+	if m.alwaysBroadcast || m.deps.NTPDStatus == nil {
+		return false
+	}
+
+	if gps {
+		m.status.mu.Lock()
+		m.status.anchor.reset()
+		m.status.mu.Unlock()
+
+		return false
+	}
+
+	st, err := m.deps.NTPDStatus(ctx)
+
+	m.status.mu.Lock()
+	was := m.status.anchor.active
+
+	now := was
+	if err == nil {
+		now = m.status.anchor.update(st, m.deps.Now())
+	}
+	m.status.mu.Unlock()
+
+	switch {
+	case now && !was:
+		m.log.Info().Msg("timesync: no GPS or anchor heard on the mesh; this node is now the time anchor")
+	case was && !now:
+		m.log.Info().Msg("timesync: a better time source is on the mesh; this node stops anchoring")
+	}
+
+	return now
 }
 
 // ppsUsable reports whether to configure the PPS refclock. A kernel PPS

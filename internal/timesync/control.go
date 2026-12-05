@@ -76,7 +76,9 @@ func (s SysVars) Synced() bool { return s.Leap != leapNotInSync }
 
 // PeerVars describe one ntpd association.
 type PeerVars struct {
-	SrcAddr   string
+	SrcAddr string
+	// DstAddr is this node's local address for the association.
+	DstAddr   string
 	RefID     string
 	Stratum   int
 	Selection Selection
@@ -146,7 +148,7 @@ func (c *controlConn) status() (ControlStatus, error) {
 		assoc := binary.BigEndian.Uint16(statData[i:])
 		status := statData[i+2] // high byte of the peer status word
 
-		peerData, err := c.request(opReadVar, assoc, "srcadr,stratum,refid,reach,offset,jitter")
+		peerData, err := c.request(opReadVar, assoc, "srcadr,dstadr,stratum,refid,reach,offset,jitter")
 		if err != nil {
 			return st, err
 		}
@@ -301,13 +303,9 @@ func parseSysVars(v map[string]string) SysVars {
 func parsePeerVars(assoc uint16, status byte, v map[string]string) PeerVars {
 	reach, _ := strconv.ParseUint(v["reach"], 0, 8) // ntpd sends hex ("0xff"); ntpq shows it as octal. Bad text means 0
 
-	srcadr := v["srcadr"]
-	if host, _, err := net.SplitHostPort(srcadr); err == nil {
-		srcadr = host
-	}
-
 	return PeerVars{
-		SrcAddr:   srcadr,
+		SrcAddr:   stripPort(v["srcadr"]),
+		DstAddr:   stripPort(v["dstadr"]),
 		RefID:     v["refid"],
 		Stratum:   atoi(v["stratum"], 16),
 		OffsetMS:  atof(v["offset"]),
@@ -319,6 +317,15 @@ func parsePeerVars(assoc uint16, status byte, v map[string]string) PeerVars {
 		Reachable: status&peerStatusReach != 0,
 		Broadcast: status&peerStatusBroadcast != 0,
 	}
+}
+
+// stripPort drops a ":port" suffix some ntpd versions add to addresses.
+func stripPort(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+
+	return addr
 }
 
 func atoi(s string, def int) int {

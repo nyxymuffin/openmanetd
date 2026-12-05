@@ -93,6 +93,7 @@ func NodeDeps(opts NodeOptions) (Deps, error) {
 		EnsureDHCP:   func() (bool, error) { return EnsureDHCPNTPOption(reader, section) },
 		ReloadDHCP:   func(ctx context.Context) error { return runService(ctx, dnsmasqService, "reload") },
 		PPSReach:     ppsReach,
+		NTPDStatus:   func(ctx context.Context) (ControlStatus, error) { return QueryControl(ctx, DefaultControlAddr) },
 	}, nil
 }
 

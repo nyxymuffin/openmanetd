@@ -131,7 +131,7 @@ func meshClientNTPD() *fakeNTPD {
 			// listener); 0x3e = authentic|reach|broadcast, sel 6 (system peer).
 			{1, 0}:     readStat([2]uint16{40122, 0x0811}, [2]uint16{40123, 0x3e14}),
 			{2, 40122}: []byte(`srcadr=10.41.255.255, stratum=16, refid="INIT", reach=0x0, offset=0.000000, jitter=0.000000`),
-			{2, 40123}: []byte("srcadr=10.41.0.1, stratum=1, refid=PPS, reach=0x3e, offset=-1.286040, jitter=0.954"),
+			{2, 40123}: []byte("srcadr=10.41.0.1, dstadr=10.41.0.4, stratum=1, refid=PPS, reach=0x3e, offset=-1.286040, jitter=0.954"),
 		},
 	}
 }
@@ -157,6 +157,8 @@ func TestQueryControl_meshClient(t *testing.T) {
 
 	p := st.Peers[1]
 	assert.Equal(t, "10.41.0.1", p.SrcAddr)
+	assert.Equal(t, "10.41.0.4", p.DstAddr)
+	assert.Empty(t, st.Peers[0].DstAddr, "missing dstadr stays empty")
 	assert.Equal(t, 1, p.Stratum)
 	assert.Equal(t, uint8(0o76), p.Reach)
 	assert.Equal(t, timesync.SelectionSysPeer, p.Selection)
