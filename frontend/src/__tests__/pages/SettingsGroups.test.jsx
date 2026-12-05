@@ -35,12 +35,12 @@ function randomBytes(n) {
   return crypto.getRandomValues(new Uint8Array(n));
 }
 
-async function renderWith(handlers) {
+async function renderWith(handlers, props = {}) {
   vi.resetModules();
   const transport = createRouterTransport(({ service }) => { service(GroupKeyService, handlers); });
   vi.doMock('../../services/connectClient.js', () => ({ transport }));
   const { default: SettingsGroups } = await import('../../pages/SettingsGroups.jsx');
-  return render(<SettingsGroups />);
+  return render(<SettingsGroups {...props} />);
 }
 
 beforeEach(() => vi.resetModules());
@@ -182,5 +182,26 @@ describe('SettingsGroups', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use code' }));
 
     expect(screen.getByRole('alert')).toHaveTextContent('This QR code is not an OpenMANET group key.');
+  });
+});
+
+describe('SettingsGroups share timeout', () => {
+  it('hides a shown key by itself', async () => {
+    const exportGroupKey = () => ({
+      payloadText: 'OPENMANETGK1:AAAA',
+      svg: SVG,
+      payload: { sourceHostname: 'alpha', group: { name: 'Blue', groupNumber: 1, cipherSuite: MacsecCipherSuite.GCM_AES_128 } },
+    });
+    const { container } = await renderWith(
+      { listGroupKeys: () => ({ groups: [group()] }), exportGroupKey },
+      { shareTimeoutMs: 50 },
+    );
+
+    await waitFor(() => screen.getByText('Blue'));
+    fireEvent.click(screen.getByRole('button', { name: 'Show key' }));
+    fireEvent.click(within(container.querySelector('.groups-confirm')).getByRole('button', { name: 'Show key' }));
+
+    await waitFor(() => screen.getByText('Share Group 1'));
+    await waitFor(() => expect(screen.queryByText('Share Group 1')).toBeNull());
   });
 });

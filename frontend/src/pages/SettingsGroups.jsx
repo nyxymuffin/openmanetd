@@ -8,7 +8,7 @@
 // it sits behind a confirm, and the response lives in state only until the
 // share panel closes.
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import LatSelect from '../components/LatSelect.jsx';
 import QrScanInput from '../components/QrScanInput.jsx';
@@ -34,6 +34,9 @@ import './Settings.css';
 import './SettingsGroups.css';
 
 const POLL_MS = 5000;
+
+// A shown key closes by itself so it does not stay on screen or in memory.
+const SHARE_TIMEOUT_MS = 2 * 60 * 1000;
 
 const CIPHER_OPTIONS = [
   { value: MacsecCipherSuite.UNSPECIFIED, label: 'Node default' },
@@ -136,7 +139,7 @@ function SharePanel({ shared, onClose }) {
           <div className="kv"><span className="k">Number</span><span className="v">{group.groupNumber}</span></div>
           <div className="kv"><span className="k">Cipher</span><span className="v">{cipherLabel(group.cipherSuite)}</span></div>
           <div className="kv"><span className="k">Source</span><span className="v">{shared.payload.sourceHostname || '—'}</span></div>
-          <div className="lat-alert warn">This code is the group key. Close this panel when the other radio has scanned it.</div>
+          <div className="lat-alert warn">This code is the group key. Close this panel when the other radio has scanned it; it closes by itself after 2 minutes.</div>
           <button type="button" className="lat-btn ghost" onClick={() => setShowText(s => !s)}>
             {showText ? 'Hide code text' : 'Show code text'}
           </button>
@@ -274,7 +277,7 @@ function ImportPanel({ onApplied }) {
   );
 }
 
-export default function SettingsGroups() {
+export default function SettingsGroups({ shareTimeoutMs = SHARE_TIMEOUT_MS }) {
   const [groups, setGroups] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -347,6 +350,14 @@ export default function SettingsGroups() {
     setNotice(message);
     refresh();
   }, [refresh]);
+
+  // Drop a shown key after a while, so it neither stays on screen nor
+  // lingers in memory if the operator walks away.
+  useEffect(() => {
+    if (!shared) return undefined;
+    const id = setTimeout(() => setShared(null), shareTimeoutMs);
+    return () => clearTimeout(id);
+  }, [shared, shareTimeoutMs]);
 
   if (loading) {
     return <div className="settings-loading"><div className="spinner"></div>Loading groups…</div>;
