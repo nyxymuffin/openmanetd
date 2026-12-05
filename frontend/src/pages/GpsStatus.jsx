@@ -4,6 +4,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useGnssStatus } from '../hooks/useGnssStatus.js';
+import { useTimeSyncStatus } from '../hooks/useTimeSyncStatus.js';
 import { createClient } from '@connectrpc/connect';
 import { transport } from '../services/connectClient.js';
 import { GNSSService } from '../gen/openmanet/gnss/v1/gnss_service_pb.js';
@@ -21,6 +22,16 @@ import {
   timestampToDate,
 } from '../utils/gnss.js';
 import LatSelect from '../components/LatSelect.jsx';
+import {
+  describeRole,
+  describeSource,
+  describeSync,
+  durationToMs,
+  formatMs,
+  peerName,
+  reachOctal,
+  selectionTally,
+} from '../utils/timeSync.js';
 import DataTable from '../components/DataTable.jsx';
 import './GpsStatus.css';
 
@@ -586,6 +597,103 @@ function FixQualityPanel({ position }) {
   );
 }
 
+// ── Mesh time panel ─────────────────────────────────────────────────────────
+
+const TIME_POLL_INTERVAL = 5000;
+
+export function MeshTimePanel({ status }) {
+  const sync = describeSync(status);
+  const source = describeSource(status);
+  const role = describeRole(status);
+  const offset = formatMs(durationToMs(status?.offset));
+  const jitter = formatMs(durationToMs(status?.jitter));
+  const rootDisp = formatMs(durationToMs(status?.rootDispersion));
+  const stratum = status?.ntpdReachable ? String(status.stratum) : '—';
+  const peers = useMemo(
+    () =>
+      (status?.peers ?? []).map((p) => ({
+        key: `${p.address}-${p.referenceId}`,
+        tally: selectionTally(p.selection),
+        name: peerName(p.address),
+        refid: p.referenceId || '—',
+        stratum: p.stratum,
+        reach: reachOctal(p.reach),
+        offset: formatMs(durationToMs(p.offset)),
+        auth: p.authenticated ? 'yes' : '—',
+      })),
+    [status],
+  );
+  const showPeers = status?.ntpdReachable && peers.length > 0;
+  const configError = status?.enabled ? status.configError : '';
+
+  return (
+    <div className="lat-panel col-span-3 gps-panel-time">
+      <div className="panel-head"><h3>Mesh Time</h3></div>
+      {configError && <div className="lat-alert warn">{configError}</div>}
+      <div className="gps-time-grid">
+        <div>
+          <div className="kv">
+            <span className="k">Status</span>
+            <span className={`v ${sync.cls}`}>{sync.label}</span>
+          </div>
+          <div className="kv">
+            <span className="k">Source</span>
+            <span className="v">{source}</span>
+          </div>
+          <div className="kv">
+            <span className="k">Role</span>
+            <span className="v">{role}</span>
+          </div>
+        </div>
+        <div>
+          <div className="kv">
+            <span className="k">Stratum</span>
+            <span className="v">{stratum}</span>
+          </div>
+          <div className="kv">
+            <span className="k">Offset</span>
+            <span className="v">{offset}</span>
+          </div>
+          <div className="kv">
+            <span className="k">Jitter · Root disp.</span>
+            <span className="v">{jitter} · {rootDisp}</span>
+          </div>
+        </div>
+      </div>
+      {showPeers && (
+        <div className="table-scroll">
+          <table className="lat-table">
+            <thead>
+              <tr>
+                <th aria-label="Selection" />
+                <th>Source</th>
+                <th>Ref ID</th>
+                <th>St</th>
+                <th>Reach</th>
+                <th>Offset</th>
+                <th>Auth</th>
+              </tr>
+            </thead>
+            <tbody>
+              {peers.map((p) => (
+                <tr key={p.key}>
+                  <td>{p.tally}</td>
+                  <td>{p.name}</td>
+                  <td>{p.refid}</td>
+                  <td>{p.stratum}</td>
+                  <td>{p.reach}</td>
+                  <td>{p.offset}</td>
+                  <td>{p.auth}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Output protocols panel ──────────────────────────────────────────────────
 
 function OutputProtocolsPanel({ config, onConfigChange, onSave, saving }) {
@@ -667,6 +775,7 @@ export default function GpsStatusPage() {
   // Shared with Dashboard's chip — dedupes the GNSS RPC when both pages
   // are open simultaneously.
   const status = useGnssStatus(POLL_INTERVAL);
+  const timeSync = useTimeSyncStatus(TIME_POLL_INTERVAL);
 
   // Record each new fix timestamp for the sliding-window fix rate.
   useEffect(() => {
@@ -840,6 +949,7 @@ export default function GpsStatusPage() {
         <PositionPanel position={position} mgrs={mgrs} />
         <SatelliteSnrPanel satelliteStatus={satelliteStatus} />
         <FixQualityPanel position={position} />
+        <MeshTimePanel status={timeSync} />
         <OutputProtocolsPanel
           config={config}
           onConfigChange={setConfig}
