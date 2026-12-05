@@ -96,6 +96,8 @@ const (
 	DefaultResetDBOnStart                            bool   = false
 	DefaultEnableGNSS                                bool   = false
 	DefaultGNSSSendAsNMEA                            bool   = false
+	DefaultTimeSyncEnable                            bool   = true
+	DefaultTimeSyncAlwaysBroadcast                   bool   = false
 	DefaultGNSSSendAsCoT                             bool   = false
 	DefaultGNSSCoTUID                                string = ""
 	DefaultGNSSSource                                string = "internal"
@@ -275,6 +277,8 @@ type Config struct {
 	AuthSessionMaxSize                        int
 	mu                                        sync.RWMutex
 	persistMu                                 sync.Mutex // serializes Persist*Config file I/O
+	CommsLinkAlertsRestoredAfter              time.Duration
+	CommsLinkAlertsPeerTimeout                time.Duration
 	CommsMicGain                              float32
 	AlfredDataTypeAddressReserv               bool
 	AlfredDataTypeNode                        bool
@@ -289,11 +293,11 @@ type Config struct {
 	CommsAudioAGCSet                          bool
 	CommsLinkAlertsNoPeersBlock               bool
 	CommsLinkAlertsRestoredTone               bool
-	CommsLinkAlertsRestoredAfter              time.Duration
-	CommsLinkAlertsPeerTimeout                time.Duration
 	ResetDBOnStart                            bool
 	EnableGNSS                                bool
 	GNSSSendAsNMEA                            bool
+	TimeSyncEnable                            bool
+	TimeSyncAlwaysBroadcast                   bool
 	GNSSSendAsCoT                             bool
 	DebugPprof                                bool
 	AlfredDataTypePosition                    bool
@@ -380,6 +384,18 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 		c.EnableGNSS = c.v.GetBool("gnss.enable")
 	} else {
 		c.EnableGNSS = DefaultEnableGNSS
+	}
+
+	if c.v.IsSet("timesync.enable") {
+		c.TimeSyncEnable = c.v.GetBool("timesync.enable")
+	} else {
+		c.TimeSyncEnable = DefaultTimeSyncEnable
+	}
+
+	if c.v.IsSet("timesync.alwaysBroadcast") {
+		c.TimeSyncAlwaysBroadcast = c.v.GetBool("timesync.alwaysBroadcast")
+	} else {
+		c.TimeSyncAlwaysBroadcast = DefaultTimeSyncAlwaysBroadcast
 	}
 
 	if c.v.IsSet("gnss.sendAsExternalGNSSSource.sendAsNMEA") {
@@ -1166,6 +1182,23 @@ func (c *Config) GetEnableGNSS() bool {
 	defer c.mu.RUnlock()
 
 	return c.EnableGNSS
+}
+
+// GetTimeSyncEnable returns whether openmanetd manages ntpd for mesh time sync.
+func (c *Config) GetTimeSyncEnable() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.TimeSyncEnable
+}
+
+// GetTimeSyncAlwaysBroadcast returns whether this node broadcasts mesh time
+// even without a GPS receiver, acting as the time anchor for orphan mode.
+func (c *Config) GetTimeSyncAlwaysBroadcast() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.TimeSyncAlwaysBroadcast
 }
 
 // GetGNSSSendAsNMEA returns whether to send GNSS data as NMEA.

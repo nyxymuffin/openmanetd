@@ -32,6 +32,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/system"
 	"github.com/openmanet/openmanetd/internal/sysupgrade"
 	"github.com/openmanet/openmanetd/internal/terminal"
+	"github.com/openmanet/openmanetd/internal/timesync"
 	"github.com/openmanet/openmanetd/internal/util/board"
 	"github.com/openmanet/openmanetd/internal/util/logger"
 	"github.com/openmanet/openmanetd/internal/wireless"
@@ -106,6 +107,8 @@ func Start(staticFS fs.FS) {
 			log.Fatal().Err(err).Msg("Failed to initialize GPS service")
 		}
 	}
+
+	startTimeSync(ctx, cfg)
 
 	// Initialize and start management module
 	if cfg.GetAlfredEnable() {
@@ -548,6 +551,34 @@ func startMeshNeighborsSnapshotter(
 	snap.Start(ctx)
 
 	return snap
+}
+
+// startTimeSync starts the mesh time sync manager when it is enabled. It
+// returns nil when disabled or when the mesh interface name is unusable, so
+// callers can nil-check the result.
+func startTimeSync(ctx context.Context, cfg *config.Config) *timesync.Manager {
+	log := logger.GetLogger("timesync")
+
+	if !cfg.GetTimeSyncEnable() {
+		log.Info().Msg("Mesh time sync disabled; leaving ntpd alone")
+
+		return nil
+	}
+
+	deps, err := timesync.NodeDeps(timesync.NodeOptions{
+		MeshNetInterface: cfg.GetMeshNetInterface(),
+		GNSSEnabled:      cfg.GetEnableGNSS() && board.GNSSsupoorted(),
+	})
+	if err != nil {
+		log.Error().Err(err).Msg("Mesh time sync not started")
+
+		return nil
+	}
+
+	mgr := timesync.NewManager(log, deps, cfg.GetTimeSyncAlwaysBroadcast(), timesync.DefaultInterval)
+	go mgr.Run(ctx)
+
+	return mgr
 }
 
 func resetDBOnStart(ctx context.Context, db *models.Queries, log zerolog.Logger) error {
