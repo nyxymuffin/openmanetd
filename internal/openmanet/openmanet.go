@@ -108,7 +108,7 @@ func Start(staticFS fs.FS) {
 		}
 	}
 
-	startTimeSync(ctx, cfg)
+	timeSync := startTimeSync(ctx, cfg)
 
 	// Initialize and start management module
 	if cfg.GetAlfredEnable() {
@@ -289,6 +289,7 @@ func Start(staticFS fs.FS) {
 		SessionStore:        sessionStore,
 		Authenticator:       authenticator,
 		Sysupgrade:          sysupgradeMgr,
+		TimeSync:            timeSync,
 		AuthEnabled:         cfg.GetAuthEnable(),
 		SetupUCIReader:      setupReader,
 		SetupSnapshotter:    setupSnapshotter,
@@ -554,9 +555,10 @@ func startMeshNeighborsSnapshotter(
 }
 
 // startTimeSync starts the mesh time sync manager when it is enabled. It
-// returns nil when disabled or when the mesh interface name is unusable, so
-// callers can nil-check the result.
-func startTimeSync(ctx context.Context, cfg *config.Config) *timesync.Manager {
+// returns the literal nil (not a typed nil pointer in the interface) when
+// disabled or when the mesh interface name is unusable, so the status
+// handler's nil check works.
+func startTimeSync(ctx context.Context, cfg *config.Config) handlers.TimeSyncStateProvider {
 	log := logger.GetLogger("timesync")
 
 	if !cfg.GetTimeSyncEnable() {

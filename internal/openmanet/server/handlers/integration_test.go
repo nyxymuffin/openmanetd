@@ -33,6 +33,8 @@ import (
 	services "github.com/openmanet/openmanetd/internal/api/openmanet/service/v1/servicev1connect"
 	setupv1 "github.com/openmanet/openmanetd/internal/api/openmanet/setup/v1"
 	setupconnect "github.com/openmanet/openmanetd/internal/api/openmanet/setup/v1/setupv1connect"
+	timesyncv1 "github.com/openmanet/openmanetd/internal/api/openmanet/timesync/v1"
+	timesyncconnect "github.com/openmanet/openmanetd/internal/api/openmanet/timesync/v1/timesyncv1connect"
 	wificonfigv1 "github.com/openmanet/openmanetd/internal/api/openmanet/wifi_config/v1"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/blos"
@@ -45,6 +47,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/meshjoin"
 	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/openmanet/openmanetd/internal/openmanet/server/handlers"
+	"github.com/openmanet/openmanetd/internal/timesync"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -165,6 +168,17 @@ func newTestServer(t *testing.T) *httptest.Server {
 		},
 	}, handlerOpt))
 
+	mux.Handle(timesyncconnect.NewTimeSyncServiceHandler(&handlers.TimeSyncService{
+		Log:     zerolog.Nop(),
+		Manager: &fakeTimeSyncState{state: timesync.State{Applied: time.Now(), Role: timesync.RoleGPS, PPS: true, Broadcasts: true}},
+		QueryNTPD: func(_ context.Context) (timesync.ControlStatus, error) {
+			return timesync.ControlStatus{
+				Sys:   timesync.SysVars{Stratum: 1, RefID: "PPS", SysPeer: 2},
+				Peers: []timesync.PeerVars{{AssocID: 2, SrcAddr: "127.127.28.1", RefID: "PPS", Selection: timesync.SelectionPPSPeer}},
+			}, nil
+		},
+	}, handlerOpt))
+
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -194,6 +208,23 @@ func newTestServerEnabled(t *testing.T) *httptest.Server {
 }
 
 // ── NodeService ───────────────────────────────────────────────────────────────
+
+func TestIntegration_GetTimeSyncStatus(t *testing.T) {
+	srv := newTestServer(t)
+	client := timesyncconnect.NewTimeSyncServiceClient(http.DefaultClient, srv.URL, connect.WithGRPCWeb())
+
+	resp, err := client.GetTimeSyncStatus(context.Background(), &timesyncv1.GetTimeSyncStatusRequest{})
+	require.NoError(t, err)
+
+	st := resp.GetStatus()
+	assert.True(t, st.GetEnabled())
+	assert.Equal(t, timesyncv1.TimeSyncRole_TIME_SYNC_ROLE_GPS, st.GetRole())
+	assert.True(t, st.GetBroadcasting())
+	assert.True(t, st.GetSynchronized())
+	assert.Equal(t, timesyncv1.TimeSource_TIME_SOURCE_PPS, st.GetSource())
+	require.Len(t, st.GetPeers(), 1)
+	assert.Equal(t, timesyncv1.TimeSourceSelection_TIME_SOURCE_SELECTION_PPS_PEER, st.GetPeers()[0].GetSelection())
+}
 
 func TestIntegration_ListNodes_Empty(t *testing.T) {
 	srv := newTestServer(t)

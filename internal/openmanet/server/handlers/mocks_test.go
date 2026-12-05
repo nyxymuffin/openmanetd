@@ -18,6 +18,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/database/models"
 	"github.com/openmanet/openmanetd/internal/gpsd"
+	"github.com/openmanet/openmanetd/internal/timesync"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 )
@@ -319,6 +320,23 @@ func makeStationWithRate(macStr string, signal int, tx, rx wifi.RateInfo) *wifi.
 	st.ReceiveBitrate = rx.Bitrate
 
 	return st
+}
+
+// ── fakeTimeSyncState ───────────────────────────────────────────────────────
+
+type fakeTimeSyncState struct {
+	mu    sync.Mutex
+	state timesync.State
+	calls int
+}
+
+func (f *fakeTimeSyncState) State() timesync.State {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls++
+
+	return f.state
 }
 
 // ── fakeGNSSProvider ────────────────────────────────────────────────────────
