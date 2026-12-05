@@ -12,6 +12,7 @@
 
 import { useId, useRef, useState } from 'react';
 import { decodeMeshJoinText, MeshJoinError, MESH_JOIN_ERROR_MESSAGES } from '../utils/meshJoin.js';
+import { GroupKeyError } from '../utils/groupKey.js';
 import './QrScanInput.css';
 
 // Longest edge after downscale. Enough for a phone photo of a QR code,
@@ -67,10 +68,20 @@ export async function decodeImageFile(file) {
 
 function messageFor(err) {
   if (err instanceof MeshJoinError) return MESH_JOIN_ERROR_MESSAGES[err.code] ?? err.message;
+  if (err instanceof GroupKeyError) return err.message;
   return `Could not read the photo: ${err.message}`;
 }
 
-export default function QrScanInput({ onDecoded, onError, label = 'Scan QR', disabled = false }) {
+// decode turns QR text into a payload or throws; it defaults to the mesh
+// join decoder so existing callers are unchanged.
+export default function QrScanInput({
+  onDecoded,
+  onError,
+  label = 'Scan QR',
+  disabled = false,
+  decode = decodeMeshJoinText,
+  placeholder = 'OPENMANET1:…',
+}) {
   const [busy, setBusy] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
@@ -85,7 +96,7 @@ export default function QrScanInput({ onDecoded, onError, label = 'Scan QR', dis
   };
 
   const deliver = (text) => {
-    const payload = decodeMeshJoinText(text);
+    const payload = decode(text);
     setError(null);
     onDecoded(payload);
   };
@@ -160,7 +171,7 @@ export default function QrScanInput({ onDecoded, onError, label = 'Scan QR', dis
             rows={3}
             value={pasteText}
             onChange={e => setPasteText(e.target.value)}
-            placeholder="OPENMANET1:…"
+            placeholder={placeholder}
             spellCheck={false}
             autoComplete="off"
           />
