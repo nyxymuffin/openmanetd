@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,15 +82,17 @@ func TestGenerate_storesAndStarts(t *testing.T) {
 
 	assert.True(t, env.sys.hasLink("macsec-grp1"))
 	assert.Contains(t, string(env.sys.config(1)), "macsec_port=1")
-	assert.Equal(t, "bat0", env.sys.parent)
+	assert.Equal(t, "bat0.3001", env.sys.iface, "the supplicant runs on the group VLAN")
 
 	ip, _ := env.uci.Get("network", "grp1", "ipaddr")
 	assert.Equal(t, []string{"10.201.7.9"}, ip)
 	assert.Equal(t, []string{"network", "firewall", "openmanet-macsec"}, env.reload.list())
 
 	calls := env.sys.callLog()
-	require.NotEmpty(t, calls)
-	assert.True(t, strings.HasPrefix(calls[0], "create macsec-grp1"), "link exists before the supplicant config")
+	require.GreaterOrEqual(t, len(calls), 3)
+	assert.Equal(t, "vlan bat0.3001 on bat0 id 3001", calls[0], "VLAN first: bat0 itself is a bridge port")
+	assert.Equal(t, "create macsec-grp1 on bat0.3001 port 1", calls[1], "MACsec link before the supplicant config")
+	assert.Equal(t, "write conf 1", calls[2])
 }
 
 func TestGenerate_disabledTouchesNothing(t *testing.T) {
@@ -268,6 +269,7 @@ func TestSetEnabled(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, macsecgroup.StateDisabled, g.Status.State)
 	assert.False(t, env.sys.hasLink("macsec-grp4"))
+	assert.False(t, env.sys.hasLink("bat0.3004"), "the group VLAN goes too")
 	assert.Nil(t, env.sys.config(4))
 	assert.False(t, env.uci.has("network", "grp4"))
 	assert.False(t, env.uci.has("firewall", "grp4"))

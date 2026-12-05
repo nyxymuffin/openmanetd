@@ -16,7 +16,7 @@ type fakeSystem struct {
 	mu        sync.Mutex
 	links     map[string]macsecgroup.Cipher
 	configs   map[int][]byte
-	parent    string
+	iface     string
 	status    map[int]string
 	statusErr error
 	createErr error
@@ -29,6 +29,19 @@ func newFakeSystem() *fakeSystem {
 		configs: map[int][]byte{},
 		status:  map[int]string{},
 	}
+}
+
+func (f *fakeSystem) CreateVLAN(_ context.Context, parent, name string, vid int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("vlan %s on %s id %d", name, parent, vid))
+
+	if _, ok := f.links[name]; !ok {
+		f.links[name] = -1 // not a MACsec link; no cipher
+	}
+
+	return nil
 }
 
 func (f *fakeSystem) CreateLink(_ context.Context, parent, name string, port int, c macsecgroup.Cipher) error {
@@ -58,13 +71,13 @@ func (f *fakeSystem) DeleteLink(_ context.Context, name string) error {
 	return nil
 }
 
-func (f *fakeSystem) WriteSupplicantConfig(n int, parent string, data []byte) error {
+func (f *fakeSystem) WriteSupplicantConfig(n int, iface string, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, fmt.Sprintf("write conf %d", n))
 	f.configs[n] = data
-	f.parent = parent
+	f.iface = iface
 
 	return nil
 }

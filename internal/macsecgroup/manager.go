@@ -84,26 +84,67 @@ type Group struct {
 // Manager owns every group on the node. Its exported methods are safe
 // for concurrent use; mutations run one at a time.
 type Manager struct {
-	Rand          io.Reader
-	UCI           network.ConfigReader
-	Reloader      system.ServiceReloader
-	Sys           System
-	Now           func() time.Time
-	Parent        func() string
-	MeshIP        func() (net.IP, error)
-	started       map[int]time.Time
-	Store         *Store
-	sem           chan struct{}
-	Priority      int
+	// Rand defaults to crypto/rand.Reader.
+	Rand     io.Reader
+	UCI      network.ConfigReader
+	Reloader system.ServiceReloader
+	Sys      System
+	// Now defaults to time.Now.
+	Now func() time.Time
+	// Parent returns the batman-adv interface (bat0); each group runs on
+	// a VLAN of it (see VLANName).
+	Parent func() string
+	// MeshIP returns the node's mesh IPv4, used for group addresses.
+	MeshIP func() (net.IP, error)
+	Store  *Store
+	// sem serializes whole operations, which span UCI writes, exec
+	// calls and reloads; a channel lets waiters honor ctx.
+	sem     chan struct{}
+	started startTimes
+	// Priority defaults to DefaultMKAPriority.
+	Priority int
+	// DefaultCipher is used when Generate is not given one.
 	DefaultCipher Cipher
 	initOnce      sync.Once
-	mu            sync.Mutex
+}
+
+// startTimes records when each group was last started, for the STARTING
+// grace period.
+type startTimes struct { //nolint:govet // fieldalignment: mu must sit directly above the map it guards (.claude/rules/concurrency.md).
+	mu sync.Mutex // protects the field below
+	at map[int]time.Time
+}
+
+func (s *startTimes) set(n int, t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.at == nil {
+		s.at = make(map[int]time.Time, MaxGroup)
+	}
+
+	s.at[n] = t
+}
+
+func (s *startTimes) clear(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.at, n)
+}
+
+func (s *startTimes) get(n int) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.at[n]
+
+	return t, ok
 }
 
 func (m *Manager) init() {
 	m.initOnce.Do(func() {
 		m.sem = make(chan struct{}, 1) // one operation at a time
-		m.started = make(map[int]time.Time, MaxGroup)
 	})
 }
 
@@ -383,13 +424,18 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// start creates the link, bridge, address and zone, then the supplicant.
-// The link must exist before the supplicant so hostap adopts it.
+// start creates the VLAN, the MACsec link, bridge, address and zone,
+// then the supplicant. The link must exist before the supplicant so
+// hostap adopts it.
 func (m *Manager) start(ctx context.Context, rec Record) error {
 	n := rec.GroupNumber
-	parent := m.Parent()
+	vlan := VLANName(m.Parent(), n)
 
-	if err := m.Sys.CreateLink(ctx, parent, LinkName(n), n, rec.Cipher); err != nil {
+	if err := m.Sys.CreateVLAN(ctx, m.Parent(), vlan, VLANID(n)); err != nil {
+		return fmt.Errorf("create vlan for group %d: %w", n, err)
+	}
+
+	if err := m.Sys.CreateLink(ctx, vlan, LinkName(n), n, rec.Cipher); err != nil {
 		return fmt.Errorf("create link for group %d: %w", n, err)
 	}
 
@@ -407,7 +453,7 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 		return fmt.Errorf("group %d network: %w", n, err)
 	}
 
-	if err := m.Sys.WriteSupplicantConfig(n, parent, RenderConfig(rec, m.priority())); err != nil {
+	if err := m.Sys.WriteSupplicantConfig(n, vlan, RenderConfig(rec, m.priority())); err != nil {
 		return fmt.Errorf("group %d supplicant config: %w", n, err)
 	}
 
@@ -415,9 +461,7 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 		return err
 	}
 
-	m.mu.Lock()
-	m.started[n] = m.now()
-	m.mu.Unlock()
+	m.started.set(n, m.now())
 
 	return nil
 }
@@ -437,13 +481,15 @@ func (m *Manager) stop(ctx context.Context, n int) error {
 		return fmt.Errorf("delete link for group %d: %w", n, err)
 	}
 
+	if err := m.Sys.DeleteLink(ctx, VLANName(m.Parent(), n)); err != nil {
+		return fmt.Errorf("delete vlan for group %d: %w", n, err)
+	}
+
 	if err := RemoveGroupNetwork(m.UCI, n); err != nil {
 		return fmt.Errorf("group %d network: %w", n, err)
 	}
 
-	m.mu.Lock()
-	delete(m.started, n)
-	m.mu.Unlock()
+	m.started.clear(n)
 
 	return m.reloadNetwork(ctx)
 }
@@ -496,12 +542,9 @@ func (m *Manager) status(ctx context.Context, rec Record) Status {
 		return st
 	}
 
-	out, err := m.Sys.SupplicantStatus(ctx, n, m.Parent())
+	out, err := m.Sys.SupplicantStatus(ctx, n, VLANName(m.Parent(), n))
 	if err != nil {
-		m.init()
-		m.mu.Lock()
-		at, ok := m.started[n]
-		m.mu.Unlock()
+		at, ok := m.started.get(n)
 
 		if ok && m.now().Sub(at) < startGrace {
 			st.State = StateStarting

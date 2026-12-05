@@ -23,6 +23,23 @@ const (
 	kayYes = "Yes"
 )
 
+// groupVLANBase puts group n on 802.1Q VLAN 3000+n of the batman-adv
+// interface.
+const groupVLANBase = 3000
+
+// VLANID is group n's 802.1Q id.
+func VLANID(n int) int { return groupVLANBase + n }
+
+// VLANName is group n's VLAN device on parent (bat0.3001 for group 1).
+//
+// MACsec cannot sit on bat0 itself: bat0 is a port of br-ahwlan, the
+// bridge owns bat0's rx_handler, and macsec_newlink refuses a parent
+// whose rx_handler is not macsec's (-EBUSY, drivers/net/macsec.c). An
+// 802.1Q device takes no rx_handler, and the kernel hands tagged frames
+// to it before the bridge sees them (__netif_receive_skb_core), so the
+// VLAN can carry MACsec while bat0 stays bridged.
+func VLANName(parent string, n int) string { return parent + "." + strconv.Itoa(VLANID(n)) }
+
 // LinkName is the MACsec net device for group n, created by the daemon
 // before the supplicant starts. hostap's macsec_linux driver reuses an
 // existing link with the same parent, SCI and cipher ("link already

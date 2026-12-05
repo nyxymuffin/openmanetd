@@ -16,14 +16,12 @@ const (
 	// DefaultConfDir is where supplicant configs are written. It is on
 	// tmpfs, so keys never reach flash outside the store; the daemon
 	// rewrites it on start. The openmanet-macsec init script starts one
-	// procd instance per grpN.conf found here.
+	// procd instance per grpN.conf found here, on the interface named in
+	// the matching grpN.ifname.
 	DefaultConfDir = "/var/run/openmanet-macsec"
 
 	// SupplicantService is the init.d script that runs the supplicants.
 	SupplicantService = "openmanet-macsec"
-
-	// parentFile names the parent interface for the init script.
-	parentFile = "parent"
 
 	confDirMode  os.FileMode = 0o700
 	confFileMode os.FileMode = 0o600
@@ -34,17 +32,21 @@ const (
 
 // System is every side effect outside UCI that a group needs.
 type System interface {
+	// CreateVLAN creates 802.1Q link name on parent with id vid. An
+	// existing link of that name is left as it is.
+	CreateVLAN(ctx context.Context, parent, name string, vid int) error
 	// CreateLink creates MACsec link name on parent with SCI port and
 	// cipher. An existing link of that name is left as it is.
 	CreateLink(ctx context.Context, parent, name string, port int, c Cipher) error
 	// DeleteLink removes a link; a missing link is not an error.
 	DeleteLink(ctx context.Context, name string) error
-	// WriteSupplicantConfig writes group n's config and the parent file.
-	WriteSupplicantConfig(n int, parent string, data []byte) error
+	// WriteSupplicantConfig writes group n's config and the name of the
+	// interface its supplicant runs on.
+	WriteSupplicantConfig(n int, iface string, data []byte) error
 	// RemoveSupplicantConfig removes group n's config.
 	RemoveSupplicantConfig(n int) error
 	// SupplicantStatus returns `wpa_cli status` for group n.
-	SupplicantStatus(ctx context.Context, n int, parent string) (string, error)
+	SupplicantStatus(ctx context.Context, n int, iface string) (string, error)
 }
 
 // OSSystem is the production System. Zero values select the defaults.
@@ -89,6 +91,20 @@ func CipherArg(c Cipher) string {
 	return "gcm-aes-128"
 }
 
+// CreateVLAN implements System.
+func (s *OSSystem) CreateVLAN(ctx context.Context, parent, name string, vid int) error {
+	if _, err := net.InterfaceByName(name); err == nil {
+		return nil
+	}
+
+	if err := s.run(ctx, s.ipPath(), "link", "add", "link", parent, "name", name,
+		"type", "vlan", "id", strconv.Itoa(vid)); err != nil {
+		return err
+	}
+
+	return s.run(ctx, s.ipPath(), "link", "set", name, "up")
+}
+
 // CreateLink implements System.
 func (s *OSSystem) CreateLink(ctx context.Context, parent, name string, port int, c Cipher) error {
 	if _, err := net.InterfaceByName(name); err == nil {
@@ -109,34 +125,39 @@ func (s *OSSystem) DeleteLink(ctx context.Context, name string) error {
 }
 
 // WriteSupplicantConfig implements System.
-func (s *OSSystem) WriteSupplicantConfig(n int, parent string, data []byte) error {
+func (s *OSSystem) WriteSupplicantConfig(n int, iface string, data []byte) error {
 	dir := s.confDir()
 	if err := os.MkdirAll(dir, confDirMode); err != nil {
 		return fmt.Errorf("create supplicant config dir: %w", err)
 	}
 
-	if err := writeFileAtomic(filepath.Join(dir, parentFile), []byte(parent+"\n")); err != nil {
+	// The interface file goes first: the init script skips a .conf
+	// whose .ifname is missing.
+	base := filepath.Join(dir, NetworkName(n))
+	if err := writeFileAtomic(base+".ifname", []byte(iface+"\n")); err != nil {
 		return err
 	}
 
-	return writeFileAtomic(filepath.Join(dir, NetworkName(n)+".conf"), data)
+	return writeFileAtomic(base+".conf", data)
 }
 
 // RemoveSupplicantConfig implements System.
 func (s *OSSystem) RemoveSupplicantConfig(n int) error {
-	err := os.Remove(filepath.Join(s.confDir(), NetworkName(n)+".conf"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove supplicant config: %w", err)
+	base := filepath.Join(s.confDir(), NetworkName(n))
+	for _, path := range []string{base + ".conf", base + ".ifname"} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove supplicant config: %w", err)
+		}
 	}
 
 	return nil
 }
 
 // SupplicantStatus implements System.
-func (s *OSSystem) SupplicantStatus(ctx context.Context, n int, parent string) (string, error) {
+func (s *OSSystem) SupplicantStatus(ctx context.Context, n int, iface string) (string, error) {
 	var out bytes.Buffer
 
-	cmd := exec.CommandContext(ctx, s.wpaCLIPath(), "-p", CtrlDir(n), "-i", parent, "status")
+	cmd := exec.CommandContext(ctx, s.wpaCLIPath(), "-p", CtrlDir(n), "-i", iface, "status")
 	cmd.Stdout = &out
 
 	if err := cmd.Run(); err != nil {

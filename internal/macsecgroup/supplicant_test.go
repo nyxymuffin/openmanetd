@@ -15,6 +15,9 @@ func TestNames(t *testing.T) {
 	assert.Equal(t, "grp3", macsecgroup.NetworkName(3))
 	assert.Equal(t, "/var/run/wpa_supplicant_macsec/grp3", macsecgroup.CtrlDir(3))
 	assert.LessOrEqual(t, len(macsecgroup.LinkName(8)), 15, "IFNAMSIZ-1")
+	assert.Equal(t, 3003, macsecgroup.VLANID(3))
+	assert.Equal(t, "bat0.3003", macsecgroup.VLANName("bat0", 3))
+	assert.LessOrEqual(t, len(macsecgroup.VLANName("bat0", 8)), 15, "IFNAMSIZ-1")
 }
 
 func TestRenderConfig(t *testing.T) {
