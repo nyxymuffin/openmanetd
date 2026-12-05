@@ -357,7 +357,7 @@ func TestStatus(t *testing.T) {
 		want   macsecgroup.State
 		peers  int
 	}{
-		{"secured", statusSample, macsecgroup.StateSecured, 2},
+		{"secured", statusMember, macsecgroup.StateSecured, 2},
 		{"no peers", "PAE KaY status=Active\nlive_peers=0\n", macsecgroup.StateNoPeers, 0},
 		{"not active", "PAE KaY status=Not-Active\n", macsecgroup.StateStarting, 0},
 		{"failed", "PAE KaY status=Active\nFailed=Yes\nlive_peers=1\n", macsecgroup.StateFailed, 1},

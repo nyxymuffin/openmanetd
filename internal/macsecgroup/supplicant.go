@@ -97,10 +97,18 @@ type KaYStatus struct {
 
 // ParseStatus reads wpa_cli status output. The MKA lines come from
 // hostap's ieee802_1x_kay_get_status: "PAE KaY status", "Secured",
-// "Failed", "Is Key Server", "key_server_sci" (mac@port) and one block
-// per participant carrying "live_peers". The largest live_peers is used.
+// "Failed", "actor_sci" and "key_server_sci" (mac@port), and one block per
+// participant carrying "live_peers". The largest live_peers is used.
+//
+// This node is the key server when key_server_sci equals its own
+// actor_sci. The top-level "Is Key Server" line is not used: in hostap
+// 2024.09.15 it stays "No" on the elected key server (seen in the MKA
+// namespace emulation, tests/hardware/macsec in the firmware repo).
 func ParseStatus(out string) KaYStatus {
-	var st KaYStatus
+	var (
+		st              KaYStatus
+		actorSCI, ksSCI string
+	)
 
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
@@ -116,13 +124,10 @@ func ParseStatus(out string) KaYStatus {
 			st.Secured = val == kayYes
 		case "Failed":
 			st.Failed = val == kayYes
-		case "Is Key Server":
-			st.IsKeyServer = val == kayYes
+		case "actor_sci":
+			actorSCI = val
 		case "key_server_sci":
-			mac, _, _ := strings.Cut(val, "@")
-			if mac != zeroMAC {
-				st.KeyServerMAC = mac
-			}
+			ksSCI = val
 		case "live_peers":
 			if n, err := strconv.Atoi(val); err == nil && n > st.LivePeers {
 				st.LivePeers = n
@@ -130,8 +135,15 @@ func ParseStatus(out string) KaYStatus {
 		}
 	}
 
-	if st.IsKeyServer {
-		st.KeyServerMAC = ""
+	mac, _, _ := strings.Cut(ksSCI, "@")
+	if mac == "" || mac == zeroMAC {
+		return st
+	}
+
+	if ksSCI == actorSCI {
+		st.IsKeyServer = true
+	} else {
+		st.KeyServerMAC = mac
 	}
 
 	return st
