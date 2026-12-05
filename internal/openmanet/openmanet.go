@@ -561,16 +561,22 @@ func startMeshNeighborsSnapshotter(
 func startTimeSync(ctx context.Context, cfg *config.Config) handlers.TimeSyncStateProvider {
 	log := logger.GetLogger("timesync")
 
+	opts := timesync.NodeOptions{
+		MeshNetInterface: cfg.GetMeshNetInterface(),
+		// Read once: changing GNSS or alwaysBroadcast takes an openmanetd restart.
+		GNSSEnabled: cfg.GetEnableGNSS() && board.GNSSsupoorted(),
+	}
+
 	if !cfg.GetTimeSyncEnable() {
-		log.Info().Msg("Mesh time sync disabled; leaving ntpd alone")
+		// Undo anything an earlier run set up, then leave ntpd alone.
+		if err := timesync.Disable(ctx, log, opts); err != nil {
+			log.Warn().Err(err).Msg("Mesh time sync disabled; cleanup incomplete")
+		}
 
 		return nil
 	}
 
-	deps, err := timesync.NodeDeps(timesync.NodeOptions{
-		MeshNetInterface: cfg.GetMeshNetInterface(),
-		GNSSEnabled:      cfg.GetEnableGNSS() && board.GNSSsupoorted(),
-	})
+	deps, err := timesync.NodeDeps(opts)
 	if err != nil {
 		log.Error().Err(err).Msg("Mesh time sync not started")
 

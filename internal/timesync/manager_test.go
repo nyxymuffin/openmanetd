@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -298,7 +299,8 @@ func TestManagerRun_unconfiguredMeshRecordsError(t *testing.T) {
 	})
 
 	require.Eventually(t, func() bool { return m.State().Err != "" }, timeoutShort, tick)
-	assert.True(t, strings.Contains(m.State().Err, "passphrase"))
+	assert.True(t, strings.Contains(m.State().Err, "setup wizard"))
+	assert.True(t, m.State().Applied.IsZero(), "nothing applied yet")
 	assert.False(t, m.State().Broadcasts)
 	assert.Zero(t, node.restartCount())
 }
@@ -316,7 +318,7 @@ func TestManagerReconcile_dhcpOption(t *testing.T) {
 	}{
 		{name: "added, dnsmasq reloaded", changed: true, wantReloads: 1},
 		{name: "already present, no reload", changed: false},
-		{name: "ensure fails", ensureErr: boom, wantErr: "dhcp option 42"},
+		{name: "ensure fails", ensureErr: boom, wantErr: "DHCP option 42"},
 		{name: "reload fails", changed: true, reloadErr: boom, wantReloads: 1, wantErr: "reload dnsmasq"},
 	}
 
@@ -381,4 +383,178 @@ func TestManagerReconcile_keyCachedPerCredentials(t *testing.T) {
 
 	changed, _ := files.file(paths.Keys)
 	assert.NotEqual(t, string(first.data), string(changed.data))
+}
+
+func TestManagerReconcile_failedRestartRetried(t *testing.T) {
+	node := &fakeNode{facts: clientFacts(t), restartErr: errors.New("init script failed")}
+	m, _ := newTestManager(t, node, newFakeFileStore(), testNTPGroup, false)
+
+	_, err := m.Reconcile(context.Background())
+	require.Error(t, err)
+
+	node.mu.Lock()
+	node.restartErr = nil
+	node.mu.Unlock()
+
+	// Nothing changed on disk, but the restart is still owed.
+	_, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 2, node.restartCount())
+
+	_, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 2, node.restartCount(), "no restart once it succeeded")
+}
+
+func TestManagerReconcile_failedDHCPReloadRetried(t *testing.T) {
+	node := &fakeNode{facts: clientFacts(t)}
+	reloads, failFirst := 0, true
+	added := true
+	deps := timesync.Deps{
+		Paths: testPaths(t), Facts: node.readFacts, Files: newFakeFileStore(),
+		EnsureServer: node.ensure, RestartNTPD: node.restart, NTPGroupID: func() int { return testNTPGroup },
+		EnsureDHCP: func() (bool, error) {
+			changed := added
+			added = false
+
+			return changed, nil
+		},
+		ReloadDHCP: func(_ context.Context) error {
+			reloads++
+
+			if failFirst {
+				failFirst = false
+
+				return errors.New("dnsmasq reload failed")
+			}
+
+			return nil
+		},
+	}
+	m := timesync.NewManager(zerolog.Nop(), deps, false, 0)
+
+	_, err := m.Reconcile(context.Background())
+	require.Error(t, err)
+
+	_, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 2, reloads)
+}
+
+func TestManagerReconcile_gpsdSilenceKeepsRole(t *testing.T) {
+	f := clientFacts(t)
+	f.GPS, f.PPS = true, true
+	node := &fakeNode{facts: f}
+	m, _ := newTestManager(t, node, newFakeFileStore(), testNTPGroup, false)
+
+	params, err := m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, timesync.RoleGPS, params.Role)
+
+	silent := clientFacts(t)
+	silent.GPSUnknown = true
+	node.setFacts(silent)
+
+	params, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, timesync.RoleGPS, params.Role)
+	assert.True(t, params.PPS)
+	assert.Equal(t, 1, node.restartCount(), "no restart for a gpsd blip")
+}
+
+func TestManagerReconcile_noDHCPPoolIsNotAnError(t *testing.T) {
+	f := clientFacts(t)
+	f.GPS = true
+	node := &fakeNode{facts: f}
+	deps := timesync.Deps{
+		Paths: testPaths(t), Facts: node.readFacts, Files: newFakeFileStore(),
+		EnsureServer: node.ensure, RestartNTPD: node.restart, NTPGroupID: func() int { return testNTPGroup },
+		EnsureDHCP: func() (bool, error) { return false, timesync.ErrNoDHCPPool },
+		ReloadDHCP: func(_ context.Context) error { return nil },
+	}
+	m := timesync.NewManager(zerolog.Nop(), deps, false, 0)
+
+	_, err := m.Reconcile(context.Background())
+	require.NoError(t, err)
+}
+
+func TestManagerRun_dhcpFailureStillBroadcasts(t *testing.T) {
+	f := clientFacts(t)
+	f.GPS = true
+	node := &fakeNode{facts: f}
+	deps := timesync.Deps{
+		Paths: testPaths(t), Facts: node.readFacts, Files: newFakeFileStore(),
+		EnsureServer: node.ensure, RestartNTPD: node.restart, NTPGroupID: func() int { return testNTPGroup },
+		EnsureDHCP: func() (bool, error) { return false, errors.New("uci locked") },
+		ReloadDHCP: func(_ context.Context) error { return nil },
+	}
+	m := runManager(t, timesync.NewManager(zerolog.Nop(), deps, false, 0))
+
+	require.Eventually(t, func() bool { return m.State().Err != "" }, timeoutShort, tick)
+
+	st := m.State()
+	assert.True(t, st.Broadcasts, "ntpd is configured; only DHCP failed")
+	assert.False(t, st.Applied.IsZero())
+	assert.Contains(t, st.Err, "DHCP option 42")
+	assert.NotContains(t, st.Err, "timesync:")
+}
+
+func TestManagerRun_warningsShown(t *testing.T) {
+	f := clientFacts(t)
+	f.Warnings = []string{"/etc/ntpd.d/gps.conf also configures the gpsd refclocks"}
+	node := &fakeNode{facts: f}
+	m, _ := newTestManager(t, node, newFakeFileStore(), testNTPGroup, false)
+	runManager(t, m)
+
+	require.Eventually(t, func() bool { return m.State().Err != "" }, timeoutShort, tick)
+	assert.Contains(t, m.State().Err, "gps.conf")
+	assert.Equal(t, 1, node.restartCount(), "a warning does not stop the configuration")
+}
+
+func TestManagerReconcile_deadPPSFallsBackToNMEA(t *testing.T) {
+	f := clientFacts(t)
+	f.GPS, f.PPS = true, true
+	node := &fakeNode{facts: f}
+	files := newFakeFileStore()
+	paths := testPaths(t)
+	deps := timesync.Deps{
+		Paths: paths, Facts: node.readFacts, Files: files,
+		EnsureServer: node.ensure, RestartNTPD: node.restart, NTPGroupID: func() int { return testNTPGroup },
+		PPSReach: func(_ context.Context) (uint8, bool) { return 0, true },
+		PPSGrace: time.Nanosecond,
+	}
+	m := timesync.NewManager(zerolog.Nop(), deps, false, 0)
+
+	params, err := m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.True(t, params.PPS, "PPS configured first")
+
+	params, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.False(t, params.PPS, "unreachable PPS dropped after the grace period")
+
+	frag, _ := files.file(paths.Fragment)
+	assert.Contains(t, string(frag.data), "server 127.127.28.0 minpoll 4 maxpoll 4\n")
+	assert.NotContains(t, string(frag.data), "127.127.28.1")
+}
+
+func runManager(t *testing.T, m *timesync.Manager) *timesync.Manager {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		m.Run(ctx)
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+
+		<-done
+	})
+
+	return m
 }

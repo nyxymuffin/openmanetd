@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +22,15 @@ const (
 	// up a passphrase change, a GPS receiver plugged in, or a new subnet.
 	DefaultInterval = 30 * time.Second
 
+	// firstDriftPersist is how long after start the drift is first copied to
+	// flash: long enough for ntpd to have measured the frequency, short enough
+	// that a node power-cycled daily still keeps one.
+	firstDriftPersist = time.Hour
+
+	// ppsGrace is how long the PPS refclock may stay unreachable before the
+	// manager stops relying on it (see Manager.ppsUsable).
+	ppsGrace = 5 * time.Minute
+
 	// keysPerm lets ntpd read the key after it drops to the ntp group;
 	// keysPermRootOnly applies when the node has no ntp group.
 	keysPerm         fs.FileMode = 0o640
@@ -32,8 +42,14 @@ const (
 type Facts struct {
 	Subnet      *net.IPNet
 	Credentials MeshCredentials
-	GPS         bool
-	PPS         bool
+	// Warnings are problems that do not stop the configuration, such as a
+	// board ntpd fragment that also configures the gpsd refclocks.
+	Warnings []string
+	GPS      bool
+	PPS      bool
+	// GPSUnknown means gpsd did not answer this round; the manager keeps
+	// the previous GPS and PPS values instead of flipping the role.
+	GPSUnknown bool
 }
 
 // Paths are where the manager reads and writes on the node.
@@ -68,13 +84,22 @@ type Deps struct {
 	EnsureDHCP func() (bool, error)
 	// ReloadDHCP reloads dnsmasq after EnsureDHCP changed the pool.
 	ReloadDHCP func(ctx context.Context) error
+	// PPSReach returns the reach register of ntpd's PPS refclock, and false
+	// when ntpd does not answer or has no PPS refclock; nil skips the check.
+	PPSReach func(ctx context.Context) (uint8, bool)
 	// Paths are the file locations; the zero value means DefaultPaths.
 	Paths Paths
+	// PPSGrace overrides how long the PPS refclock may stay unreachable;
+	// zero means ppsGrace.
+	PPSGrace time.Duration
 }
 
 // State is the manager's last outcome, for the status API.
 type State struct {
-	Applied    time.Time
+	// Applied is when the ntpd configuration was last confirmed in place;
+	// zero until the first successful reconcile.
+	Applied time.Time
+	// Err is a short operator-facing message, empty when all is well.
 	Err        string
 	Role       Role
 	Restarts   int
@@ -124,14 +149,28 @@ func (c *keyCache) derive(creds MeshCredentials) (Key, error) {
 	return key, nil
 }
 
-// managerStatus is the part of the manager the status API reads while Run
-// writes it.
+// managerStatus is the manager's mutable state: what the status API reads,
+// and what one reconcile hands to the next.
 //
 //nolint:govet // fieldalignment: mu stays directly above the fields it guards (concurrency rule).
 type managerStatus struct {
-	mu       sync.Mutex // protects the fields below
-	state    State
-	restarts int
+	mu    sync.Mutex // protects the fields below
+	state State
+	// restartPending: the configuration changed but ntpd has not restarted
+	// on it yet (a failed restart is retried every tick).
+	restartPending bool
+	// reloadPending: the DHCP pool changed but dnsmasq has not reloaded.
+	reloadPending bool
+	restarts      int
+	// lastGPS and lastPPS are kept when gpsd does not answer.
+	lastGPS bool
+	lastPPS bool
+	// ppsSince is when the PPS refclock went into the running config.
+	ppsSince time.Time
+	// ppsDead: the PPS refclock stayed unreachable past ppsGrace.
+	ppsDead bool
+	// noPoolLogged keeps "no DHCP pool" to one debug line.
+	noPoolLogged bool
 }
 
 // NewManager returns a manager. alwaysBroadcast makes a node without GPS
@@ -146,28 +185,38 @@ func NewManager(log zerolog.Logger, deps Deps, alwaysBroadcast bool, interval ti
 		deps.Paths = DefaultPaths()
 	}
 
-	return &Manager{log: log, deps: deps, status: &managerStatus{}, keys: &keyCache{}, interval: interval, alwaysBroadcast: alwaysBroadcast}
+	if deps.PPSGrace <= 0 {
+		deps.PPSGrace = ppsGrace
+	}
+
+	return &Manager{
+		log: log, deps: deps, status: &managerStatus{}, keys: &keyCache{},
+		interval: interval, alwaysBroadcast: alwaysBroadcast,
+	}
 }
 
-// Run reconciles at once and then every interval until ctx is canceled,
-// and copies ntpd's frequency to flash every DriftPersistInterval.
+// Run reconciles at once and then every interval until ctx is canceled. It
+// copies ntpd's frequency to flash an hour after start, every
+// DriftPersistInterval after that, and once more on the way out.
 func (m *Manager) Run(ctx context.Context) {
 	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
 
-	lastPersist := time.Now()
+	nextPersist := time.Now().Add(firstDriftPersist)
 
 	for {
 		m.reconcileAndRecord(ctx)
 
-		if time.Since(lastPersist) >= DriftPersistInterval {
+		if !time.Now().Before(nextPersist) {
 			m.persistDrift()
 
-			lastPersist = time.Now()
+			nextPersist = time.Now().Add(DriftPersistInterval)
 		}
 
 		select {
 		case <-ctx.Done():
+			m.persistDrift()
+
 			return
 		case <-ticker.C:
 		}
@@ -188,43 +237,84 @@ func (m *Manager) State() State {
 	return m.status.state
 }
 
+// dhcpError marks a failure of the DHCP step alone: ntpd is configured.
+type dhcpError struct{ err error }
+
+func (e dhcpError) Error() string { return e.err.Error() }
+func (e dhcpError) Unwrap() error { return e.err }
+
 func (m *Manager) reconcileAndRecord(ctx context.Context) {
-	params, err := m.Reconcile(ctx)
+	params, warnings, err := m.reconcile(ctx)
 
-	st := State{
-		Applied: time.Now(), Role: params.Role, PPS: params.PPS && params.Role == RoleGPS,
-		Broadcasts: err == nil && params.Broadcasts(),
-	}
+	var dhcpErr dhcpError
 
-	switch {
-	case err == nil:
-	case errors.Is(err, ErrNoMeshIface), errors.Is(err, ErrNoPassphrase), errors.Is(err, ErrNoMeshID):
-		// Expected before the setup wizard has run; nothing to do yet.
-		st.Err = err.Error()
-		m.log.Debug().Err(err).Msg("timesync: mesh not configured yet")
-	default:
-		st.Err = err.Error()
-		m.log.Warn().Err(err).Msg("timesync: reconcile failed")
-	}
+	ntpdOK := err == nil || errors.As(err, &dhcpErr)
 
 	m.status.mu.Lock()
 	defer m.status.mu.Unlock()
 
-	st.Restarts = m.status.restarts
+	st := State{Role: params.Role, PPS: params.PPS && params.Role == RoleGPS, Restarts: m.status.restarts}
+	if ntpdOK {
+		st.Applied = time.Now()
+		st.Broadcasts = params.Broadcasts()
+	} else {
+		st.Applied = m.status.state.Applied
+	}
+
+	st.Err = operatorMessage(err, warnings)
 	m.status.state = st
+
+	switch {
+	case err == nil:
+	case isUnconfigured(err):
+		m.log.Debug().Err(err).Msg("timesync: mesh not configured yet")
+	default:
+		m.log.Warn().Err(err).Msg("timesync: reconcile failed")
+	}
+}
+
+func isUnconfigured(err error) bool {
+	return errors.Is(err, ErrNoMeshIface) || errors.Is(err, ErrNoPassphrase) || errors.Is(err, ErrNoMeshID)
+}
+
+// operatorMessage turns the reconcile outcome into the short text the status
+// page shows.
+func operatorMessage(err error, warnings []string) string {
+	msgs := make([]string, 0, 1+len(warnings))
+
+	switch {
+	case err == nil:
+	case isUnconfigured(err):
+		msgs = append(msgs, "Mesh not configured yet: run the setup wizard.")
+	default:
+		msgs = append(msgs, strings.ReplaceAll(err.Error(), "timesync: ", ""))
+	}
+
+	msgs = append(msgs, warnings...)
+
+	return strings.Join(msgs, " ")
 }
 
 // Reconcile brings the keys file, fragment and system.ntp in line with the
-// node and restarts ntpd if any of them changed. It returns the params it
-// applied. The key and passphrase are never logged.
+// node and restarts ntpd if any of them changed (or a previous restart
+// failed). It returns the params it applied. The key and passphrase are
+// never logged.
 func (m *Manager) Reconcile(ctx context.Context) (Params, error) {
+	params, _, err := m.reconcile(ctx)
+
+	return params, err
+}
+
+func (m *Manager) reconcile(ctx context.Context) (Params, []string, error) {
 	facts, err := m.deps.Facts(ctx)
 	if err != nil {
-		return Params{}, fmt.Errorf("timesync: read node facts: %w", err)
+		return Params{}, nil, fmt.Errorf("read node facts: %w", err)
 	}
 
+	m.settleGPS(&facts)
+
 	params := Params{
-		Subnet: facts.Subnet, Role: RoleClient, PPS: facts.PPS,
+		Subnet: facts.Subnet, Role: RoleClient, PPS: facts.PPS && m.ppsUsable(ctx, facts),
 		AlwaysBroadcast: m.alwaysBroadcast, KeysPath: m.deps.Paths.Keys,
 	}
 	if facts.GPS {
@@ -233,35 +323,110 @@ func (m *Manager) Reconcile(ctx context.Context) (Params, error) {
 
 	key, err := m.keys.derive(facts.Credentials)
 	if err != nil {
-		return params, err
+		return params, facts.Warnings, err
 	}
 
 	fragment, err := RenderFragment(params)
 	if err != nil {
-		return params, err
+		return params, facts.Warnings, err
 	}
 
 	changed, err := m.apply(key, fragment)
 	if err != nil {
-		return params, err
+		return params, facts.Warnings, err
 	}
 
-	if changed {
-		if err := m.restartNTPD(ctx, params); err != nil {
-			return params, err
-		}
+	if err := m.restartIfNeeded(ctx, changed, params); err != nil {
+		return params, facts.Warnings, err
 	}
 
-	return params, m.ensureDHCP(ctx)
+	if err := m.ensureDHCP(ctx); err != nil {
+		return params, facts.Warnings, dhcpError{err: err}
+	}
+
+	return params, facts.Warnings, nil
 }
 
-func (m *Manager) restartNTPD(ctx context.Context, params Params) error {
-	if err := m.deps.RestartNTPD(ctx); err != nil {
-		return fmt.Errorf("timesync: restart ntpd: %w", err)
+// settleGPS keeps the previous GPS role when gpsd did not answer, so one slow
+// query does not restart ntpd twice.
+func (m *Manager) settleGPS(facts *Facts) {
+	m.status.mu.Lock()
+	defer m.status.mu.Unlock()
+
+	if facts.GPSUnknown {
+		facts.GPS, facts.PPS = m.status.lastGPS, m.status.lastPPS
+
+		return
+	}
+
+	m.status.lastGPS, m.status.lastPPS = facts.GPS, facts.PPS
+
+	if !facts.GPS || !facts.PPS {
+		m.status.ppsSince, m.status.ppsDead = time.Time{}, false
+	}
+}
+
+// ppsUsable reports whether to configure the PPS refclock. A kernel PPS
+// source that gpsd does not feed leaves SHM(1) empty; with NMEA noselect the
+// node would then have no selectable source and never sync. So once the PPS
+// refclock has been configured for ppsGrace and ntpd still reports it
+// unreachable, the manager falls back to NMEA alone until the GPS or PPS
+// source goes away and comes back.
+func (m *Manager) ppsUsable(ctx context.Context, facts Facts) bool {
+	if !facts.GPS || !facts.PPS || m.deps.PPSReach == nil {
+		return facts.GPS && facts.PPS
 	}
 
 	m.status.mu.Lock()
+	dead, since := m.status.ppsDead, m.status.ppsSince
+	m.status.mu.Unlock()
+
+	if dead {
+		return false
+	}
+
+	if since.IsZero() || time.Since(since) < m.deps.PPSGrace {
+		return true
+	}
+
+	reach, found := m.deps.PPSReach(ctx)
+	if !found || reach != 0 {
+		return true
+	}
+
+	m.status.mu.Lock()
+	m.status.ppsDead = true
+	m.status.mu.Unlock()
+
+	m.log.Warn().Msg("timesync: PPS refclock unreachable; using NMEA alone (does gpsd use the PPS device?)")
+
+	return false
+}
+
+func (m *Manager) restartIfNeeded(ctx context.Context, changed bool, params Params) error {
+	m.status.mu.Lock()
+	if changed {
+		m.status.restartPending = true
+	}
+
+	pending := m.status.restartPending
+	m.status.mu.Unlock()
+
+	if !pending {
+		return nil
+	}
+
+	if err := m.deps.RestartNTPD(ctx); err != nil {
+		return fmt.Errorf("restart ntpd: %w", err)
+	}
+
+	m.status.mu.Lock()
+	m.status.restartPending = false
 	m.status.restarts++
+
+	if params.Role == RoleGPS && params.PPS && m.status.ppsSince.IsZero() {
+		m.status.ppsSince = time.Now()
+	}
 	m.status.mu.Unlock()
 
 	m.log.Info().Str("role", params.Role.String()).Bool("pps", params.PPS && params.Role == RoleGPS).
@@ -271,28 +436,58 @@ func (m *Manager) restartNTPD(ctx context.Context, params Params) error {
 }
 
 // ensureDHCP points EUDs at their node's ntpd with DHCP option 42 and
-// reloads dnsmasq when the option was added.
+// reloads dnsmasq when the option was added (or a previous reload failed).
+// A node with no DHCP pool on the mesh interface is not an error.
 func (m *Manager) ensureDHCP(ctx context.Context) error {
 	if m.deps.EnsureDHCP == nil {
 		return nil
 	}
 
 	changed, err := m.deps.EnsureDHCP()
-	if err != nil {
-		return fmt.Errorf("timesync: dhcp option 42: %w", err)
+
+	switch {
+	case errors.Is(err, ErrNoDHCPPool):
+		m.logNoPoolOnce(err)
+
+		return nil
+	case err != nil:
+		return fmt.Errorf("DHCP option 42: %w", err)
 	}
 
-	if !changed {
+	m.status.mu.Lock()
+	if changed {
+		m.status.reloadPending = true
+	}
+
+	pending := m.status.reloadPending
+	m.status.mu.Unlock()
+
+	if !pending {
 		return nil
 	}
 
 	if err := m.deps.ReloadDHCP(ctx); err != nil {
-		return fmt.Errorf("timesync: reload dnsmasq: %w", err)
+		return fmt.Errorf("reload dnsmasq: %w", err)
 	}
+
+	m.status.mu.Lock()
+	m.status.reloadPending = false
+	m.status.mu.Unlock()
 
 	m.log.Info().Msg("timesync: DHCP option 42 added to the mesh pool")
 
 	return nil
+}
+
+func (m *Manager) logNoPoolOnce(err error) {
+	m.status.mu.Lock()
+	logged := m.status.noPoolLogged
+	m.status.noPoolLogged = true
+	m.status.mu.Unlock()
+
+	if !logged {
+		m.log.Debug().Err(err).Msg("timesync: no DHCP pool on the mesh interface; option 42 skipped")
+	}
 }
 
 // apply writes the keys file before the fragment that names it, seeds the
@@ -307,12 +502,12 @@ func (m *Manager) apply(key Key, fragment []byte) (bool, error) {
 
 	keysChanged, err := m.deps.Files.WriteIfChanged(m.deps.Paths.Keys, KeysFile(key), perm, gid)
 	if err != nil {
-		return false, fmt.Errorf("timesync: write keys: %w", err)
+		return false, fmt.Errorf("write keys: %w", err)
 	}
 
 	fragChanged, err := m.deps.Files.WriteIfChanged(m.deps.Paths.Fragment, fragment, fragmentPerm, -1)
 	if err != nil {
-		return false, fmt.Errorf("timesync: write fragment: %w", err)
+		return false, fmt.Errorf("write fragment: %w", err)
 	}
 
 	driftSeeded, err := SeedDrift(m.deps.Files, m.deps.Paths.Drift, m.deps.Paths.PersistedDrift, gid)
@@ -322,7 +517,7 @@ func (m *Manager) apply(key Key, fragment []byte) (bool, error) {
 
 	serverChanged, err := m.deps.EnsureServer()
 	if err != nil {
-		return false, fmt.Errorf("timesync: ensure ntp server: %w", err)
+		return false, fmt.Errorf("ensure ntp server: %w", err)
 	}
 
 	return keysChanged || fragChanged || driftSeeded || serverChanged, nil

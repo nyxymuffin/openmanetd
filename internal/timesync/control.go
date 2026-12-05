@@ -186,6 +186,7 @@ func (c *controlConn) readResponse(op byte) ([]byte, error) {
 		received int
 		total    = -1
 		buf      = make([]byte, controlMaxPacket)
+		seen     = make(map[int]bool, 4) // fragment offsets already counted
 	)
 
 	for total < 0 || received < total {
@@ -199,9 +200,11 @@ func (c *controlConn) readResponse(op byte) ([]byte, error) {
 			return nil, err
 		}
 
-		if !ok {
-			continue // stale or foreign packet
+		if !ok || seen[offset] {
+			continue // stale, foreign or duplicated packet
 		}
+
+		seen[offset] = true
 
 		if end := offset + len(frag); end > len(data) {
 			data = append(data, make([]byte, end-len(data))...)
