@@ -43,6 +43,10 @@ const (
 
 	// orphanStratum is the stratum nodes fall back to with no synced source.
 	orphanStratum = 10
+
+	// broadcastDelayCutoff is the broadcastdelay value: negative keeps ntpd's
+	// delay calibration, its magnitude is the round-trip cutoff in seconds.
+	broadcastDelayCutoff = "-0.5"
 )
 
 // ErrNoSubnet is returned when the mesh subnet is missing or not IPv4.
@@ -122,7 +126,15 @@ func RenderFragment(p Params) ([]byte, error) {
 	}
 
 	b.WriteString("# Follow authenticated mesh broadcasts (also lets a GPS node follow another one)\n")
-	b.WriteString("broadcastclient\n\n")
+	b.WriteString("broadcastclient\n")
+	// ntpd measures each broadcaster's delay with a short client/server
+	// volley and drops the broadcaster when the measured round trip exceeds
+	// |broadcastdelay| (bug 3031), 50 ms by default. A multi-hop HaLow path
+	// exceeds that, and the association then cycles and never holds. A
+	// negative value keeps the volley and only raises the cutoff.
+	b.WriteString("# Negative: keep the delay-calibration volley, drop the server only past 500 ms\n")
+	b.WriteString("# (ntpd's default cutoff is 50 ms, which a multi-hop HaLow path exceeds)\n")
+	fmt.Fprintf(&b, "broadcastdelay %s\n\n", broadcastDelayCutoff)
 
 	b.WriteString("# With no synced source anywhere, keep running at this stratum\n")
 	fmt.Fprintf(&b, "tos orphan %d\n\n", orphanStratum)
