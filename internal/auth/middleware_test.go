@@ -357,6 +357,35 @@ func TestAPIAuthMiddleware_MeshJoinRequiresSession(t *testing.T) {
 	}
 }
 
+// TestAPIAuthMiddleware_GroupKeyRequiresSession pins that every MACsec
+// group key RPC (ExportGroupKey returns the CAK) needs a session.
+func TestAPIAuthMiddleware_GroupKeyRequiresSession(t *testing.T) {
+	store := auth.NewSessionStore(time.Hour, 16)
+	mw := auth.NewAPIAuthMiddleware(store, true)
+
+	for _, rpc := range []string{
+		"GenerateGroupKey", "ListGroupKeys", "ExportGroupKey",
+		"ApplyGroupKey", "SetGroupKeyEnabled", "DeleteGroupKey",
+	} {
+		path := "/openmanet.group_key.v1.GroupKeyService/" + rpc
+		t.Run(rpc, func(t *testing.T) {
+			called := false
+			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			assert.False(t, called, "group key RPCs must not bypass auth")
+			assert.Equal(t, http.StatusUnauthorized, rr.Code)
+		})
+	}
+}
+
 func TestAuthMiddleware_putsSessionInContext(t *testing.T) {
 	middlewares := map[string]func(*auth.SessionStore, bool) func(http.Handler) http.Handler{
 		"api":      auth.NewAPIAuthMiddleware,
