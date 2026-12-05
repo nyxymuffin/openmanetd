@@ -18,6 +18,7 @@ type fakeSystem struct {
 	configs   map[int][]byte
 	iface     string
 	status    map[int]string
+	macsec    map[string]string
 	statusErr error
 	createErr error
 	calls     []string
@@ -28,6 +29,7 @@ func newFakeSystem() *fakeSystem {
 		links:   map[string]macsecgroup.Cipher{},
 		configs: map[int][]byte{},
 		status:  map[int]string{},
+		macsec:  map[string]string{},
 	}
 }
 
@@ -289,4 +291,30 @@ func (f *fakeUCI) sectionCount(config, secType string) int {
 
 func (f *fakeSystem) LinkExists(name string) bool {
 	return f.hasLink(name)
+}
+
+func (f *fakeSystem) MACsecShow(_ context.Context, link string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out, ok := f.macsec[link]
+	if !ok {
+		return "", errors.New("no such link")
+	}
+
+	return out, nil
+}
+
+func (f *fakeSystem) setMACsec(link, out string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.macsec[link] = out
+}
+
+func (f *fakeSystem) setStatus(n int, out string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.status[n] = out
 }

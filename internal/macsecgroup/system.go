@@ -42,6 +42,8 @@ type System interface {
 	DeleteLink(ctx context.Context, name string) error
 	// LinkExists reports whether a net device of that name exists.
 	LinkExists(name string) bool
+	// MACsecShow returns `ip macsec show <link>`.
+	MACsecShow(ctx context.Context, link string) (string, error)
 	// WriteSupplicantConfig writes group n's config and the name of the
 	// interface its supplicant runs on.
 	WriteSupplicantConfig(n int, iface string, data []byte) error
@@ -131,6 +133,20 @@ func (s *OSSystem) LinkExists(name string) bool {
 	_, err := net.InterfaceByName(name)
 
 	return err == nil
+}
+
+// MACsecShow implements System.
+func (s *OSSystem) MACsecShow(ctx context.Context, link string) (string, error) {
+	var out bytes.Buffer
+
+	cmd := exec.CommandContext(ctx, s.ipPath(), "macsec", "show", link)
+	cmd.Stdout = &out
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("ip macsec show %s: %w", link, err)
+	}
+
+	return out.String(), nil
 }
 
 // WriteSupplicantConfig implements System.

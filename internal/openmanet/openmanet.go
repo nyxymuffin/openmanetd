@@ -176,6 +176,7 @@ func Start(staticFS fs.FS) {
 	// UCI reloads and link creation must not delay the API coming up.
 	groupKeys := newGroupKeyManager(cfg)
 	go reconcileGroupKeys(ctx, groupKeys, logger.GetLogger("groupkeys"))
+	go watchGroupKeys(ctx, groupKeys, logger.GetLogger("groupkeys"))
 
 	// One TTL-bounded wireless cache serves both the API handlers and
 	// the instrumentation snapshotter, so the snapshot adds no netlink

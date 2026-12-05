@@ -69,6 +69,20 @@ func reconcileGroupKeys(ctx context.Context, mgr *macsecgroup.Manager, log zerol
 	}
 }
 
+// watchGroupKeys runs the MKA merge watchdog (see macsecgroup.Watch) for
+// the daemon's lifetime and logs every supplicant restart it makes.
+func watchGroupKeys(ctx context.Context, mgr *macsecgroup.Manager, log zerolog.Logger) {
+	mgr.Watch(ctx, func(n int, err error) {
+		if err != nil {
+			log.Error().Err(err).Int("group", n).Msg("MACsec group watchdog could not restart the supplicant")
+
+			return
+		}
+
+		log.Warn().Int("group", n).Msg("MACsec groups: key server missed a member's key after a merge; restarted its supplicant")
+	})
+}
+
 // interfaceIPv4 returns the first IPv4 address on the named interface.
 func interfaceIPv4(name string) (net.IP, error) {
 	iface, err := net.InterfaceByName(name)
