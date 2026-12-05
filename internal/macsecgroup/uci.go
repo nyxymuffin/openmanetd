@@ -129,23 +129,59 @@ func removeGroupSections(reader network.ConfigReader, n int) error {
 		return err
 	}
 
-	zones, err := reader.GetSections(uciFirewall, uciZone)
+	zones, err := groupZones(reader, n)
 	if err != nil {
-		return fmt.Errorf("list firewall zones: %w", err)
+		return err
 	}
 
 	for _, z := range zones {
-		name, ok := reader.Get(uciFirewall, z, "name")
-		if !ok || len(name) == 0 || name[0] != NetworkName(n) {
-			continue
-		}
-
 		if err := reader.DelSection(uciFirewall, z); err != nil {
 			return fmt.Errorf("delete firewall zone %s: %w", z, err)
 		}
 	}
 
 	return nil
+}
+
+// groupZones lists the firewall zones that belong to group n: named grpN,
+// or covering only the grpN network (GetOrCreateZone appends a counter to
+// the name when grpN is already taken).
+func groupZones(reader network.ConfigReader, n int) ([]string, error) {
+	zones, err := reader.GetSections(uciFirewall, uciZone)
+	if err != nil {
+		return nil, fmt.Errorf("list firewall zones: %w", err)
+	}
+
+	want := NetworkName(n)
+
+	var out []string
+
+	for _, z := range zones {
+		name, _ := reader.Get(uciFirewall, z, "name")
+		nets, _ := reader.Get(uciFirewall, z, "network")
+
+		if (len(name) == 1 && name[0] == want) || (len(nets) == 1 && nets[0] == want) {
+			out = append(out, z)
+		}
+	}
+
+	return out, nil
+}
+
+// GroupNetworkPresent reports whether any UCI section of group n exists.
+func GroupNetworkPresent(reader network.ConfigReader, n int) bool {
+	for _, c := range []struct{ typ, section string }{
+		{uciDevice, bridgeSection(n)},
+		{uciInterface, NetworkName(n)},
+	} {
+		if sections, err := reader.GetSections(uciNetwork, c.typ); err == nil && slices.Contains(sections, c.section) {
+			return true
+		}
+	}
+
+	zones, err := groupZones(reader, n)
+
+	return err == nil && len(zones) > 0
 }
 
 func delIfPresent(reader network.ConfigReader, config, typ, section string) error {

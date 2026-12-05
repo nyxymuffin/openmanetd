@@ -13,10 +13,6 @@ const (
 	// 255 is avoided: hostap treats it as "never key server".
 	DefaultMKAPriority = 128
 
-	// ctrlRoot holds one control-socket directory per group, so several
-	// supplicants on the same parent interface do not collide.
-	ctrlRoot = "/var/run/wpa_supplicant_macsec"
-
 	zeroMAC = "00:00:00:00:00:00"
 
 	// kayYes is how hostap prints a true MKA flag.
@@ -54,7 +50,11 @@ func BridgeName(n int) string { return "br-grp" + strconv.Itoa(n) }
 func NetworkName(n int) string { return "grp" + strconv.Itoa(n) }
 
 // CtrlDir is group n's wpa_supplicant control-socket directory.
-func CtrlDir(n int) string { return ctrlRoot + "/" + NetworkName(n) }
+//
+// It sits inside DefaultConfDir, which the daemon creates: hostap creates
+// only the last path component of ctrl_interface, so a parent that does
+// not exist would stop every supplicant at start.
+func CtrlDir(n int) string { return DefaultConfDir + "/" + NetworkName(n) + ".ctrl" }
 
 // RenderConfig returns the wpa_supplicant_macsec configuration for rec.
 // The result contains the CAK: callers write it 0600 and never log it.

@@ -20,12 +20,24 @@ const (
 	cknLen = 16
 	cakLen = 32
 
+	// maxNameLen mirrors the proto's name max_len.
+	maxNameLen = 32
+
 	// startGrace is how long an unreachable supplicant reads as
 	// STARTING rather than FAILED after the group was started.
 	startGrace = 30 * time.Second
+
+	// opTimeout bounds one operation's commands and reloads, so a hung
+	// init script cannot hold the operation slot forever.
+	opTimeout = 2 * time.Minute
 )
 
 var (
+	// ErrInvalid: a record fails the same checks the proto rules apply.
+	ErrInvalid = errors.New("macsecgroup: invalid group")
+	// ErrStartFailed: the group is stored but could not start, so it was
+	// torn down and stored disabled.
+	ErrStartFailed = errors.New("macsecgroup: group stored but could not start; it is disabled")
 	// ErrGroupInUse: Generate on a group number already stored.
 	ErrGroupInUse = errors.New("macsecgroup: group number already in use")
 	// ErrCKNElsewhere: Apply check 1, the CKN is stored under another number.
@@ -85,8 +97,9 @@ type Group struct {
 // for concurrent use; mutations run one at a time.
 type Manager struct {
 	// Rand defaults to crypto/rand.Reader.
-	Rand     io.Reader
-	UCI      network.ConfigReader
+	Rand io.Reader
+	// UCI returns a fresh network/firewall reader for one operation.
+	UCI      func() network.ConfigReader
 	Reloader system.ServiceReloader
 	Sys      System
 	// Now defaults to time.Now.
@@ -148,18 +161,23 @@ func (m *Manager) init() {
 	})
 }
 
-func (m *Manager) lock(ctx context.Context) error {
+// begin waits for the operation slot (honoring ctx while waiting), then
+// returns a context for the work that a client disconnect cannot cancel:
+// an exec killed halfway would leave a VLAN without its link or UCI
+// committed but never reloaded. opTimeout still bounds a hung command.
+func (m *Manager) begin(ctx context.Context) (context.Context, func(), error) {
 	m.init()
 
 	select {
 	case m.sem <- struct{}{}:
-		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("wait for group operation: %w", ctx.Err())
+		return nil, nil, fmt.Errorf("wait for group operation: %w", ctx.Err())
 	}
-}
 
-func (m *Manager) unlock() { <-m.sem }
+	opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+
+	return opCtx, func() { cancel(); <-m.sem }, nil
+}
 
 func (m *Manager) now() time.Time {
 	if m.Now != nil {
@@ -191,17 +209,37 @@ func (m *Manager) random(n int) ([]byte, error) {
 	return b, nil
 }
 
+// validate re-checks what the proto rules already enforce at the API, so
+// a record from any caller is safe to store and render into a config.
+func validate(rec Record) error {
+	switch {
+	case rec.GroupNumber < MinGroup || rec.GroupNumber > MaxGroup:
+		return fmt.Errorf("%w: group number %d out of range", ErrInvalid, rec.GroupNumber)
+	case rec.Name == "" || len(rec.Name) > maxNameLen:
+		return fmt.Errorf("%w: name must be 1-%d characters", ErrInvalid, maxNameLen)
+	case len(rec.CKN) != cknLen:
+		return fmt.Errorf("%w: key name must be %d bytes", ErrInvalid, cknLen)
+	case len(rec.CAK) != cakLen:
+		return fmt.Errorf("%w: key must be %d bytes", ErrInvalid, cakLen)
+	case rec.Cipher != CipherGCMAES128 && rec.Cipher != CipherGCMAES256:
+		return fmt.Errorf("%w: unknown cipher %d", ErrInvalid, rec.Cipher)
+	}
+
+	return nil
+}
+
 // Generate creates group n with fresh key material and stores it.
 func (m *Manager) Generate(ctx context.Context, name string, n int, cipher *Cipher, enable bool) (Group, error) {
-	if err := m.lock(ctx); err != nil {
+	ctx, done, err := m.begin(ctx)
+	if err != nil {
 		return Group{}, err
 	}
-	defer m.unlock()
+	defer done()
 
-	if _, err := m.Store.Get(n); err == nil {
+	if _, getErr := m.Store.Get(n); getErr == nil {
 		return Group{}, ErrGroupInUse
-	} else if !errors.Is(err, ErrNotFound) {
-		return Group{}, err
+	} else if !errors.Is(getErr, ErrNotFound) {
+		return Group{}, getErr
 	}
 
 	ckn, err := m.random(cknLen)
@@ -221,23 +259,12 @@ func (m *Manager) Generate(ctx context.Context, name string, n int, cipher *Ciph
 		CAK:         cak,
 		Cipher:      m.DefaultCipher,
 		CreatedAt:   m.now().UTC(),
-		Enabled:     enable,
 	}
 	if cipher != nil {
 		rec.Cipher = *cipher
 	}
 
-	if err := m.Store.Put(rec); err != nil {
-		return Group{}, err
-	}
-
-	if enable {
-		if err := m.start(ctx, rec); err != nil {
-			return Group{}, err
-		}
-	}
-
-	return m.describe(ctx, rec), nil
+	return m.storeAndMaybeStart(ctx, rec, enable)
 }
 
 // List returns every group with live status, sorted by group number.
@@ -264,10 +291,15 @@ func (m *Manager) Export(n int) (Record, error) {
 // Apply stores rec from a scanned payload. Checks run in order and the
 // first match wins (see GroupKeyService.ApplyGroupKey).
 func (m *Manager) Apply(ctx context.Context, rec Record, enable, replace bool) (Group, error) {
-	if err := m.lock(ctx); err != nil {
+	if err := validate(rec); err != nil {
 		return Group{}, err
 	}
-	defer m.unlock()
+
+	ctx, done, err := m.begin(ctx)
+	if err != nil {
+		return Group{}, err
+	}
+	defer done()
 
 	recs, err := m.Store.List()
 	if err != nil {
@@ -301,14 +333,7 @@ func (m *Manager) Apply(ctx context.Context, rec Record, enable, replace bool) (
 
 		// Check 3: idempotent re-scan. enable can start, never stop.
 		if enable && !stored.Enabled {
-			stored.Enabled = true
-			if err := m.Store.Put(*stored); err != nil {
-				return Group{}, err
-			}
-
-			if err := m.start(ctx, *stored); err != nil {
-				return Group{}, err
-			}
+			return m.storeAndMaybeStart(ctx, *stored, true)
 		}
 
 		return m.describe(ctx, *stored), nil
@@ -321,25 +346,37 @@ func (m *Manager) Apply(ctx context.Context, rec Record, enable, replace bool) (
 		return Group{}, &ConflictError{GroupNumber: stored.GroupNumber, Name: stored.Name, Fingerprint: fp}
 	}
 
-	// Check 5: rotation. Stop the old group fully (its link may use a
-	// different cipher), then store and start the new one.
+	// Check 5: rotation. Tear the old group down fully (its link may use
+	// a different cipher), then store and start the new one. Teardown is
+	// best effort: start rebuilds everything it needs.
+	var stopErr error
 	if stored.Enabled {
-		if err := m.stop(ctx, stored.GroupNumber); err != nil {
-			return Group{}, err
-		}
+		stopErr = m.stop(ctx, stored.GroupNumber)
 	}
 
-	return m.storeAndMaybeStart(ctx, rec, enable || stored.Enabled)
+	g, err := m.storeAndMaybeStart(ctx, rec, enable || stored.Enabled)
+	if err != nil {
+		return Group{}, errors.Join(err, stopErr)
+	}
+
+	return g, nil
 }
 
+// storeAndMaybeStart stores rec and, when enable is set, starts it. A
+// failed start is rolled back: the group is torn down and stored
+// disabled, so it is never "enabled" with half its pieces in place.
 func (m *Manager) storeAndMaybeStart(ctx context.Context, rec Record, enable bool) (Group, error) {
+	if err := validate(rec); err != nil {
+		return Group{}, err
+	}
+
 	rec.Enabled = enable
 	if err := m.Store.Put(rec); err != nil {
 		return Group{}, err
 	}
 
 	if enable {
-		if err := m.start(ctx, rec); err != nil {
+		if err := m.startOrDisable(ctx, &rec); err != nil {
 			return Group{}, err
 		}
 	}
@@ -347,64 +384,86 @@ func (m *Manager) storeAndMaybeStart(ctx context.Context, rec Record, enable boo
 	return m.describe(ctx, rec), nil
 }
 
+func (m *Manager) startOrDisable(ctx context.Context, rec *Record) error {
+	startErr := m.start(ctx, *rec)
+	if startErr == nil {
+		return nil
+	}
+
+	stopErr := m.stop(ctx, rec.GroupNumber)
+
+	rec.Enabled = false
+	putErr := m.Store.Put(*rec)
+
+	return errors.Join(fmt.Errorf("%w: %w", ErrStartFailed, startErr), stopErr, putErr)
+}
+
 // SetEnabled starts or stops group n.
 func (m *Manager) SetEnabled(ctx context.Context, n int, enabled bool) (Group, error) {
-	if err := m.lock(ctx); err != nil {
+	ctx, done, err := m.begin(ctx)
+	if err != nil {
 		return Group{}, err
 	}
-	defer m.unlock()
+	defer done()
 
 	rec, err := m.Store.Get(n)
 	if err != nil {
 		return Group{}, err
 	}
 
-	rec.Enabled = enabled
-	if err = m.Store.Put(rec); err != nil {
+	if enabled {
+		return m.storeAndMaybeStart(ctx, rec, true)
+	}
+
+	rec.Enabled = false
+	if err := m.Store.Put(rec); err != nil {
 		return Group{}, err
 	}
 
-	if enabled {
-		err = m.start(ctx, rec)
-	} else {
-		err = m.stop(ctx, n)
-	}
-
-	if err != nil {
+	if err := m.stop(ctx, n); err != nil {
 		return Group{}, err
 	}
 
 	return m.describe(ctx, rec), nil
 }
 
-// Delete stops group n and erases its key.
+// Delete stops group n and erases its key. The key is erased even when
+// teardown fails; the error then reports what was left behind.
 func (m *Manager) Delete(ctx context.Context, n int) error {
-	if err := m.lock(ctx); err != nil {
-		return err
-	}
-	defer m.unlock()
-
-	rec, err := m.Store.Get(n)
+	ctx, done, err := m.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer done()
 
-	if rec.Enabled {
-		if err := m.stop(ctx, n); err != nil {
-			return err
-		}
-	}
-
-	return m.Store.Delete(n)
-}
-
-// Reconcile brings the node in line with the store: called once at
-// daemon start, since supplicant configs live on tmpfs.
-func (m *Manager) Reconcile(ctx context.Context) error {
-	if err := m.lock(ctx); err != nil {
+	if _, err := m.Store.Get(n); err != nil {
 		return err
 	}
-	defer m.unlock()
+
+	stopErr := m.stop(ctx, n)
+
+	if err := m.Store.Delete(n); err != nil {
+		return errors.Join(err, stopErr)
+	}
+
+	if stopErr != nil {
+		return fmt.Errorf("group %d key erased, cleanup incomplete: %w", n, stopErr)
+	}
+
+	return nil
+}
+
+// Reconcile brings the node in line with the store after a daemon start
+// (supplicant configs live on tmpfs). Enabled groups are started and stay
+// enabled on failure, so a retry can bring them up once the mesh has its
+// address. Disabled groups are only torn down if something of theirs is
+// actually present.
+func (m *Manager) Reconcile(ctx context.Context) error {
+	ctx, done, err := m.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	recs, err := m.Store.List()
 	if err != nil {
@@ -414,14 +473,26 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	var errs []error
 
 	for _, rec := range recs {
-		if rec.Enabled {
-			errs = append(errs, m.start(ctx, rec))
-		} else {
-			errs = append(errs, m.stop(ctx, rec.GroupNumber))
+		switch {
+		case rec.Enabled:
+			if startErr := m.start(ctx, rec); startErr != nil {
+				errs = append(errs, fmt.Errorf("group %d: %w", rec.GroupNumber, startErr))
+			}
+		case m.present(rec.GroupNumber):
+			if stopErr := m.stop(ctx, rec.GroupNumber); stopErr != nil {
+				errs = append(errs, fmt.Errorf("group %d: %w", rec.GroupNumber, stopErr))
+			}
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// present reports whether any piece of group n exists on the node.
+func (m *Manager) present(n int) bool {
+	return m.Sys.LinkExists(LinkName(n)) ||
+		m.Sys.LinkExists(VLANName(m.Parent(), n)) ||
+		GroupNetworkPresent(m.UCI(), n)
 }
 
 // start creates the VLAN, the MACsec link, bridge, address and zone,
@@ -449,7 +520,10 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 		return err
 	}
 
-	if err := ApplyGroupNetwork(m.UCI, n, addr); err != nil {
+	// A fresh reader per operation: the UCI library caches whole
+	// configs, and a long-lived copy would write back stale state over
+	// changes made since by the wizard, other handlers or LuCI.
+	if err := ApplyGroupNetwork(m.UCI(), n, addr); err != nil {
 		return fmt.Errorf("group %d network: %w", n, err)
 	}
 
@@ -466,32 +540,28 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 	return nil
 }
 
-// stop removes the supplicant first (so it cannot recreate the link),
-// then the link, bridge, address and zone.
+// stop removes the supplicant first (so it cannot keep using the link),
+// then the link, VLAN, bridge, address and zone. Every step runs even if
+// an earlier one fails; the errors are joined.
 func (m *Manager) stop(ctx context.Context, n int) error {
-	if err := m.Sys.RemoveSupplicantConfig(n); err != nil {
-		return err
+	var errs []error
+
+	add := func(what string, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s for group %d: %w", what, n, err))
+		}
 	}
 
-	if err := m.Reloader.Reload(ctx, SupplicantService); err != nil {
-		return fmt.Errorf("reload %s: %w", SupplicantService, err)
-	}
-
-	if err := m.Sys.DeleteLink(ctx, LinkName(n)); err != nil {
-		return fmt.Errorf("delete link for group %d: %w", n, err)
-	}
-
-	if err := m.Sys.DeleteLink(ctx, VLANName(m.Parent(), n)); err != nil {
-		return fmt.Errorf("delete vlan for group %d: %w", n, err)
-	}
-
-	if err := RemoveGroupNetwork(m.UCI, n); err != nil {
-		return fmt.Errorf("group %d network: %w", n, err)
-	}
+	add("remove supplicant config", m.Sys.RemoveSupplicantConfig(n))
+	add("reload "+SupplicantService, m.Reloader.Reload(ctx, SupplicantService))
+	add("delete link", m.Sys.DeleteLink(ctx, LinkName(n)))
+	add("delete vlan", m.Sys.DeleteLink(ctx, VLANName(m.Parent(), n)))
+	add("remove network", RemoveGroupNetwork(m.UCI(), n))
+	add("reload network", m.reloadNetwork(ctx))
 
 	m.started.clear(n)
 
-	return m.reloadNetwork(ctx)
+	return errors.Join(errs...)
 }
 
 func (m *Manager) reload(ctx context.Context) error {

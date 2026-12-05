@@ -149,6 +149,7 @@ func TestGroupKeyService_errorCodes(t *testing.T) {
 		{"in use", macsecgroup.ErrGroupInUse, connect.CodeAlreadyExists},
 		{"CKN elsewhere", macsecgroup.ErrCKNElsewhere, connect.CodeAlreadyExists},
 		{"key mismatch", macsecgroup.ErrKeyMismatch, connect.CodeInvalidArgument},
+		{"invalid", macsecgroup.ErrInvalid, connect.CodeInvalidArgument},
 		{"conflict", &macsecgroup.ConflictError{GroupNumber: 1, Name: "Blue", Fingerprint: "0123abcd"}, connect.CodeFailedPrecondition},
 		{"other", errors.New("uci commit failed"), connect.CodeInternal},
 	}

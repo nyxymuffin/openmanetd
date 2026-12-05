@@ -33,6 +33,9 @@ const (
 	recordPrefix = "grp"
 	recordSuffix = ".json"
 
+	// tempPrefix names in-progress writes; List removes leftovers.
+	tempPrefix = ".tmp-" + recordPrefix
+
 	// MinGroup and MaxGroup bound group numbers; they mirror the proto
 	// validation on group_number.
 	MinGroup = 1
@@ -94,6 +97,13 @@ func (s *Store) List() ([]Record, error) {
 	records := make([]Record, 0, len(entries))
 
 	for _, e := range entries {
+		// A temp file left by a crash mid-Put holds a CAK; drop it.
+		if strings.HasPrefix(e.Name(), tempPrefix) {
+			_ = os.Remove(filepath.Join(s.dir, e.Name())) // best effort; retried on the next List
+
+			continue
+		}
+
 		n, ok := groupFromFileName(e.Name())
 		if !ok {
 			continue
@@ -139,7 +149,7 @@ func (s *Store) Put(rec Record) error {
 		return fmt.Errorf("create store dir: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(s.dir, ".tmp-"+recordPrefix+"*")
+	tmp, err := os.CreateTemp(s.dir, tempPrefix+"*")
 	if err != nil {
 		return fmt.Errorf("create temp record: %w", err)
 	}
@@ -171,6 +181,12 @@ func (s *Store) Put(rec Record) error {
 
 	if err := os.Rename(tmpName, s.path(rec.GroupNumber)); err != nil {
 		return fmt.Errorf("rename record: %w", err)
+	}
+
+	// Sync the directory so the rename survives a power cut.
+	if dir, err := os.Open(s.dir); err == nil {
+		_ = dir.Sync()  // best effort: the record itself is already synced
+		_ = dir.Close() // read-only handle; nothing to flush
 	}
 
 	return nil

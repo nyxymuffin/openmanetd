@@ -83,3 +83,21 @@ func TestRemoveGroupNetwork(t *testing.T) {
 
 	require.NoError(t, macsecgroup.RemoveGroupNetwork(u, 1), "removing twice is fine")
 }
+
+func TestRemoveGroupNetwork_matchesSuffixedZoneByNetwork(t *testing.T) {
+	u := newFakeUCI()
+	// A pre-existing section named grp1 forces GetOrCreateZone to name the
+	// group's zone grp11; removal must still find it by its network.
+	require.NoError(t, u.AddSection("firewall", "grp1", "rule"))
+	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, 1, "10.201.1.5"))
+
+	zones, _ := u.GetSections("firewall", "zone")
+	require.Len(t, zones, 1)
+	assert.NotEqual(t, "grp1", zones[0])
+	assert.True(t, macsecgroup.GroupNetworkPresent(u, 1))
+
+	require.NoError(t, macsecgroup.RemoveGroupNetwork(u, 1))
+	assert.Equal(t, 0, u.sectionCount("firewall", "zone"))
+	assert.False(t, macsecgroup.GroupNetworkPresent(u, 1))
+	assert.True(t, u.has("firewall", "grp1"), "the unrelated rule stays")
+}

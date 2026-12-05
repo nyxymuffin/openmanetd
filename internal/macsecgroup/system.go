@@ -40,6 +40,8 @@ type System interface {
 	CreateLink(ctx context.Context, parent, name string, port int, c Cipher) error
 	// DeleteLink removes a link; a missing link is not an error.
 	DeleteLink(ctx context.Context, name string) error
+	// LinkExists reports whether a net device of that name exists.
+	LinkExists(name string) bool
 	// WriteSupplicantConfig writes group n's config and the name of the
 	// interface its supplicant runs on.
 	WriteSupplicantConfig(n int, iface string, data []byte) error
@@ -122,6 +124,13 @@ func (s *OSSystem) DeleteLink(ctx context.Context, name string) error {
 	}
 
 	return s.run(ctx, s.ipPath(), "link", "del", name)
+}
+
+// LinkExists implements System.
+func (s *OSSystem) LinkExists(name string) bool {
+	_, err := net.InterfaceByName(name)
+
+	return err == nil
 }
 
 // WriteSupplicantConfig implements System.

@@ -13,7 +13,7 @@ func TestNames(t *testing.T) {
 	assert.Equal(t, "macsec-grp3", macsecgroup.LinkName(3))
 	assert.Equal(t, "br-grp3", macsecgroup.BridgeName(3))
 	assert.Equal(t, "grp3", macsecgroup.NetworkName(3))
-	assert.Equal(t, "/var/run/wpa_supplicant_macsec/grp3", macsecgroup.CtrlDir(3))
+	assert.Equal(t, "/var/run/openmanet-macsec/grp3.ctrl", macsecgroup.CtrlDir(3))
 	assert.LessOrEqual(t, len(macsecgroup.LinkName(8)), 15, "IFNAMSIZ-1")
 	assert.Equal(t, 3003, macsecgroup.VLANID(3))
 	assert.Equal(t, "bat0.3003", macsecgroup.VLANName("bat0", 3))
@@ -27,7 +27,7 @@ func TestRenderConfig(t *testing.T) {
 	conf := string(macsecgroup.RenderConfig(rec, 128))
 
 	for _, want := range []string{
-		"ctrl_interface=/var/run/wpa_supplicant_macsec/grp2\n",
+		"ctrl_interface=/var/run/openmanet-macsec/grp2.ctrl\n",
 		"ap_scan=0\n",
 		"eapol_version=3\n",
 		"\tkey_mgmt=NONE\n",

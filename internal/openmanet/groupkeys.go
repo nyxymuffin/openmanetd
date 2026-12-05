@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/macsecgroup"
@@ -17,25 +18,55 @@ import (
 // the batman-adv interface; addresses derive from the mesh interface.
 func newGroupKeyManager(cfg *config.Config) *macsecgroup.Manager {
 	return &macsecgroup.Manager{
-		Store:    macsecgroup.NewStore(macsecgroup.DefaultStoreDir),
-		Sys:      &macsecgroup.OSSystem{},
-		UCI:      network.NewUCINetworkConfigReader(),
+		Store: macsecgroup.NewStore(macsecgroup.DefaultStoreDir),
+		Sys:   &macsecgroup.OSSystem{},
+		// A fresh reader per operation: go-uci caches whole configs, and a
+		// long-lived copy would commit stale network/firewall state.
+		UCI:      func() network.ConfigReader { return network.NewUCINetworkConfigReader() },
 		Reloader: &system.InitDReloader{},
 		Parent:   cfg.GetAlfredBatInterface,
 		MeshIP:   func() (net.IP, error) { return interfaceIPv4(cfg.GetMeshNetInterface()) },
 	}
 }
 
+const (
+	// reconcileRetry spaces restore attempts while the node is still
+	// coming up (no mesh address yet, netifd mid-reload).
+	reconcileRetry = 15 * time.Second
+	// reconcileAttempts bounds the retries: 20 x 15 s is 5 minutes.
+	reconcileAttempts = 20
+)
+
 // reconcileGroupKeys restores every stored group after a daemon start:
-// supplicant configs live on tmpfs and are gone after a reboot.
+// supplicant configs live on tmpfs and are gone after a reboot. Early at
+// boot the mesh interface may have no address yet, so failures retry.
+// Reconcile is idempotent, so a retry only redoes what is missing.
 func reconcileGroupKeys(ctx context.Context, mgr *macsecgroup.Manager, log zerolog.Logger) {
-	if err := mgr.Reconcile(ctx); err != nil {
-		log.Error().Err(err).Msg("Failed to restore MACsec groups")
+	ticker := time.NewTicker(reconcileRetry)
+	defer ticker.Stop()
 
-		return
+	for attempt := 1; ; attempt++ {
+		err := mgr.Reconcile(ctx)
+		if err == nil {
+			log.Info().Int("attempt", attempt).Msg("MACsec groups restored")
+
+			return
+		}
+
+		if attempt >= reconcileAttempts {
+			log.Error().Err(err).Int("attempts", attempt).Msg("Failed to restore MACsec groups; toggle them in Settings > Groups")
+
+			return
+		}
+
+		log.Warn().Err(err).Int("attempt", attempt).Msg("MACsec groups not restored yet; retrying")
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
-
-	log.Info().Msg("MACsec groups restored")
 }
 
 // interfaceIPv4 returns the first IPv4 address on the named interface.

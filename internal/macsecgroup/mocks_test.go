@@ -286,3 +286,7 @@ func (f *fakeUCI) sectionCount(config, secType string) int {
 
 	return len(s)
 }
+
+func (f *fakeSystem) LinkExists(name string) bool {
+	return f.hasLink(name)
+}

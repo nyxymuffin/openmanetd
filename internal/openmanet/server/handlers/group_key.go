@@ -222,7 +222,7 @@ func (s *GroupKeyService) mapError(op string, n int, err error) error {
 		return connect.NewError(connect.CodeNotFound, fmt.Errorf("group %d is not stored", n))
 	case errors.Is(err, macsecgroup.ErrGroupInUse), errors.Is(err, macsecgroup.ErrCKNElsewhere):
 		return connect.NewError(connect.CodeAlreadyExists, err)
-	case errors.Is(err, macsecgroup.ErrKeyMismatch):
+	case errors.Is(err, macsecgroup.ErrKeyMismatch), errors.Is(err, macsecgroup.ErrInvalid):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.As(err, &conflict):
 		return connect.NewError(connect.CodeFailedPrecondition, err)

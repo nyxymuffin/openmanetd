@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/macsecgroup"
+	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,7 +53,7 @@ func newTestManager(t *testing.T) *testEnv {
 	env.mgr = &macsecgroup.Manager{
 		Store:    macsecgroup.NewStore(t.TempDir()),
 		Sys:      env.sys,
-		UCI:      env.uci,
+		UCI:      func() network.ConfigReader { return env.uci },
 		Reloader: env.reload,
 		Parent:   func() string { return "bat0" },
 		MeshIP:   func() (net.IP, error) { return net.ParseIP("10.41.7.9"), nil },
@@ -396,3 +397,133 @@ func TestStatus_unreachableAfterGraceFails(t *testing.T) {
 	assert.Equal(t, macsecgroup.StateFailed, groups[0].Status.State)
 	assert.NotEmpty(t, groups[0].Status.Detail)
 }
+
+func TestGenerate_failedStartRollsBack(t *testing.T) {
+	env := newTestManager(t)
+	env.sys.createErr = errors.New("no macsec module")
+
+	_, err := env.mgr.Generate(context.Background(), "Blue", 1, nil, true)
+	require.ErrorIs(t, err, macsecgroup.ErrStartFailed)
+
+	rec, getErr := env.mgr.Export(1)
+	require.NoError(t, getErr, "the key is kept")
+	assert.False(t, rec.Enabled, "stored disabled, never half-enabled")
+	assert.False(t, env.sys.hasLink("bat0.3001"), "partial VLAN torn down")
+	assert.False(t, env.uci.has("network", "grp1"))
+}
+
+func TestSetEnabled_failedStartRollsBack(t *testing.T) {
+	env := newTestManager(t)
+	ctx := context.Background()
+
+	_, err := env.mgr.Generate(ctx, "Blue", 2, nil, false)
+	require.NoError(t, err)
+
+	env.sys.createErr = errors.New("no macsec module")
+	_, err = env.mgr.SetEnabled(ctx, 2, true)
+	require.ErrorIs(t, err, macsecgroup.ErrStartFailed)
+
+	rec, _ := env.mgr.Export(2)
+	assert.False(t, rec.Enabled)
+}
+
+func TestDelete_erasesKeyEvenWhenCleanupFails(t *testing.T) {
+	env := newTestManager(t)
+	ctx := context.Background()
+
+	_, err := env.mgr.Generate(ctx, "Blue", 1, nil, true)
+	require.NoError(t, err)
+
+	env.reload.err = errors.New("init script missing")
+
+	err = env.mgr.Delete(ctx, 1)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "key erased")
+
+	_, getErr := env.mgr.Export(1)
+	require.ErrorIs(t, getErr, macsecgroup.ErrNotFound)
+	assert.False(t, env.sys.hasLink("macsec-grp1"), "later steps still ran")
+}
+
+func TestReconcile_skipsAbsentDisabledGroups(t *testing.T) {
+	env := newTestManager(t)
+	require.NoError(t, env.mgr.Store.Put(makeRecord(t, 3)))
+
+	require.NoError(t, env.mgr.Reconcile(context.Background()))
+	assert.Empty(t, env.reload.list(), "nothing to tear down, so no reloads")
+	assert.Empty(t, env.sys.callLog())
+}
+
+func TestReconcile_keepsEnabledOnFailureForRetry(t *testing.T) {
+	env := newTestManager(t)
+	env.mgr.MeshIP = func() (net.IP, error) { return nil, errors.New("no IPv4 on br-ahwlan") }
+
+	on := makeRecord(t, 1)
+	on.Enabled = true
+	require.NoError(t, env.mgr.Store.Put(on))
+
+	require.Error(t, env.mgr.Reconcile(context.Background()))
+
+	rec, _ := env.mgr.Export(1)
+	assert.True(t, rec.Enabled, "a boot-time failure must not disable the group")
+
+	env.mgr.MeshIP = func() (net.IP, error) { return net.ParseIP("10.41.7.9"), nil }
+	require.NoError(t, env.mgr.Reconcile(context.Background()))
+	assert.NotNil(t, env.sys.config(1))
+}
+
+func TestApply_rejectsInvalidRecords(t *testing.T) {
+	env := newTestManager(t)
+
+	tests := map[string]func(*macsecgroup.Record){
+		"short CAK":  func(r *macsecgroup.Record) { r.CAK = r.CAK[:31] },
+		"long CKN":   func(r *macsecgroup.Record) { r.CKN = append(r.CKN, 0) },
+		"group 0":    func(r *macsecgroup.Record) { r.GroupNumber = 0 },
+		"group 9":    func(r *macsecgroup.Record) { r.GroupNumber = 9 },
+		"empty name": func(r *macsecgroup.Record) { r.Name = "" },
+		"bad cipher": func(r *macsecgroup.Record) { r.Cipher = 7 },
+	}
+
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := makeRecord(t, 1)
+			mutate(&rec)
+
+			_, err := env.mgr.Apply(context.Background(), rec, false, false)
+			assert.ErrorIs(t, err, macsecgroup.ErrInvalid)
+		})
+	}
+}
+
+func TestManager_requestCancelDoesNotAbortWork(t *testing.T) {
+	env := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var (
+		errAfterCancel error
+		hasDeadline    bool
+		calls          int
+	)
+
+	env.mgr.Reloader = reloaderFunc(func(c context.Context, _ string) error {
+		calls++
+
+		cancel() // the client goes away mid-operation
+
+		errAfterCancel = errors.Join(errAfterCancel, c.Err())
+		_, hasDeadline = c.Deadline()
+
+		return nil
+	})
+
+	_, err := env.mgr.Generate(ctx, "Blue", 1, nil, true)
+	require.NoError(t, err)
+	require.Positive(t, calls)
+	assert.NoError(t, errAfterCancel, "work runs detached from the request")
+	assert.True(t, hasDeadline, "but bounded by a timeout")
+}
+
+type reloaderFunc func(context.Context, string) error
+
+func (f reloaderFunc) Reload(ctx context.Context, svc string) error  { return f(ctx, svc) }
+func (f reloaderFunc) Restart(ctx context.Context, svc string) error { return f(ctx, svc) }
