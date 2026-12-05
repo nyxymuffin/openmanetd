@@ -302,3 +302,54 @@ func TestManagerRun_unconfiguredMeshRecordsError(t *testing.T) {
 	assert.False(t, m.State().Broadcasts)
 	assert.Zero(t, node.restartCount())
 }
+
+func TestManagerReconcile_dhcpOption(t *testing.T) {
+	boom := errors.New("boom")
+
+	tests := []struct {
+		name        string
+		changed     bool
+		ensureErr   error
+		reloadErr   error
+		wantReloads int
+		wantErr     string
+	}{
+		{name: "added, dnsmasq reloaded", changed: true, wantReloads: 1},
+		{name: "already present, no reload", changed: false},
+		{name: "ensure fails", ensureErr: boom, wantErr: "dhcp option 42"},
+		{name: "reload fails", changed: true, reloadErr: boom, wantReloads: 1, wantErr: "reload dnsmasq"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &fakeNode{facts: clientFacts(t)}
+			reloads := 0
+			deps := timesync.Deps{
+				Paths:        testPaths(t),
+				Facts:        node.readFacts,
+				Files:        newFakeFileStore(),
+				EnsureServer: node.ensure,
+				RestartNTPD:  node.restart,
+				NTPGroupID:   func() int { return testNTPGroup },
+				EnsureDHCP:   func() (bool, error) { return tc.changed, tc.ensureErr },
+				ReloadDHCP: func(_ context.Context) error {
+					reloads++
+
+					return tc.reloadErr
+				},
+			}
+			m := timesync.NewManager(zerolog.Nop(), deps, false, 0)
+
+			_, err := m.Reconcile(context.Background())
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, tc.wantReloads, reloads)
+			assert.Equal(t, 1, node.restartCount(), "ntpd is configured even when DHCP fails")
+		})
+	}
+}

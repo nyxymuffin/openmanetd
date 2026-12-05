@@ -14,6 +14,8 @@ import (
 const (
 	// ntpdService is the OpenWrt init script name.
 	ntpdService = "ntpd"
+	// dnsmasqService serves the mesh DHCP pool.
+	dnsmasqService = "dnsmasq"
 	// ntpGroup is the group ntpd drops to (ntpd -u ntp:ntp).
 	ntpGroup = "ntp"
 	// DefaultGPSDAddr is gpsd's local control socket.
@@ -59,6 +61,8 @@ func NodeDeps(opts NodeOptions) (Deps, error) {
 		EnsureServer: func() (bool, error) { return EnsureNTPServer(reader) },
 		RestartNTPD:  func(ctx context.Context) error { return reloader.Restart(ctx, ntpdService) },
 		NTPGroupID:   lookupNTPGroup,
+		EnsureDHCP:   func() (bool, error) { return EnsureDHCPNTPOption(reader, section) },
+		ReloadDHCP:   func(ctx context.Context) error { return reloader.Reload(ctx, dnsmasqService) },
 	}, nil
 }
 

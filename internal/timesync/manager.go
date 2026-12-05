@@ -63,6 +63,11 @@ type Deps struct {
 	// NTPGroupID returns the ntp group's ID for the keys file, or -1 to
 	// leave the group alone (the file is then readable by root only).
 	NTPGroupID func() int
+	// EnsureDHCP adds DHCP option 42 to the mesh pool and reports whether it
+	// changed anything; nil skips DHCP.
+	EnsureDHCP func() (bool, error)
+	// ReloadDHCP reloads dnsmasq after EnsureDHCP changed the pool.
+	ReloadDHCP func(ctx context.Context) error
 	// Paths are the file locations; the zero value means DefaultPaths.
 	Paths Paths
 }
@@ -209,12 +214,18 @@ func (m *Manager) Reconcile(ctx context.Context) (Params, error) {
 		return params, err
 	}
 
-	if !changed {
-		return params, nil
+	if changed {
+		if err := m.restartNTPD(ctx, params); err != nil {
+			return params, err
+		}
 	}
 
+	return params, m.ensureDHCP(ctx)
+}
+
+func (m *Manager) restartNTPD(ctx context.Context, params Params) error {
 	if err := m.deps.RestartNTPD(ctx); err != nil {
-		return params, fmt.Errorf("timesync: restart ntpd: %w", err)
+		return fmt.Errorf("timesync: restart ntpd: %w", err)
 	}
 
 	m.status.mu.Lock()
@@ -224,7 +235,32 @@ func (m *Manager) Reconcile(ctx context.Context) (Params, error) {
 	m.log.Info().Str("role", params.Role.String()).Bool("pps", params.PPS && params.Role == RoleGPS).
 		Bool("broadcast", params.Broadcasts()).Msg("timesync: ntpd configuration updated")
 
-	return params, nil
+	return nil
+}
+
+// ensureDHCP points EUDs at their node's ntpd with DHCP option 42 and
+// reloads dnsmasq when the option was added.
+func (m *Manager) ensureDHCP(ctx context.Context) error {
+	if m.deps.EnsureDHCP == nil {
+		return nil
+	}
+
+	changed, err := m.deps.EnsureDHCP()
+	if err != nil {
+		return fmt.Errorf("timesync: dhcp option 42: %w", err)
+	}
+
+	if !changed {
+		return nil
+	}
+
+	if err := m.deps.ReloadDHCP(ctx); err != nil {
+		return fmt.Errorf("timesync: reload dnsmasq: %w", err)
+	}
+
+	m.log.Info().Msg("timesync: DHCP option 42 added to the mesh pool")
+
+	return nil
 }
 
 // apply writes the keys file before the fragment that names it, seeds the
