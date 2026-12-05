@@ -83,8 +83,8 @@ func TestRenderFragment_variants(t *testing.T) {
 		{
 			name:          "anchor client broadcasts without refclocks",
 			params:        timesync.Params{Role: timesync.RoleClient, AlwaysBroadcast: true, Subnet: mustSubnet(t, "10.41.0.0/16")},
-			contains:      []string{"broadcast 10.41.255.255 key 1 minpoll 6\n"},
-			notContains:   []string{"127.127.28"},
+			contains:      []string{"broadcast 10.41.255.255 key 1 minpoll 6\n", "tos orphan 8\n"},
+			notContains:   []string{"127.127.28", "tos orphan 10\n"},
 			wantBroadcast: true,
 		},
 		{

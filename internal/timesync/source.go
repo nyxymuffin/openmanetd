@@ -17,10 +17,12 @@ const (
 	SourcePPS
 	// SourceMesh: a mesh broadcast from another node.
 	SourceMesh
-	// SourceOrphan: no synced source anywhere; ntpd runs in orphan mode at
-	// stratum 10 or above. Nodes agree with each other but not necessarily
-	// with real time, so this must not count as "synchronized" for anything
-	// that needs correct time (certificate checks, config conflict rules).
+	// SourceOrphan: no synced source anywhere; ntpd runs in orphan mode, at
+	// stratum 10 on its own clock or from stratum 8 when it is, or follows,
+	// an alwaysBroadcast anchor. Nodes agree with each other but not
+	// necessarily with real time, so this must not count as "synchronized"
+	// for anything that needs correct time (certificate checks, config
+	// conflict rules).
 	SourceOrphan
 )
 
@@ -42,18 +44,25 @@ func (s Source) String() string {
 	}
 }
 
-// ClassifySource says where the time comes from, and for SourceMesh which
-// node's address.
+// ClassifySource says where the time comes from, and for SourceMesh (or
+// SourceOrphan following an anchor) which node's address.
 func ClassifySource(st ControlStatus) (Source, string) {
 	if !st.Sys.Synced() {
 		return SourceNone, ""
 	}
 
-	if st.Sys.Stratum >= orphanStratum {
+	peer, ok := sysPeer(st)
+
+	// GPS time reaches the mesh at stratum 2; stratum 8 and up only comes
+	// from orphan mode, directly or through an anchor.
+	if st.Sys.Stratum >= anchorStratum {
+		if ok && !isRefclock(peer.SrcAddr) {
+			return SourceOrphan, peer.SrcAddr
+		}
+
 		return SourceOrphan, ""
 	}
 
-	peer, ok := sysPeer(st)
 	if !ok {
 		return SourceMesh, ""
 	}
@@ -66,6 +75,10 @@ func ClassifySource(st ControlStatus) (Source, string) {
 	default:
 		return SourceMesh, peer.SrcAddr
 	}
+}
+
+func isRefclock(addr string) bool {
+	return addr == refclockPPS || addr == refclockNMEA
 }
 
 func sysPeer(st ControlStatus) (PeerVars, bool) {

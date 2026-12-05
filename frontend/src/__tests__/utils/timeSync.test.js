@@ -99,6 +99,9 @@ describe('DescribeSource', () => {
     expect(describeSource(s(TimeSource.MESH, { sourceAddress: '10.41.0.1' }))).toBe('Mesh broadcast · 10.41.0.1');
     expect(describeSource(s(TimeSource.MESH))).toBe('Mesh broadcast');
     expect(describeSource(s(TimeSource.ORPHAN))).toBe('Orphan mode (no GPS on the mesh)');
+    expect(describeSource(s(TimeSource.ORPHAN, { sourceAddress: '10.41.0.7' }))).toBe(
+      'Orphan mode · following anchor 10.41.0.7',
+    );
     expect(describeSource(s(TimeSource.NONE))).toBe('Waiting for a source');
     expect(describeSource(s(TimeSource.UNSPECIFIED))).toBe('—');
   });

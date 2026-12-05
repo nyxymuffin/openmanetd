@@ -75,7 +75,9 @@ export function describeSource(status) {
     case TimeSource.MESH:
       return status.sourceAddress ? `Mesh broadcast · ${status.sourceAddress}` : 'Mesh broadcast';
     case TimeSource.ORPHAN:
-      return 'Orphan mode (no GPS on the mesh)';
+      return status.sourceAddress
+        ? `Orphan mode · following anchor ${status.sourceAddress}`
+        : 'Orphan mode (no GPS on the mesh)';
     case TimeSource.NONE:
       return 'Waiting for a source';
     default:

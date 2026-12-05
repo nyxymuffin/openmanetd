@@ -63,12 +63,25 @@ describe('MeshTimePanel', () => {
 
   it('warns in orphan mode instead of calling it synchronized', () => {
     const { container } = render(
-      <MeshTimePanel status={meshClient({ synchronized: false, source: TimeSource.ORPHAN, stratum: 10, peers: [] })} />,
+      <MeshTimePanel
+        status={meshClient({ synchronized: false, source: TimeSource.ORPHAN, sourceAddress: '', stratum: 10, peers: [] })}
+      />,
     );
 
     expect(container.querySelector('.v.warn').textContent).toBe('ORPHAN · MESH ONLY');
     expect(screen.getByText('Orphan mode (no GPS on the mesh)')).toBeTruthy();
     expect(container.querySelector('table')).toBeNull();
+  });
+
+  it('names the anchor an orphan node follows, still as a warning', () => {
+    const { container } = render(
+      <MeshTimePanel
+        status={meshClient({ synchronized: false, source: TimeSource.ORPHAN, sourceAddress: '10.41.0.7', stratum: 9 })}
+      />,
+    );
+
+    expect(container.querySelector('.v.warn').textContent).toBe('ORPHAN · MESH ONLY');
+    expect(screen.getByText('Orphan mode · following anchor 10.41.0.7')).toBeTruthy();
   });
 
   it('shows a GPS node with PPS', () => {

@@ -44,6 +44,13 @@ const (
 	// orphanStratum is the stratum nodes fall back to with no synced source.
 	orphanStratum = 10
 
+	// anchorStratum is the orphan stratum of an alwaysBroadcast node. ntpd
+	// elects the orphan parent among sources at its own orphan stratum by
+	// lowest address, so an anchor at the same stratum as everyone else is
+	// followed only by nodes with higher addresses. Below the clients'
+	// orphan stratum, the anchor is an ordinary server every node selects.
+	anchorStratum = 8
+
 	// broadcastDelayCutoff is the broadcastdelay value: negative keeps ntpd's
 	// delay calibration, its magnitude is the round-trip cutoff in seconds.
 	broadcastDelayCutoff = "-0.5"
@@ -136,8 +143,14 @@ func RenderFragment(p Params) ([]byte, error) {
 	b.WriteString("# (ntpd's default cutoff is 50 ms, which a multi-hop HaLow path exceeds)\n")
 	fmt.Fprintf(&b, "broadcastdelay %s\n\n", broadcastDelayCutoff)
 
-	b.WriteString("# With no synced source anywhere, keep running at this stratum\n")
-	fmt.Fprintf(&b, "tos orphan %d\n\n", orphanStratum)
+	if p.AlwaysBroadcast {
+		b.WriteString("# Mesh time anchor: with no synced source, run below the other nodes'\n")
+		b.WriteString("# orphan stratum so every node follows this one\n")
+		fmt.Fprintf(&b, "tos orphan %d\n\n", anchorStratum)
+	} else {
+		b.WriteString("# With no synced source anywhere, keep running at this stratum\n")
+		fmt.Fprintf(&b, "tos orphan %d\n\n", orphanStratum)
+	}
 
 	b.WriteString("# Serve time; no remote configuration or status queries. These flags are\n")
 	b.WriteString("# added to the init script's default restrict lines.\n")

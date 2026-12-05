@@ -206,6 +206,25 @@ func TestClassifySource(t *testing.T) {
 		{name: "unsynced", st: timesync.ControlStatus{Sys: timesync.SysVars{Leap: 3, Stratum: 16}}, want: timesync.SourceNone},
 		{name: "orphan", st: timesync.ControlStatus{Sys: timesync.SysVars{Leap: 0, Stratum: 10, RefID: "127.0.0.1"}}, want: timesync.SourceOrphan},
 		{name: "orphan child", st: timesync.ControlStatus{Sys: timesync.SysVars{Leap: 0, Stratum: 11}}, want: timesync.SourceOrphan},
+		{name: "anchor itself", st: timesync.ControlStatus{Sys: timesync.SysVars{Leap: 0, Stratum: 8, RefID: "127.0.0.1"}}, want: timesync.SourceOrphan},
+		{
+			name: "following an anchor",
+			st: timesync.ControlStatus{
+				Sys:   timesync.SysVars{Stratum: 9, SysPeer: 4},
+				Peers: []timesync.PeerVars{{AssocID: 4, SrcAddr: "10.41.0.7", Stratum: 8}},
+			},
+			want:     timesync.SourceOrphan,
+			wantAddr: "10.41.0.7",
+		},
+		{
+			name: "stratum 7 from the mesh is still mesh",
+			st: timesync.ControlStatus{
+				Sys:   timesync.SysVars{Stratum: 7, SysPeer: 4},
+				Peers: []timesync.PeerVars{{AssocID: 4, SrcAddr: "10.41.0.9", Stratum: 6}},
+			},
+			want:     timesync.SourceMesh,
+			wantAddr: "10.41.0.9",
+		},
 		{name: "pps by selection", st: timesync.ControlStatus{Sys: timesync.SysVars{Stratum: 1}, Peers: gpsPeers}, want: timesync.SourcePPS},
 		{
 			name: "nmea by sys peer id",
