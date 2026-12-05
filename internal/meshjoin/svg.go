@@ -18,6 +18,13 @@ import (
 // Horizontal runs of set modules are merged into one path segment each
 // to keep the document small.
 func RenderSVG(text string) (string, error) {
+	return RenderSVGWithLabel(text, "Mesh join QR code")
+}
+
+// RenderSVGWithLabel is RenderSVG with a caller-chosen aria-label, so
+// other QR payloads (group keys) reuse the same renderer. The label is
+// written verbatim and must not contain quotes or markup.
+func RenderSVGWithLabel(text, label string) (string, error) {
 	if text == "" {
 		return "", errors.New("meshjoin: empty text")
 	}
@@ -38,7 +45,9 @@ func RenderSVG(text string) (string, error) {
 	b.WriteString(strconv.Itoa(size))
 	b.WriteByte(' ')
 	b.WriteString(strconv.Itoa(size))
-	b.WriteString(`" shape-rendering="crispEdges" role="img" aria-label="Mesh join QR code"><path fill="currentColor" d="`)
+	b.WriteString(`" shape-rendering="crispEdges" role="img" aria-label="`)
+	b.WriteString(label)
+	b.WriteString(`"><path fill="currentColor" d="`)
 
 	for y, row := range bitmap {
 		x := 0
