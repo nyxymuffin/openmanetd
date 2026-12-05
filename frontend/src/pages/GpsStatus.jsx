@@ -611,8 +611,9 @@ export function MeshTimePanel({ status }) {
   const stratum = status?.ntpdReachable ? String(status.stratum) : '—';
   const peers = useMemo(
     () =>
-      (status?.peers ?? []).map((p) => ({
-        key: `${p.address}-${p.referenceId}`,
+      (status?.peers ?? []).map((p, i) => ({
+        // ntpd can hold two associations for one broadcaster (the calibration volley).
+        key: `${i}-${p.address}`,
         tally: selectionTally(p.selection),
         name: peerName(p.address),
         refid: p.referenceId || '—',
