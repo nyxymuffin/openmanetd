@@ -89,10 +89,13 @@ func RenderConfig(rec Record, priority int) []byte {
 type KaYStatus struct {
 	KeyServerMAC string
 	LivePeers    int
-	Active       bool
-	Secured      bool
-	Failed       bool
-	IsKeyServer  bool
+	// PotentialPeers counts peers seen but not yet live; it is 0 in a
+	// settled group.
+	PotentialPeers int
+	Active         bool
+	Secured        bool
+	Failed         bool
+	IsKeyServer    bool
 }
 
 // ParseStatus reads wpa_cli status output. The MKA lines come from
@@ -128,6 +131,10 @@ func ParseStatus(out string) KaYStatus {
 			actorSCI = val
 		case "key_server_sci":
 			ksSCI = val
+		case "potential_peers":
+			if n, err := strconv.Atoi(val); err == nil && n > st.PotentialPeers {
+				st.PotentialPeers = n
+			}
 		case "live_peers":
 			if n, err := strconv.Atoi(val); err == nil && n > st.LivePeers {
 				st.LivePeers = n

@@ -73,11 +73,12 @@ type WatchState struct {
 // rejoins following a mesh split, the key server reports a Secured group
 // but never installs a receive SA for that member, so traffic between
 // the two stays down. Restarting the key server's supplicant clears it in
-// about 8 s; restarting the member does not. Watch detects the state
-// (this node is key server and has fewer keyed receive channels than MKA
-// live peers) and restarts the group's supplicant once it has lasted
-// stuckAfter. Comparing against live peers keeps a long split, where a
-// departed peer's channel has no key, from triggering restarts.
+// about 8 s; restarting the member does not. A rarer second failure
+// leaves members unable to see each other (peers stuck as potential).
+// Watch detects either state (see stuck) and restarts this node's
+// supplicant once it has lasted stuckAfter. Comparing keyed channels
+// against live peers keeps a long split, where a departed peer's channel
+// has no key, from triggering restarts.
 func (m *Manager) Watch(ctx context.Context, onRestart func(n int, err error)) {
 	ticker := time.NewTicker(WatchInterval)
 	defer ticker.Stop()
@@ -113,7 +114,7 @@ func (m *Manager) CheckStuck(ctx context.Context, states map[int]*WatchState, on
 			states[n] = st
 		}
 
-		if !rec.Enabled || !m.keyServerMissingKeys(ctx, n) {
+		if !rec.Enabled || !m.stuck(ctx, n) {
 			st.stuckSince = time.Time{}
 
 			continue
@@ -138,16 +139,29 @@ func (m *Manager) CheckStuck(ctx context.Context, states map[int]*WatchState, on
 	}
 }
 
-// keyServerMissingKeys reports whether this node is group n's key server
-// and holds fewer keyed receive channels than it has live peers.
-func (m *Manager) keyServerMissingKeys(ctx context.Context, n int) bool {
+// stuck reports whether group n shows one of the two merge failures seen
+// in the MKA emulation:
+//   - this node is key server and holds fewer keyed receive channels than
+//     it has live peers (it never installed a rejoined member's key);
+//   - the group is Secured but peers stay potential and never become live
+//     (members that cannot see each other after the merge). A settled
+//     group has no potential peers; a joining one has them only briefly.
+func (m *Manager) stuck(ctx context.Context, n int) bool {
 	out, err := m.Sys.SupplicantStatus(ctx, n, VLANName(m.Parent(), n))
 	if err != nil {
 		return false
 	}
 
 	kay := ParseStatus(out)
-	if !kay.Secured || !kay.IsKeyServer || kay.LivePeers == 0 {
+	if !kay.Secured {
+		return false
+	}
+
+	if kay.PotentialPeers > 0 {
+		return true
+	}
+
+	if !kay.IsKeyServer || kay.LivePeers == 0 {
 		return false
 	}
 

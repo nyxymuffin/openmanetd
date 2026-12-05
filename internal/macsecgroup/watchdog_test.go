@@ -194,3 +194,32 @@ func TestCheckStuck_skipsDisabledGroups(t *testing.T) {
 
 	assert.Empty(t, restarts)
 }
+
+// statusMemberPotential is member b in the second merge failure seen in
+// emulation: Secured, but c stays a potential peer and never goes live.
+const statusMemberPotential = `PAE KaY status=Active
+Secured=Yes
+actor_sci=02:00:00:00:00:02@1
+key_server_sci=02:00:00:00:00:01@1
+live_peers=1
+potential_peers=6
+`
+
+func TestCheckStuck_restartsMemberWithPotentialPeers(t *testing.T) {
+	env := newWatchEnv(t)
+	env.sys.setStatus(1, statusMemberPotential)
+	env.sys.setMACsec("macsec-grp1", macsecHealthy)
+
+	states := map[int]*macsecgroup.WatchState{}
+
+	var restarts []int
+
+	pass(env, states, 0, &restarts)
+	pass(env, states, 25*time.Second, &restarts)
+	assert.Equal(t, []int{1}, restarts)
+}
+
+func TestParseStatus_potentialPeers(t *testing.T) {
+	assert.Equal(t, 6, macsecgroup.ParseStatus(statusMemberPotential).PotentialPeers)
+	assert.Equal(t, 0, macsecgroup.ParseStatus(statusMember).PotentialPeers)
+}
