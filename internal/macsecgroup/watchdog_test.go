@@ -109,14 +109,14 @@ func TestCheckStuck_backoffBetweenRestarts(t *testing.T) {
 	pass(env, states, 25*time.Second, &restarts)
 	require.Len(t, restarts, 1)
 
-	// Still stuck: the next restart waits for the 60 s backoff.
-	for range 6 {
+	// Still stuck: the next restart waits for the 30 s backoff.
+	for range 5 {
 		pass(env, states, 5*time.Second, &restarts)
 	}
 
 	assert.Len(t, restarts, 1, "within backoff")
 
-	for range 8 {
+	for range 2 {
 		pass(env, states, 5*time.Second, &restarts)
 	}
 

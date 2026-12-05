@@ -19,8 +19,10 @@ const (
 	// so 20 s is well past a normal key change.
 	stuckAfter = 20 * time.Second
 
-	// restartBackoff spaces restarts of one group.
-	restartBackoff = 60 * time.Second
+	// restartBackoff spaces restarts of one group. Emulation sometimes needed a
+	// second restart; a restart settles in about 8 s, so 30 s (on top of the
+	// 20 s stuck window) still rules out restart loops.
+	restartBackoff = 30 * time.Second
 )
 
 // ParseKeyedRXSCs counts the receive secure channels in `ip macsec show`
