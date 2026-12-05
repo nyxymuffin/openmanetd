@@ -69,7 +69,7 @@ func TestManagerReconcile_firstRunWritesAndRestarts(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, fs.FileMode(0o640), keys.perm)
 	assert.Equal(t, testNTPGroup, keys.gid)
-	assert.Contains(t, string(keys.data), "1 AES128CMAC 6e06d0d43e4d7299b1c53694b32bcbd6\n")
+	assert.Contains(t, string(keys.data), "1 AES128CMAC f89c2e6512b9b8278eb54cecadc6a7ad\n")
 
 	frag, ok := files.file(paths.Fragment)
 	require.True(t, ok)
@@ -123,7 +123,7 @@ func TestManagerReconcile_changesRestart(t *testing.T) {
 			mutate: func(f *timesync.Facts) { f.Credentials.Passphrase = "correct horse battery staple" },
 			check: func(t *testing.T, _, keys string) {
 				t.Helper()
-				assert.NotContains(t, keys, "6e06d0d43e4d7299b1c53694b32bcbd6")
+				assert.NotContains(t, keys, "f89c2e6512b9b8278eb54cecadc6a7ad")
 			},
 		},
 		{
@@ -352,4 +352,33 @@ func TestManagerReconcile_dhcpOption(t *testing.T) {
 			assert.Equal(t, 1, node.restartCount(), "ntpd is configured even when DHCP fails")
 		})
 	}
+}
+
+// Argon2id runs once per credential set: a second reconcile with the same
+// credentials reuses the key, and a credential change derives a new one.
+func TestManagerReconcile_keyCachedPerCredentials(t *testing.T) {
+	node := &fakeNode{facts: clientFacts(t)}
+	files := newFakeFileStore()
+	m, paths := newTestManager(t, node, files, testNTPGroup, false)
+
+	_, err := m.Reconcile(context.Background())
+	require.NoError(t, err)
+
+	first, _ := files.file(paths.Keys)
+
+	_, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+
+	same, _ := files.file(paths.Keys)
+	assert.Equal(t, string(first.data), string(same.data))
+
+	f := clientFacts(t)
+	f.Credentials.MeshID = "other-mesh"
+	node.setFacts(f)
+
+	_, err = m.Reconcile(context.Background())
+	require.NoError(t, err)
+
+	changed, _ := files.file(paths.Keys)
+	assert.NotEqual(t, string(first.data), string(changed.data))
 }

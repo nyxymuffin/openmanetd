@@ -125,3 +125,26 @@ func TestPersistDrift(t *testing.T) {
 		})
 	}
 }
+
+func TestDrift_symlinksIgnored(t *testing.T) {
+	drift, persisted := driftPaths(t)
+	secret := filepath.Join(filepath.Dir(drift), "secret")
+	writeFile(t, secret, "12.5\n")
+	require.NoError(t, os.MkdirAll(filepath.Dir(persisted), 0o755))
+	require.NoError(t, os.Symlink(secret, persisted))
+
+	// A symlinked persisted copy is not trusted: seed falls back to 0 ppm.
+	changed, err := timesync.SeedDrift(timesync.DiskFiles{}, drift, persisted, -1)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, "0.000\n", readFile(t, drift))
+
+	// A symlinked live drift file is not copied to flash.
+	require.NoError(t, os.Remove(drift))
+	require.NoError(t, os.Symlink(secret, drift))
+
+	other := filepath.Join(filepath.Dir(persisted), "other")
+	written, err := timesync.PersistDrift(timesync.DiskFiles{}, drift, other)
+	require.NoError(t, err)
+	assert.False(t, written)
+}

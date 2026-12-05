@@ -12,6 +12,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+
+	"golang.org/x/crypto/argon2"
 )
 
 const (
@@ -27,6 +29,17 @@ const (
 	// keyInfo is the HKDF info string. It separates the NTP key from any
 	// other key derived from the same mesh passphrase.
 	keyInfo = "openmanet-ntp"
+
+	// stretchSaltPrefix separates this Argon2id use from any other on the
+	// same passphrase; the mesh ID follows it.
+	stretchSaltPrefix = "openmanetd-ntp-v1:"
+
+	// Argon2id cost: the OWASP baseline (19 MiB, 2 passes, 1 lane). It is
+	// paid once per credential change; the manager caches the key.
+	stretchTime    = 2
+	stretchMemory  = 19 * 1024 // KiB
+	stretchThreads = 1
+	stretchLength  = 32
 )
 
 // ErrNoPassphrase is returned when the mesh has no SAE passphrase to derive from.
@@ -42,10 +55,16 @@ type Key [keyLength]byte
 // String hides the key material.
 func (Key) String() string { return "timesync.Key(redacted)" }
 
-// DeriveKey derives the mesh NTP key with HKDF-SHA256 (RFC 5869): the mesh
-// SAE passphrase is the input key material, the mesh ID is the salt and
-// "openmanet-ntp" is the info string. Every node holding the same mesh
-// credentials derives the same key, so nothing extra is distributed.
+// DeriveKey derives the mesh NTP key from the mesh SAE passphrase and mesh
+// ID. Every node holding the same mesh credentials derives the same key, so
+// nothing extra is distributed.
+//
+// The passphrase is first stretched with Argon2id (salt "openmanetd-ntp-v1:"
+// plus the mesh ID), then HKDF-SHA256 (RFC 5869) expands it with the mesh ID
+// as salt and "openmanet-ntp" as info. The stretch matters: every broadcast
+// carries a CMAC under this key and the mesh ID is public, so with HKDF alone
+// one captured packet would let anyone test passphrase guesses at hash speed,
+// undoing what SAE does to resist offline dictionary attacks.
 func DeriveKey(passphrase, meshID string) (Key, error) {
 	var key Key
 
@@ -57,7 +76,10 @@ func DeriveKey(passphrase, meshID string) (Key, error) {
 		return key, ErrNoMeshID
 	}
 
-	out, err := hkdf.Key(sha256.New, []byte(passphrase), []byte(meshID), keyInfo, keyLength)
+	stretched := argon2.IDKey([]byte(passphrase), []byte(stretchSaltPrefix+meshID),
+		stretchTime, stretchMemory, stretchThreads, stretchLength)
+
+	out, err := hkdf.Key(sha256.New, stretched, []byte(meshID), keyInfo, keyLength)
 	if err != nil {
 		return key, fmt.Errorf("timesync: derive key: %w", err)
 	}

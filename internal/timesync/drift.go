@@ -29,6 +29,9 @@ const (
 	maxDriftPPM = 500.0
 
 	driftPerm fs.FileMode = 0o644
+
+	// maxDriftFileSize bounds a drift file read; ntpd writes one short line.
+	maxDriftFileSize = 256
 )
 
 // SeedDrift creates ntpd's drift file when it is missing, from the copy on
@@ -40,7 +43,7 @@ const (
 // "not synchronized". With a drift file ntpd is synchronized at the first
 // update after the step, and its PLL corrects a wrong frequency as it runs.
 func SeedDrift(files FileStore, driftPath, persistedPath string, gid int) (bool, error) {
-	if _, err := os.Stat(driftPath); err == nil {
+	if _, err := os.Lstat(driftPath); err == nil {
 		return false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return false, fmt.Errorf("timesync: stat drift: %w", err)
@@ -95,8 +98,15 @@ func ParseDrift(data []byte) (float64, bool) {
 	return ppm, true
 }
 
+// readDrift reads a drift file as root from a directory ntpd owns, so it
+// refuses symlinks and anything but a small regular file.
 func readDrift(path string) (float64, bool) {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: fixed drift file paths
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxDriftFileSize {
+		return 0, false
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec // G304: fixed drift file paths, checked above
 	if err != nil {
 		return 0, false
 	}

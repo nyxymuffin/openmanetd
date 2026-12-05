@@ -110,6 +110,11 @@ func TestReadMeshSubnet(t *testing.T) {
 		{name: "ipv6 ipaddr", opts: map[string][]string{"ipaddr": {"fd00::1"}}, wantErr: true},
 		{name: "bad netmask", opts: map[string][]string{"ipaddr": {"10.41.0.1"}, "netmask": {"255.0.255.0"}}, wantErr: true},
 		{name: "bad cidr", opts: map[string][]string{"ipaddr": {"10.41.0.1/99"}}, wantErr: true},
+		{name: "cidr /0 refused", opts: map[string][]string{"ipaddr": {"0.0.0.0/0"}}, wantErr: true},
+		{name: "cidr /7 refused", opts: map[string][]string{"ipaddr": {"10.0.0.1/7"}}, wantErr: true},
+		{name: "cidr /31 refused", opts: map[string][]string{"ipaddr": {"10.41.0.1/31"}}, wantErr: true},
+		{name: "netmask /0 refused", opts: map[string][]string{"ipaddr": {"10.41.0.1"}, "netmask": {"0.0.0.0"}}, wantErr: true},
+		{name: "cidr /8 and /30 allowed", opts: map[string][]string{"ipaddr": {"10.41.0.1/30"}}, want: "10.41.0.0/30"},
 	}
 
 	for _, tc := range tests {

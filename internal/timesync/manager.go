@@ -87,9 +87,41 @@ type State struct {
 type Manager struct {
 	log             zerolog.Logger
 	status          *managerStatus
+	keys            *keyCache
 	deps            Deps
 	interval        time.Duration
 	alwaysBroadcast bool
+}
+
+// keyCache keeps the last derived key: Argon2id costs tens of megabytes and
+// up to seconds on small boards, so it runs only when the credentials change.
+//
+//nolint:govet // fieldalignment: mu stays directly above the fields it guards (concurrency rule).
+type keyCache struct {
+	mu    sync.Mutex // protects the fields below
+	creds MeshCredentials
+	key   Key
+	ok    bool
+}
+
+func (c *keyCache) derive(creds MeshCredentials) (Key, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.ok && c.creds == creds {
+		return c.key, nil
+	}
+
+	key, err := DeriveKey(creds.Passphrase, creds.MeshID)
+	if err != nil {
+		c.ok = false
+
+		return key, err
+	}
+
+	c.creds, c.key, c.ok = creds, key, true
+
+	return key, nil
 }
 
 // managerStatus is the part of the manager the status API reads while Run
@@ -114,7 +146,7 @@ func NewManager(log zerolog.Logger, deps Deps, alwaysBroadcast bool, interval ti
 		deps.Paths = DefaultPaths()
 	}
 
-	return &Manager{log: log, deps: deps, status: &managerStatus{}, interval: interval, alwaysBroadcast: alwaysBroadcast}
+	return &Manager{log: log, deps: deps, status: &managerStatus{}, keys: &keyCache{}, interval: interval, alwaysBroadcast: alwaysBroadcast}
 }
 
 // Run reconciles at once and then every interval until ctx is canceled,
@@ -199,7 +231,7 @@ func (m *Manager) Reconcile(ctx context.Context) (Params, error) {
 		params.Role = RoleGPS
 	}
 
-	key, err := DeriveKey(facts.Credentials.Passphrase, facts.Credentials.MeshID)
+	key, err := m.keys.derive(facts.Credentials)
 	if err != nil {
 		return params, err
 	}

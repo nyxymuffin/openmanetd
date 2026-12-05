@@ -31,6 +31,11 @@ const (
 
 	// ppsKtimer is the kernel's software test PPS source; it is not a GPS.
 	ppsKtimer = "ktimer"
+
+	// The mesh subnet's prefix must leave room for nodes and must not be so
+	// wide that the restrict line without nopeer covers the internet.
+	minMeshPrefix = 8
+	maxMeshPrefix = 30
 )
 
 // ErrNoMeshIface is returned when no enabled mesh wifi-iface exists yet,
@@ -104,7 +109,7 @@ func ReadMeshSubnet(reader network.ConfigReader, section string) (*net.IPNet, er
 			return nil, fmt.Errorf("timesync: network %s ipaddr: %w", section, err)
 		}
 
-		return subnet, nil
+		return checkMeshSubnet(section, subnet)
 	}
 
 	ip := net.ParseIP(nw.IPAddr).To4()
@@ -123,11 +128,21 @@ func ReadMeshSubnet(reader network.ConfigReader, section string) (*net.IPNet, er
 	}
 
 	mask := net.IPMask(maskIP)
-	if ones, bits := mask.Size(); bits == 0 || ones == 0 {
+	if _, bits := mask.Size(); bits == 0 {
 		return nil, fmt.Errorf("timesync: network %s netmask %q is not contiguous: %w", section, maskText, ErrNoSubnet)
 	}
 
-	return &net.IPNet{IP: ip.Mask(mask), Mask: mask}, nil
+	return checkMeshSubnet(section, &net.IPNet{IP: ip.Mask(mask), Mask: mask})
+}
+
+func checkMeshSubnet(section string, subnet *net.IPNet) (*net.IPNet, error) {
+	ones, bits := subnet.Mask.Size()
+	if subnet.IP.To4() == nil || bits != 8*net.IPv4len || ones < minMeshPrefix || ones > maxMeshPrefix {
+		return nil, fmt.Errorf("timesync: network %s subnet %s must be IPv4 /%d to /%d: %w",
+			section, subnet, minMeshPrefix, maxMeshPrefix, ErrNoSubnet)
+	}
+
+	return subnet, nil
 }
 
 // gpsdDevices is the part of gpsd's DEVICES reply this package reads.

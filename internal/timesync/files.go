@@ -34,6 +34,10 @@ func (DiskFiles) WriteIfChanged(path string, data []byte, perm fs.FileMode, gid 
 		return false, fmt.Errorf("timesync: create %s: %w", dir, err)
 	}
 
+	if err := checkDir(dir); err != nil {
+		return false, err
+	}
+
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
 	if err != nil {
 		return false, fmt.Errorf("timesync: create temp for %s: %w", path, err)
@@ -67,8 +71,29 @@ func (DiskFiles) Remove(path string) (bool, error) {
 	return true, nil
 }
 
+// ErrUnsafeDir is returned when a directory openmanetd writes into as root
+// could be controlled by another user.
+var ErrUnsafeDir = errors.New("timesync: unsafe directory")
+
+// checkDir refuses a directory that is a symlink, is owned by another user,
+// or is writable by group or others: /tmp/ntpd.d sits in world-writable /tmp,
+// and whoever controls it controls what ntpd, running as root, reads.
+func checkDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("timesync: stat %s: %w", dir, err)
+	}
+
+	if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || fileUID(info) != os.Geteuid() {
+		return fmt.Errorf("%w: %s must be a directory owned by uid %d and not group or world writable",
+			ErrUnsafeDir, dir, os.Geteuid())
+	}
+
+	return nil
+}
+
 func unchanged(path string, data []byte, perm fs.FileMode, gid int) (bool, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -77,7 +102,8 @@ func unchanged(path string, data []byte, perm fs.FileMode, gid int) (bool, error
 		return false, fmt.Errorf("timesync: stat %s: %w", path, err)
 	}
 
-	if info.Mode().Perm() != perm || (gid >= 0 && fileGID(info) != gid) {
+	// A symlink or other non-regular file is replaced by the rename.
+	if !info.Mode().IsRegular() || info.Mode().Perm() != perm || (gid >= 0 && fileGID(info) != gid) {
 		return false, nil
 	}
 
