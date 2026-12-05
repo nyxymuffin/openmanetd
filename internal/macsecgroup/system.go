@@ -1,0 +1,194 @@
+package macsecgroup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+)
+
+const (
+	// DefaultConfDir is where supplicant configs are written. It is on
+	// tmpfs, so keys never reach flash outside the store; the daemon
+	// rewrites it on start. The openmanet-macsec init script starts one
+	// procd instance per grpN.conf found here.
+	DefaultConfDir = "/var/run/openmanet-macsec"
+
+	// SupplicantService is the init.d script that runs the supplicants.
+	SupplicantService = "openmanet-macsec"
+
+	// parentFile names the parent interface for the init script.
+	parentFile = "parent"
+
+	confDirMode  os.FileMode = 0o700
+	confFileMode os.FileMode = 0o600
+
+	defaultIPPath     = "ip"
+	defaultWPACLIPath = "/usr/sbin/wpa_cli_macsec"
+)
+
+// System is every side effect outside UCI that a group needs.
+type System interface {
+	// CreateLink creates MACsec link name on parent with SCI port and
+	// cipher. An existing link of that name is left as it is.
+	CreateLink(ctx context.Context, parent, name string, port int, c Cipher) error
+	// DeleteLink removes a link; a missing link is not an error.
+	DeleteLink(ctx context.Context, name string) error
+	// WriteSupplicantConfig writes group n's config and the parent file.
+	WriteSupplicantConfig(n int, parent string, data []byte) error
+	// RemoveSupplicantConfig removes group n's config.
+	RemoveSupplicantConfig(n int) error
+	// SupplicantStatus returns `wpa_cli status` for group n.
+	SupplicantStatus(ctx context.Context, n int, parent string) (string, error)
+}
+
+// OSSystem is the production System. Zero values select the defaults.
+type OSSystem struct {
+	ConfDir    string
+	IPPath     string
+	WPACLIPath string
+}
+
+var _ System = (*OSSystem)(nil)
+
+func (s *OSSystem) confDir() string {
+	if s.ConfDir != "" {
+		return s.ConfDir
+	}
+
+	return DefaultConfDir
+}
+
+func (s *OSSystem) ipPath() string {
+	if s.IPPath != "" {
+		return s.IPPath
+	}
+
+	return defaultIPPath
+}
+
+func (s *OSSystem) wpaCLIPath() string {
+	if s.WPACLIPath != "" {
+		return s.WPACLIPath
+	}
+
+	return defaultWPACLIPath
+}
+
+// CipherArg is the iproute2 spelling of c.
+func CipherArg(c Cipher) string {
+	if c == CipherGCMAES256 {
+		return "gcm-aes-256"
+	}
+
+	return "gcm-aes-128"
+}
+
+// CreateLink implements System.
+func (s *OSSystem) CreateLink(ctx context.Context, parent, name string, port int, c Cipher) error {
+	if _, err := net.InterfaceByName(name); err == nil {
+		return nil
+	}
+
+	return s.run(ctx, s.ipPath(), "link", "add", "link", parent, "name", name,
+		"type", "macsec", "port", strconv.Itoa(port), "cipher", CipherArg(c), "encrypt", "on")
+}
+
+// DeleteLink implements System.
+func (s *OSSystem) DeleteLink(ctx context.Context, name string) error {
+	if _, err := net.InterfaceByName(name); err != nil {
+		return nil //nolint:nilerr // a missing link is already deleted
+	}
+
+	return s.run(ctx, s.ipPath(), "link", "del", name)
+}
+
+// WriteSupplicantConfig implements System.
+func (s *OSSystem) WriteSupplicantConfig(n int, parent string, data []byte) error {
+	dir := s.confDir()
+	if err := os.MkdirAll(dir, confDirMode); err != nil {
+		return fmt.Errorf("create supplicant config dir: %w", err)
+	}
+
+	if err := writeFileAtomic(filepath.Join(dir, parentFile), []byte(parent+"\n")); err != nil {
+		return err
+	}
+
+	return writeFileAtomic(filepath.Join(dir, NetworkName(n)+".conf"), data)
+}
+
+// RemoveSupplicantConfig implements System.
+func (s *OSSystem) RemoveSupplicantConfig(n int) error {
+	err := os.Remove(filepath.Join(s.confDir(), NetworkName(n)+".conf"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove supplicant config: %w", err)
+	}
+
+	return nil
+}
+
+// SupplicantStatus implements System.
+func (s *OSSystem) SupplicantStatus(ctx context.Context, n int, parent string) (string, error) {
+	var out bytes.Buffer
+
+	cmd := exec.CommandContext(ctx, s.wpaCLIPath(), "-p", CtrlDir(n), "-i", parent, "status")
+	cmd.Stdout = &out
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("wpa_cli status: %w", err)
+	}
+
+	return out.String(), nil
+}
+
+func (s *OSSystem) run(ctx context.Context, name string, args ...string) error {
+	var stderr bytes.Buffer
+
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %v: %w: %s", name, args, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+
+	return nil
+}
+
+// writeFileAtomic writes data mode 0600 via a temp file and rename, so
+// the supplicant (and procd's file watch) never sees a partial config.
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // no-op after a successful rename
+
+	if err := tmp.Chmod(confFileMode); err != nil {
+		_ = tmp.Close() // the chmod error is the one worth reporting
+
+		return fmt.Errorf("chmod temp file: %w", err)
+	}
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close() // the write error is the one worth reporting
+
+		return fmt.Errorf("write temp file: %w", err)
+	}
+
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("rename temp file: %w", err)
+	}
+
+	return nil
+}
