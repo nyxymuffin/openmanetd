@@ -18,8 +18,8 @@ const (
 	// SourceMesh: a mesh broadcast from another node.
 	SourceMesh
 	// SourceOrphan: no synced source anywhere; ntpd runs in orphan mode, at
-	// stratum 10 on its own clock or from stratum 8 when it is, or follows,
-	// an alwaysBroadcast anchor. Nodes agree with each other but not
+	// stratum 10 on its own clock, or from stratum 7 when it is, or follows,
+	// a mesh time anchor (pinned at 7, elected at 8). Nodes agree with each other but not
 	// necessarily with real time, so this must not count as "synchronized"
 	// for anything that needs correct time (certificate checks, config
 	// conflict rules).
@@ -53,9 +53,9 @@ func ClassifySource(st ControlStatus) (Source, string) {
 
 	peer, ok := sysPeer(st)
 
-	// GPS time reaches the mesh at stratum 2; stratum 8 and up only comes
+	// GPS time reaches the mesh at stratum 2; stratum 7 and up only comes
 	// from orphan mode, directly or through an anchor.
-	if st.Sys.Stratum >= anchorStratum {
+	if st.Sys.Stratum >= pinnedStratum {
 		if ok && !isRefclock(peer.SrcAddr) {
 			return SourceOrphan, peer.SrcAddr
 		}

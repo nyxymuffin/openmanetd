@@ -12,8 +12,15 @@ const (
 	// GPS node's cold start (about five minutes without a drift file).
 	anchorStartDelay = 5 * time.Minute
 	// anchorJitter spreads the start of nodes that lost their source at the
-	// same moment, so one usually starts before the others hear nothing.
-	anchorJitter = 3 * time.Minute
+	// same moment. It is several broadcast intervals wide, so the first
+	// anchor is usually heard before most other nodes' delays run out.
+	anchorJitter = 5 * time.Minute
+	// anchorOrphanWait is ntpd's orphanwait on an anchor: how long after a
+	// restart ntpd waits before it runs on its own clock and broadcasts. The
+	// default is 300 s; the election already waited longer than that.
+	anchorOrphanWait = 15
+	// fullReach is ntpd's reach register after eight answered polls.
+	fullReach = 0xff
 )
 
 // anchorElection decides whether a client without GPS acts as the mesh time
@@ -21,8 +28,10 @@ const (
 // make them agree; one broadcasting node can (see anchorStratum). A node
 // that hears neither GPS-derived time nor an anchor for its start delay
 // becomes the anchor. An anchor stands down when it hears a better source:
-// GPS-derived time (below the anchor stratum) or another anchor with a lower
-// address. That leaves one anchor per mesh, the same airtime as one GPS node.
+// GPS-derived time steadily (a full reach register, so a flapping fix does
+// not restart it each time), a pinned anchor (alwaysBroadcast, at
+// pinnedStratum), or another elected anchor with a lower address. That
+// leaves one anchor per mesh, the same airtime as one GPS node.
 //
 // The zero value is a node that is not the anchor; callers serialize access.
 type anchorElection struct {
@@ -62,6 +71,12 @@ func (e *anchorElection) update(st ControlStatus, now time.Time) bool {
 	return e.active
 }
 
+// restartLonely starts the listening period again: after ntpd was silent
+// or restarted, its empty association list says nothing about the mesh.
+func (e *anchorElection) restartLonely() {
+	e.lonelySince = time.Time{}
+}
+
 // reset is for a node that has GPS, where the election does not apply.
 func (e *anchorElection) reset() {
 	e.active = false
@@ -79,7 +94,12 @@ func hearSources(st ControlStatus) (heard, better bool) {
 
 		heard = true
 
-		if p.Stratum < anchorStratum || lowerAddr(p.SrcAddr, p.DstAddr) {
+		switch {
+		case p.Stratum < pinnedStratum:
+			better = better || p.Reach == fullReach
+		case p.Stratum == pinnedStratum:
+			better = true
+		case lowerAddr(p.SrcAddr, p.DstAddr):
 			better = true
 		}
 	}

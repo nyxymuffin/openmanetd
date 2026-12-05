@@ -218,11 +218,12 @@ func TestClassifySource(t *testing.T) {
 			want:     timesync.SourceOrphan,
 			wantAddr: "10.41.0.7",
 		},
+		{name: "pinned anchor itself", st: timesync.ControlStatus{Sys: timesync.SysVars{Leap: 0, Stratum: 7, RefID: "127.0.0.1"}}, want: timesync.SourceOrphan},
 		{
-			name: "stratum 7 from the mesh is still mesh",
+			name: "stratum 6 from the mesh is still mesh",
 			st: timesync.ControlStatus{
-				Sys:   timesync.SysVars{Stratum: 7, SysPeer: 4},
-				Peers: []timesync.PeerVars{{AssocID: 4, SrcAddr: "10.41.0.9", Stratum: 6}},
+				Sys:   timesync.SysVars{Stratum: 6, SysPeer: 4},
+				Peers: []timesync.PeerVars{{AssocID: 4, SrcAddr: "10.41.0.9", Stratum: 5}},
 			},
 			want:     timesync.SourceMesh,
 			wantAddr: "10.41.0.9",

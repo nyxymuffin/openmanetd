@@ -85,7 +85,8 @@ func reconcileBroadcasts(t *testing.T, m *timesync.Manager) bool {
 func becomeAnchor(t *testing.T, m *timesync.Manager, ntpd *fakeNTPDStatus) {
 	t.Helper()
 
-	require.False(t, reconcileBroadcasts(t, m), "not before the delay")
+	require.False(t, reconcileBroadcasts(t, m), "first config: ntpd restarts")
+	require.False(t, reconcileBroadcasts(t, m), "listening starts after the restart")
 	ntpd.advance(testAnchorDelay)
 	require.True(t, reconcileBroadcasts(t, m), "anchor after hearing nothing for the delay")
 }
@@ -94,6 +95,8 @@ func TestAnchorElection_lonelyClientBecomesAnchor(t *testing.T) {
 	m, ntpd, node := newAnchorManager(t, clientFacts(t), false)
 
 	assert.False(t, reconcileBroadcasts(t, m))
+	ntpd.advance(time.Hour)
+	assert.False(t, reconcileBroadcasts(t, m), "the restart for the first config restarted the listening period")
 	ntpd.advance(testAnchorDelay - time.Second)
 	assert.False(t, reconcileBroadcasts(t, m), "one second short of the delay")
 	ntpd.advance(time.Second)
@@ -112,7 +115,9 @@ func TestAnchorElection_heardSourcePreventsElection(t *testing.T) {
 		want bool
 	}{
 		{name: "GPS-derived broadcast", peer: meshPeer("10.41.0.1", 1)},
+		{name: "GPS-derived broadcast with partial reach", peer: timesync.PeerVars{SrcAddr: "10.41.0.1", DstAddr: "10.41.0.5", Stratum: 1, Reach: 1, Authentic: true}},
 		{name: "existing anchor, higher address", peer: meshPeer("10.41.0.9", 8)},
+		{name: "pinned anchor", peer: meshPeer("10.41.0.9", 7)},
 		{name: "unauthenticated broadcast is ignored", peer: timesync.PeerVars{SrcAddr: "10.41.0.1", Stratum: 1, Reach: 0xff}, want: true},
 		{name: "unreachable broadcaster is ignored", peer: timesync.PeerVars{SrcAddr: "10.41.0.1", Stratum: 1, Authentic: true}, want: true},
 		{name: "orphan stratum broadcaster is not an anchor", peer: meshPeer("10.41.0.1", 10), want: true},
@@ -124,6 +129,7 @@ func TestAnchorElection_heardSourcePreventsElection(t *testing.T) {
 			m, ntpd, _ := newAnchorManager(t, clientFacts(t), false)
 			ntpd.set([]timesync.PeerVars{tc.peer}, nil)
 
+			reconcileBroadcasts(t, m)
 			reconcileBroadcasts(t, m)
 			ntpd.advance(2 * testAnchorDelay)
 			assert.Equal(t, tc.want, reconcileBroadcasts(t, m))
@@ -137,7 +143,13 @@ func TestAnchorElection_anchorStandsDown(t *testing.T) {
 		peer     timesync.PeerVars
 		wantKeep bool
 	}{
-		{name: "GPS node appears", peer: meshPeer("10.41.0.9", 1)},
+		{name: "GPS node heard steadily", peer: meshPeer("10.41.0.9", 1)},
+		{
+			name:     "GPS node heard once (fix flapping) keeps the anchor",
+			peer:     timesync.PeerVars{SrcAddr: "10.41.0.9", DstAddr: "10.41.0.5", Stratum: 1, Reach: 0x01, Authentic: true},
+			wantKeep: true,
+		},
+		{name: "pinned anchor, even with a higher address", peer: meshPeer("10.41.0.9", 7)},
 		{name: "anchor with a lower address", peer: meshPeer("10.41.0.2", 8)},
 		{name: "anchor with an unknown local address", peer: timesync.PeerVars{SrcAddr: "10.41.0.9", Stratum: 8, Reach: 1, Authentic: true}},
 		{name: "anchor with a higher address yields to us", peer: meshPeer("10.41.0.9", 8), wantKeep: true},
@@ -177,6 +189,24 @@ func TestAnchorElection_ntpdSilenceKeepsDecision(t *testing.T) {
 	assert.True(t, reconcileBroadcasts(t, m))
 }
 
+// A lonely node whose ntpd stops answering listens for the full delay again
+// once ntpd is back: a fresh ntpd's empty peer list says nothing.
+func TestAnchorElection_ntpdSilenceRestartsListening(t *testing.T) {
+	m, ntpd, _ := newAnchorManager(t, clientFacts(t), false)
+	reconcileBroadcasts(t, m)
+	reconcileBroadcasts(t, m)
+
+	ntpd.advance(testAnchorDelay - time.Second)
+	ntpd.set(nil, errors.New("ntpd down"))
+	require.False(t, reconcileBroadcasts(t, m))
+
+	ntpd.set(nil, nil)
+	ntpd.advance(time.Second)
+	assert.False(t, reconcileBroadcasts(t, m), "listening starts again")
+	ntpd.advance(testAnchorDelay)
+	assert.True(t, reconcileBroadcasts(t, m))
+}
+
 func TestAnchorElection_gpsNodeNeverAnchors(t *testing.T) {
 	f := clientFacts(t)
 	f.GPS = true
@@ -187,7 +217,7 @@ func TestAnchorElection_gpsNodeNeverAnchors(t *testing.T) {
 
 	params, err := m.Reconcile(context.Background())
 	require.NoError(t, err)
-	assert.False(t, params.AlwaysBroadcast, "a GPS node broadcasts as itself, not as an anchor")
+	assert.False(t, params.Anchor, "a GPS node broadcasts as itself, not as an anchor")
 	assert.Equal(t, 1, node.restartCount())
 }
 
@@ -201,7 +231,8 @@ func TestAnchorElection_gpsLossStartsFresh(t *testing.T) {
 	reconcileBroadcasts(t, m)
 
 	node.setFacts(clientFacts(t))
-	assert.False(t, reconcileBroadcasts(t, m), "the delay counts from the GPS loss")
+	assert.False(t, reconcileBroadcasts(t, m), "GPS loss: ntpd restarts as a client")
+	assert.False(t, reconcileBroadcasts(t, m), "listening starts after the restart")
 	ntpd.advance(testAnchorDelay)
 	assert.True(t, reconcileBroadcasts(t, m))
 }
@@ -210,7 +241,10 @@ func TestAnchorElection_alwaysBroadcastNeverStandsDown(t *testing.T) {
 	m, ntpd, _ := newAnchorManager(t, clientFacts(t), true)
 	ntpd.set([]timesync.PeerVars{meshPeer("10.41.0.1", 1)}, nil)
 
-	assert.True(t, reconcileBroadcasts(t, m))
+	params, err := m.Reconcile(context.Background())
+	require.NoError(t, err)
+	assert.True(t, params.Broadcasts())
+	assert.False(t, params.Anchor, "pinned, not elected")
 }
 
 func TestAnchorElection_stateReportsAnchor(t *testing.T) {

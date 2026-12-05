@@ -44,12 +44,15 @@ const (
 	// orphanStratum is the stratum nodes fall back to with no synced source.
 	orphanStratum = 10
 
-	// anchorStratum is the orphan stratum of an alwaysBroadcast node. ntpd
-	// elects the orphan parent among sources at its own orphan stratum by
-	// lowest address, so an anchor at the same stratum as everyone else is
-	// followed only by nodes with higher addresses. Below the clients'
-	// orphan stratum, the anchor is an ordinary server every node selects.
+	// anchorStratum is the orphan stratum of an elected anchor. ntpd elects
+	// the orphan parent among sources at its own orphan stratum by lowest
+	// address, so an anchor at the same stratum as everyone else is followed
+	// only by nodes with higher addresses. Below the clients' orphan stratum,
+	// the anchor is an ordinary server every node selects.
 	anchorStratum = 8
+	// pinnedStratum is the orphan stratum of an alwaysBroadcast node: below
+	// an elected anchor, so the elected one follows it and stands down.
+	pinnedStratum = 7
 
 	// broadcastDelayCutoff is the broadcastdelay value: negative keeps ntpd's
 	// delay calibration, its magnitude is the round-trip cutoff in seconds.
@@ -69,14 +72,30 @@ type Params struct {
 	Role     Role
 	// PPS adds the gpsd PPS refclock (SHM unit 1). Only used for RoleGPS.
 	PPS bool
-	// AlwaysBroadcast makes a node without GPS broadcast too, so it can act
-	// as the mesh's time anchor in orphan mode when no GPS node is present.
+	// AlwaysBroadcast pins a node as the mesh time anchor: it broadcasts
+	// with or without GPS, at pinnedStratum when no source is synced.
 	AlwaysBroadcast bool
+	// Anchor makes a node without GPS broadcast as the elected mesh time
+	// anchor (see anchorElection), at anchorStratum.
+	Anchor bool
 }
 
 // Broadcasts reports whether a node with these params sends mesh broadcasts.
 func (p Params) Broadcasts() bool {
-	return p.Role == RoleGPS || p.AlwaysBroadcast
+	return p.Role == RoleGPS || p.AlwaysBroadcast || p.Anchor
+}
+
+// orphanTOS returns the orphan stratum, and ntpd's orphanwait in seconds
+// (0 keeps ntpd's default) for these params.
+func (p Params) orphanTOS() (stratum, wait int) {
+	switch {
+	case p.AlwaysBroadcast:
+		return pinnedStratum, anchorOrphanWait
+	case p.Anchor:
+		return anchorStratum, anchorOrphanWait
+	default:
+		return orphanStratum, 0
+	}
 }
 
 // BroadcastAddr returns the directed broadcast address of an IPv4 subnet.
@@ -143,13 +162,14 @@ func RenderFragment(p Params) ([]byte, error) {
 	b.WriteString("# (ntpd's default cutoff is 50 ms, which a multi-hop HaLow path exceeds)\n")
 	fmt.Fprintf(&b, "broadcastdelay %s\n\n", broadcastDelayCutoff)
 
-	if p.AlwaysBroadcast {
+	if stratum, wait := p.orphanTOS(); wait > 0 {
 		b.WriteString("# Mesh time anchor: with no synced source, run below the other nodes'\n")
-		b.WriteString("# orphan stratum so every node follows this one\n")
-		fmt.Fprintf(&b, "tos orphan %d\n\n", anchorStratum)
+		b.WriteString("# orphan stratum so every node follows this one, and start broadcasting\n")
+		b.WriteString("# soon after a restart (the anchor election already waited)\n")
+		fmt.Fprintf(&b, "tos orphan %d orphanwait %d\n\n", stratum, wait)
 	} else {
 		b.WriteString("# With no synced source anywhere, keep running at this stratum\n")
-		fmt.Fprintf(&b, "tos orphan %d\n\n", orphanStratum)
+		fmt.Fprintf(&b, "tos orphan %d\n\n", stratum)
 	}
 
 	b.WriteString("# Serve time; no remote configuration or status queries. These flags are\n")

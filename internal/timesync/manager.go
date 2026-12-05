@@ -114,7 +114,8 @@ type State struct {
 	Restarts   int
 	PPS        bool
 	Broadcasts bool
-	// Anchor: this node was elected the mesh time anchor (no GPS heard).
+	// Anchor: this node broadcasts as the mesh time anchor without GPS,
+	// elected or pinned with alwaysBroadcast.
 	Anchor bool
 }
 
@@ -279,7 +280,7 @@ func (m *Manager) reconcileAndRecord(ctx context.Context) {
 	if ntpdOK {
 		st.Applied = time.Now()
 		st.Broadcasts = params.Broadcasts()
-		st.Anchor = params.Role == RoleClient && params.AlwaysBroadcast
+		st.Anchor = params.Role == RoleClient && (params.AlwaysBroadcast || params.Anchor)
 	} else {
 		st.Applied = m.status.state.Applied
 	}
@@ -338,7 +339,7 @@ func (m *Manager) reconcile(ctx context.Context) (Params, []string, error) {
 
 	params := Params{
 		Subnet: facts.Subnet, Role: RoleClient, PPS: facts.PPS && m.ppsUsable(ctx, facts),
-		AlwaysBroadcast: m.alwaysBroadcast || m.electAnchor(ctx, facts.GPS), KeysPath: m.deps.Paths.Keys,
+		AlwaysBroadcast: m.alwaysBroadcast, Anchor: m.electAnchor(ctx, facts.GPS), KeysPath: m.deps.Paths.Keys,
 	}
 	if facts.GPS {
 		params.Role = RoleGPS
@@ -414,6 +415,8 @@ func (m *Manager) electAnchor(ctx context.Context, gps bool) bool {
 	now := was
 	if err == nil {
 		now = m.status.anchor.update(st, m.deps.Now())
+	} else {
+		m.status.anchor.restartLonely()
 	}
 	m.status.mu.Unlock()
 
@@ -484,6 +487,7 @@ func (m *Manager) restartIfNeeded(ctx context.Context, changed bool, params Para
 	m.status.mu.Lock()
 	m.status.restartPending = false
 	m.status.restarts++
+	m.status.anchor.restartLonely()
 
 	if params.Role == RoleGPS && params.PPS && m.status.ppsSince.IsZero() {
 		m.status.ppsSince = time.Now()
