@@ -1,7 +1,7 @@
 // Package groupkey encodes and decodes the "share group key" QR payload:
 // a GroupKeyPayload serialized as binary protobuf, base64url-encoded
 // without padding and prefixed with the format version marker
-// "OPENMANETGK1:". It also renders the text as an SVG QR code and
+// "OPENMANETGK2:". It also renders the text as an SVG QR code and
 // computes the short key fingerprint operators compare between radios.
 //
 // The payload carries a MACsec CAK. Nothing in this package logs, and no
@@ -26,7 +26,7 @@ import (
 
 const (
 	// Prefix is the version marker every payload text starts with.
-	Prefix = "OPENMANETGK1:"
+	Prefix = "OPENMANETGK2:"
 
 	// prefixFamily is shared by every version of the marker. It is not
 	// "OPENMANET" followed by digits, so mesh-join decoders reject group

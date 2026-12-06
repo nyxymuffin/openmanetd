@@ -9,9 +9,9 @@ import {
 import {
   cipherLabel,
   decodeGroupKeyText,
-  freeGroupNumbers,
   GROUP_KEY_PREFIX,
   GroupKeyError,
+  groupTitle,
   keyLeaderLabel,
   stateInfo,
 } from '../../utils/groupKey.js';
@@ -28,8 +28,7 @@ function samplePayload() {
   return create(GroupKeyPayloadSchema, {
     sourceHostname: 'alpha',
     group: {
-      name: 'Blue',
-      groupNumber: 3,
+      name: 'CT',
       ckn: randomBytes(16),
       cak: randomBytes(32),
       cipherSuite: MacsecCipherSuite.GCM_AES_128,
@@ -48,11 +47,15 @@ function codeOf(fn) {
 }
 
 describe('decodeGroupKeyText', () => {
+  it('uses the version 2 prefix', () => {
+    expect(GROUP_KEY_PREFIX).toBe('OPENMANETGK2:');
+  });
+
   it('round-trips a payload and trims whitespace', () => {
     const p = samplePayload();
     const got = decodeGroupKeyText(`  ${encode(p)}\n`);
     expect(got.sourceHostname).toBe('alpha');
-    expect(got.group.groupNumber).toBe(3);
+    expect(got.group.name).toBe('CT');
     expect(got.group.cak).toEqual(p.group.cak);
   });
 
@@ -63,8 +66,9 @@ describe('decodeGroupKeyText', () => {
     expect(codeOf(() => decodeGroupKeyText('WIFI:S:x;;'))).toBe('not-group-key');
   });
 
-  it('flags a newer version', () => {
-    expect(codeOf(() => decodeGroupKeyText('OPENMANETGK2:AAAA'))).toBe('unsupported-version');
+  it('tells old numbered-group codes from newer ones', () => {
+    expect(codeOf(() => decodeGroupKeyText('OPENMANETGK1:AAAA'))).toBe('old-version');
+    expect(codeOf(() => decodeGroupKeyText('OPENMANETGK3:AAAA'))).toBe('unsupported-version');
   });
 
   it('flags corrupt bodies', () => {
@@ -72,16 +76,6 @@ describe('decodeGroupKeyText', () => {
     expect(codeOf(() => decodeGroupKeyText(`${GROUP_KEY_PREFIX}_____w`))).toBe('corrupt');
     const noGroup = create(GroupKeyPayloadSchema, { sourceHostname: 'alpha' });
     expect(codeOf(() => decodeGroupKeyText(encode(noGroup)))).toBe('corrupt');
-  });
-});
-
-describe('freeGroupNumbers', () => {
-  it('lists unused numbers 1-8', () => {
-    expect(freeGroupNumbers(null)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(freeGroupNumbers([])).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(freeGroupNumbers([{ groupNumber: 1 }, { groupNumber: 8 }])).toEqual([2, 3, 4, 5, 6, 7]);
-    const all = [1, 2, 3, 4, 5, 6, 7, 8].map(groupNumber => ({ groupNumber }));
-    expect(freeGroupNumbers(all)).toEqual([]);
   });
 });
 
@@ -105,5 +99,12 @@ describe('labels', () => {
     expect(keyLeaderLabel({ isKeyServer: true })).toBe('This node');
     expect(keyLeaderLabel({ isKeyServer: false, keyServerMac: '02:00:00:00:00:01' })).toBe('02:00:00:00:00:01');
     expect(keyLeaderLabel({ isKeyServer: false, keyServerMac: '' })).toBe('—');
+  });
+
+  it('titles a group with its ID', () => {
+    expect(groupTitle(null)).toBe('—');
+    expect(groupTitle({})).toBe('—');
+    expect(groupTitle({ name: 'CT', groupId: '37D9' })).toBe('CT · 37D9');
+    expect(groupTitle({ name: 'CT', groupId: '' })).toBe('CT');
   });
 });

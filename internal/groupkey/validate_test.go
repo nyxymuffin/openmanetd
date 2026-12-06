@@ -57,25 +57,26 @@ func TestValidate_cknLength(t *testing.T) {
 	}
 }
 
-func TestValidate_groupNumber(t *testing.T) {
+func TestValidate_generateName(t *testing.T) {
 	v := newValidator(t)
 
 	tests := []struct {
-		n     uint32
+		name  string
 		valid bool
 	}{
-		{0, false}, {1, true}, {8, true}, {9, false},
+		{"", false},
+		{"a", true},
+		{strings.Repeat("n", 32), true},
+		{strings.Repeat("n", 33), false},
+		{"new\nline", false},
 	}
 
 	for _, tc := range tests {
-		p := samplePayload(t)
-		p.Group.GroupNumber = tc.n
-
-		err := v.Validate(p)
+		err := v.Validate(&groupkeyv1.GenerateGroupKeyRequest{Name: tc.name})
 		if tc.valid {
-			assert.NoError(t, err, "group %d", tc.n)
+			assert.NoError(t, err, "name %q", tc.name)
 		} else {
-			assert.Error(t, err, "group %d", tc.n)
+			assert.Error(t, err, "name %q", tc.name)
 		}
 	}
 }
@@ -121,7 +122,7 @@ func TestValidate_cipherSuite(t *testing.T) {
 	p.Group.CipherSuite = groupkeyv1.MacsecCipherSuite_MACSEC_CIPHER_SUITE_GCM_AES_256
 	assert.NoError(t, v.Validate(p))
 
-	req := &groupkeyv1.GenerateGroupKeyRequest{Name: "x", GroupNumber: 1}
+	req := &groupkeyv1.GenerateGroupKeyRequest{Name: "x"}
 	assert.NoError(t, v.Validate(req), "generate may leave the suite to the node default")
 }
 

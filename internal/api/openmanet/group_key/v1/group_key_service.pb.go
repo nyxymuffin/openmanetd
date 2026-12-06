@@ -25,48 +25,46 @@ var File_openmanet_group_key_v1_group_key_service_proto protoreflect.FileDescrip
 
 const file_openmanet_group_key_v1_group_key_service_proto_rawDesc = "" +
 	"\n" +
-	".openmanet/group_key/v1/group_key_service.proto\x12\x16openmanet.group_key.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a&openmanet/group_key/v1/group_key.proto2\xad\x05\n" +
+	".openmanet/group_key/v1/group_key_service.proto\x12\x16openmanet.group_key.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a&openmanet/group_key/v1/group_key.proto2\xfb\x04\n" +
 	"\x0fGroupKeyService\x12u\n" +
-	"\x10GenerateGroupKey\x12/.openmanet.group_key.v1.GenerateGroupKeyRequest\x1a0.openmanet.group_key.v1.GenerateGroupKeyResponse\x12V\n" +
-	"\rListGroupKeys\x12\x16.google.protobuf.Empty\x1a-.openmanet.group_key.v1.ListGroupKeysResponse\x12o\n" +
-	"\x0eExportGroupKey\x12-.openmanet.group_key.v1.ExportGroupKeyRequest\x1a..openmanet.group_key.v1.ExportGroupKeyResponse\x12l\n" +
+	"\x10GenerateGroupKey\x12/.openmanet.group_key.v1.GenerateGroupKeyRequest\x1a0.openmanet.group_key.v1.GenerateGroupKeyResponse\x12R\n" +
+	"\vGetGroupKey\x12\x16.google.protobuf.Empty\x1a+.openmanet.group_key.v1.GetGroupKeyResponse\x12X\n" +
+	"\x0eExportGroupKey\x12\x16.google.protobuf.Empty\x1a..openmanet.group_key.v1.ExportGroupKeyResponse\x12l\n" +
 	"\rApplyGroupKey\x12,.openmanet.group_key.v1.ApplyGroupKeyRequest\x1a-.openmanet.group_key.v1.ApplyGroupKeyResponse\x12{\n" +
-	"\x12SetGroupKeyEnabled\x121.openmanet.group_key.v1.SetGroupKeyEnabledRequest\x1a2.openmanet.group_key.v1.SetGroupKeyEnabledResponse\x12o\n" +
-	"\x0eDeleteGroupKey\x12-.openmanet.group_key.v1.DeleteGroupKeyRequest\x1a..openmanet.group_key.v1.DeleteGroupKeyResponseB\xf9\x01\n" +
+	"\x12SetGroupKeyEnabled\x121.openmanet.group_key.v1.SetGroupKeyEnabledRequest\x1a2.openmanet.group_key.v1.SetGroupKeyEnabledResponse\x12X\n" +
+	"\x0eDeleteGroupKey\x12\x16.google.protobuf.Empty\x1a..openmanet.group_key.v1.DeleteGroupKeyResponseB\xf9\x01\n" +
 	"\x1acom.openmanet.group_key.v1B\x14GroupKeyServiceProtoP\x01ZOgithub.com/openmanet/openmanetd/internal/api/openmanet/group_key/v1;group_keyv1\xa2\x02\x03OGX\xaa\x02\x15Openmanet.GroupKey.V1\xca\x02\x15Openmanet\\GroupKey\\V1\xe2\x02!Openmanet\\GroupKey\\V1\\GPBMetadata\xea\x02\x17Openmanet::GroupKey::V1b\x06proto3"
 
 var file_openmanet_group_key_v1_group_key_service_proto_goTypes = []any{
 	(*GenerateGroupKeyRequest)(nil),    // 0: openmanet.group_key.v1.GenerateGroupKeyRequest
 	(*emptypb.Empty)(nil),              // 1: google.protobuf.Empty
-	(*ExportGroupKeyRequest)(nil),      // 2: openmanet.group_key.v1.ExportGroupKeyRequest
-	(*ApplyGroupKeyRequest)(nil),       // 3: openmanet.group_key.v1.ApplyGroupKeyRequest
-	(*SetGroupKeyEnabledRequest)(nil),  // 4: openmanet.group_key.v1.SetGroupKeyEnabledRequest
-	(*DeleteGroupKeyRequest)(nil),      // 5: openmanet.group_key.v1.DeleteGroupKeyRequest
-	(*GenerateGroupKeyResponse)(nil),   // 6: openmanet.group_key.v1.GenerateGroupKeyResponse
-	(*ListGroupKeysResponse)(nil),      // 7: openmanet.group_key.v1.ListGroupKeysResponse
-	(*ExportGroupKeyResponse)(nil),     // 8: openmanet.group_key.v1.ExportGroupKeyResponse
-	(*ApplyGroupKeyResponse)(nil),      // 9: openmanet.group_key.v1.ApplyGroupKeyResponse
-	(*SetGroupKeyEnabledResponse)(nil), // 10: openmanet.group_key.v1.SetGroupKeyEnabledResponse
-	(*DeleteGroupKeyResponse)(nil),     // 11: openmanet.group_key.v1.DeleteGroupKeyResponse
+	(*ApplyGroupKeyRequest)(nil),       // 2: openmanet.group_key.v1.ApplyGroupKeyRequest
+	(*SetGroupKeyEnabledRequest)(nil),  // 3: openmanet.group_key.v1.SetGroupKeyEnabledRequest
+	(*GenerateGroupKeyResponse)(nil),   // 4: openmanet.group_key.v1.GenerateGroupKeyResponse
+	(*GetGroupKeyResponse)(nil),        // 5: openmanet.group_key.v1.GetGroupKeyResponse
+	(*ExportGroupKeyResponse)(nil),     // 6: openmanet.group_key.v1.ExportGroupKeyResponse
+	(*ApplyGroupKeyResponse)(nil),      // 7: openmanet.group_key.v1.ApplyGroupKeyResponse
+	(*SetGroupKeyEnabledResponse)(nil), // 8: openmanet.group_key.v1.SetGroupKeyEnabledResponse
+	(*DeleteGroupKeyResponse)(nil),     // 9: openmanet.group_key.v1.DeleteGroupKeyResponse
 }
 var file_openmanet_group_key_v1_group_key_service_proto_depIdxs = []int32{
-	0,  // 0: openmanet.group_key.v1.GroupKeyService.GenerateGroupKey:input_type -> openmanet.group_key.v1.GenerateGroupKeyRequest
-	1,  // 1: openmanet.group_key.v1.GroupKeyService.ListGroupKeys:input_type -> google.protobuf.Empty
-	2,  // 2: openmanet.group_key.v1.GroupKeyService.ExportGroupKey:input_type -> openmanet.group_key.v1.ExportGroupKeyRequest
-	3,  // 3: openmanet.group_key.v1.GroupKeyService.ApplyGroupKey:input_type -> openmanet.group_key.v1.ApplyGroupKeyRequest
-	4,  // 4: openmanet.group_key.v1.GroupKeyService.SetGroupKeyEnabled:input_type -> openmanet.group_key.v1.SetGroupKeyEnabledRequest
-	5,  // 5: openmanet.group_key.v1.GroupKeyService.DeleteGroupKey:input_type -> openmanet.group_key.v1.DeleteGroupKeyRequest
-	6,  // 6: openmanet.group_key.v1.GroupKeyService.GenerateGroupKey:output_type -> openmanet.group_key.v1.GenerateGroupKeyResponse
-	7,  // 7: openmanet.group_key.v1.GroupKeyService.ListGroupKeys:output_type -> openmanet.group_key.v1.ListGroupKeysResponse
-	8,  // 8: openmanet.group_key.v1.GroupKeyService.ExportGroupKey:output_type -> openmanet.group_key.v1.ExportGroupKeyResponse
-	9,  // 9: openmanet.group_key.v1.GroupKeyService.ApplyGroupKey:output_type -> openmanet.group_key.v1.ApplyGroupKeyResponse
-	10, // 10: openmanet.group_key.v1.GroupKeyService.SetGroupKeyEnabled:output_type -> openmanet.group_key.v1.SetGroupKeyEnabledResponse
-	11, // 11: openmanet.group_key.v1.GroupKeyService.DeleteGroupKey:output_type -> openmanet.group_key.v1.DeleteGroupKeyResponse
-	6,  // [6:12] is the sub-list for method output_type
-	0,  // [0:6] is the sub-list for method input_type
-	0,  // [0:0] is the sub-list for extension type_name
-	0,  // [0:0] is the sub-list for extension extendee
-	0,  // [0:0] is the sub-list for field type_name
+	0, // 0: openmanet.group_key.v1.GroupKeyService.GenerateGroupKey:input_type -> openmanet.group_key.v1.GenerateGroupKeyRequest
+	1, // 1: openmanet.group_key.v1.GroupKeyService.GetGroupKey:input_type -> google.protobuf.Empty
+	1, // 2: openmanet.group_key.v1.GroupKeyService.ExportGroupKey:input_type -> google.protobuf.Empty
+	2, // 3: openmanet.group_key.v1.GroupKeyService.ApplyGroupKey:input_type -> openmanet.group_key.v1.ApplyGroupKeyRequest
+	3, // 4: openmanet.group_key.v1.GroupKeyService.SetGroupKeyEnabled:input_type -> openmanet.group_key.v1.SetGroupKeyEnabledRequest
+	1, // 5: openmanet.group_key.v1.GroupKeyService.DeleteGroupKey:input_type -> google.protobuf.Empty
+	4, // 6: openmanet.group_key.v1.GroupKeyService.GenerateGroupKey:output_type -> openmanet.group_key.v1.GenerateGroupKeyResponse
+	5, // 7: openmanet.group_key.v1.GroupKeyService.GetGroupKey:output_type -> openmanet.group_key.v1.GetGroupKeyResponse
+	6, // 8: openmanet.group_key.v1.GroupKeyService.ExportGroupKey:output_type -> openmanet.group_key.v1.ExportGroupKeyResponse
+	7, // 9: openmanet.group_key.v1.GroupKeyService.ApplyGroupKey:output_type -> openmanet.group_key.v1.ApplyGroupKeyResponse
+	8, // 10: openmanet.group_key.v1.GroupKeyService.SetGroupKeyEnabled:output_type -> openmanet.group_key.v1.SetGroupKeyEnabledResponse
+	9, // 11: openmanet.group_key.v1.GroupKeyService.DeleteGroupKey:output_type -> openmanet.group_key.v1.DeleteGroupKeyResponse
+	6, // [6:12] is the sub-list for method output_type
+	0, // [0:6] is the sub-list for method input_type
+	0, // [0:0] is the sub-list for extension type_name
+	0, // [0:0] is the sub-list for extension extendee
+	0, // [0:0] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_group_key_v1_group_key_service_proto_init() }

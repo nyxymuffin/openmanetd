@@ -483,13 +483,14 @@ func (r *diskWirelessReader) ReloadConfig() error {
 // fakeGroupKeyManager is a handlers.GroupKeyManager with canned results.
 type fakeGroupKeyManager struct {
 	mu          sync.Mutex
-	groups      []macsecgroup.Group
+	group       *macsecgroup.Group
 	record      macsecgroup.Record
 	err         error
 	applied     macsecgroup.Record
 	applyEnable bool
 	applyRepl   bool
 	genCipher   *macsecgroup.Cipher
+	genReplace  bool
 	calls       []string
 }
 
@@ -502,7 +503,7 @@ func (f *fakeGroupKeyManager) track(call string) error {
 	return f.err
 }
 
-func (f *fakeGroupKeyManager) Generate(_ context.Context, name string, n int, cipher *macsecgroup.Cipher, enable bool) (macsecgroup.Group, error) {
+func (f *fakeGroupKeyManager) Generate(_ context.Context, name string, cipher *macsecgroup.Cipher, enable, replace bool) (macsecgroup.Group, error) {
 	if err := f.track("generate"); err != nil {
 		return macsecgroup.Group{}, err
 	}
@@ -510,23 +511,27 @@ func (f *fakeGroupKeyManager) Generate(_ context.Context, name string, n int, ci
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.genCipher = cipher
+	f.genCipher, f.genReplace = cipher, replace
 
-	return macsecgroup.Group{Name: name, GroupNumber: n, Enabled: enable}, nil
+	return macsecgroup.Group{Name: name, ID: macsecgroup.DeriveIdentity(name).ID, Enabled: enable}, nil
 }
 
-func (f *fakeGroupKeyManager) List(_ context.Context) ([]macsecgroup.Group, error) {
-	if err := f.track("list"); err != nil {
-		return nil, err
+func (f *fakeGroupKeyManager) Get(_ context.Context) (macsecgroup.Group, error) {
+	if err := f.track("get"); err != nil {
+		return macsecgroup.Group{}, err
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.groups, nil
+	if f.group == nil {
+		return macsecgroup.Group{}, macsecgroup.ErrNotFound
+	}
+
+	return *f.group, nil
 }
 
-func (f *fakeGroupKeyManager) Export(_ int) (macsecgroup.Record, error) {
+func (f *fakeGroupKeyManager) Export() (macsecgroup.Record, error) {
 	if err := f.track("export"); err != nil {
 		return macsecgroup.Record{}, err
 	}
@@ -547,17 +552,17 @@ func (f *fakeGroupKeyManager) Apply(_ context.Context, rec macsecgroup.Record, e
 
 	f.applied, f.applyEnable, f.applyRepl = rec, enable, replace
 
-	return macsecgroup.Group{Name: rec.Name, GroupNumber: rec.GroupNumber, Enabled: enable}, nil
+	return macsecgroup.Group{Name: rec.Name, Enabled: enable}, nil
 }
 
-func (f *fakeGroupKeyManager) SetEnabled(_ context.Context, n int, enabled bool) (macsecgroup.Group, error) {
+func (f *fakeGroupKeyManager) SetEnabled(_ context.Context, enabled bool) (macsecgroup.Group, error) {
 	if err := f.track("set enabled"); err != nil {
 		return macsecgroup.Group{}, err
 	}
 
-	return macsecgroup.Group{GroupNumber: n, Enabled: enabled}, nil
+	return macsecgroup.Group{Enabled: enabled}, nil
 }
 
-func (f *fakeGroupKeyManager) Delete(_ context.Context, _ int) error {
+func (f *fakeGroupKeyManager) Delete(_ context.Context) error {
 	return f.track("delete")
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/digineo/go-uci/v2"
@@ -15,9 +16,9 @@ import (
 type fakeSystem struct {
 	mu        sync.Mutex
 	links     map[string]macsecgroup.Cipher
-	configs   map[int][]byte
+	configs   map[string][]byte
 	iface     string
-	status    map[int]string
+	status    map[string]string
 	macsec    map[string]string
 	statusErr error
 	createErr error
@@ -27,8 +28,8 @@ type fakeSystem struct {
 func newFakeSystem() *fakeSystem {
 	return &fakeSystem{
 		links:   map[string]macsecgroup.Cipher{},
-		configs: map[int][]byte{},
-		status:  map[int]string{},
+		configs: map[string][]byte{},
+		status:  map[string]string{},
 		macsec:  map[string]string{},
 	}
 }
@@ -73,28 +74,28 @@ func (f *fakeSystem) DeleteLink(_ context.Context, name string) error {
 	return nil
 }
 
-func (f *fakeSystem) WriteSupplicantConfig(n int, iface string, data []byte) error {
+func (f *fakeSystem) WriteSupplicantConfig(name, iface string, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, fmt.Sprintf("write conf %d", n))
-	f.configs[n] = data
+	f.calls = append(f.calls, "write conf "+name)
+	f.configs[name] = data
 	f.iface = iface
 
 	return nil
 }
 
-func (f *fakeSystem) RemoveSupplicantConfig(n int) error {
+func (f *fakeSystem) RemoveSupplicantConfig(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, fmt.Sprintf("remove conf %d", n))
-	delete(f.configs, n)
+	f.calls = append(f.calls, "remove conf "+name)
+	delete(f.configs, name)
 
 	return nil
 }
 
-func (f *fakeSystem) SupplicantStatus(_ context.Context, n int, _ string) (string, error) {
+func (f *fakeSystem) SupplicantStatus(_ context.Context, name, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -102,7 +103,7 @@ func (f *fakeSystem) SupplicantStatus(_ context.Context, n int, _ string) (strin
 		return "", f.statusErr
 	}
 
-	out, ok := f.status[n]
+	out, ok := f.status[name]
 	if !ok {
 		return "", errors.New("no supplicant")
 	}
@@ -119,11 +120,32 @@ func (f *fakeSystem) hasLink(name string) bool {
 	return ok
 }
 
-func (f *fakeSystem) config(n int) []byte {
+func (f *fakeSystem) config(name string) []byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.configs[n]
+	return f.configs[name]
+}
+
+// addLink pretends a net device exists, as a leftover from earlier runs.
+func (f *fakeSystem) addLink(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.links[name] = -1
+}
+
+// callsWith returns the logged calls that start with prefix.
+func (f *fakeSystem) callsWith(prefix string) []string {
+	var out []string
+
+	for _, c := range f.callLog() {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+
+	return out
 }
 
 func (f *fakeSystem) callLog() []string {
@@ -312,9 +334,9 @@ func (f *fakeSystem) setMACsec(link, out string) {
 	f.macsec[link] = out
 }
 
-func (f *fakeSystem) setStatus(n int, out string) {
+func (f *fakeSystem) setStatus(out string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.status[n] = out
+	f.status[macsecgroup.NetworkName] = out
 }

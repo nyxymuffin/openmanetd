@@ -28,9 +28,8 @@
   gap: 8px;
 }
 
-/* In a table row the actions stay on one line; .table-scroll scrolls. */
-.groups-row-actions {
-  flex-wrap: nowrap;
+.groups-current-actions {
+  margin-top: 12px;
 }
 
 .groups-confirm {

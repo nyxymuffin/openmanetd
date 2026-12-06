@@ -41,8 +41,8 @@ func TestIntegration_ApplyGroupKey_validation(t *testing.T) {
 
 	material := func(cakLen int) *groupkeyv1.GroupKeyMaterial {
 		return &groupkeyv1.GroupKeyMaterial{
-			Name: "Blue", GroupNumber: 1,
-			Ckn: groupKeyBytes(t, 16), Cak: groupKeyBytes(t, cakLen),
+			Name: "Blue",
+			Ckn:  groupKeyBytes(t, 16), Cak: groupKeyBytes(t, cakLen),
 			CipherSuite: groupkeyv1.MacsecCipherSuite_MACSEC_CIPHER_SUITE_GCM_AES_128,
 		}
 	}
@@ -61,16 +61,20 @@ func TestIntegration_ApplyGroupKey_validation(t *testing.T) {
 }
 
 func TestIntegration_GroupKey_rangeChecks(t *testing.T) {
-	client := newGroupKeyTestServer(t, &fakeGroupKeyManager{})
+	mgr := &fakeGroupKeyManager{}
+	client := newGroupKeyTestServer(t, mgr)
 
-	for _, n := range []uint32{0, 9} {
-		_, err := client.ExportGroupKey(context.Background(), &groupkeyv1.ExportGroupKeyRequest{GroupNumber: n})
+	for _, name := range []string{"", "123456789012345678901234567890123"} {
+		_, err := client.GenerateGroupKey(context.Background(), &groupkeyv1.GenerateGroupKeyRequest{Name: name})
 		requireCode(t, err, connect.CodeInvalidArgument)
 	}
 
-	_, err := client.GenerateGroupKey(context.Background(), &groupkeyv1.GenerateGroupKeyRequest{Name: "", GroupNumber: 1})
-	requireCode(t, err, connect.CodeInvalidArgument)
+	assert.Empty(t, mgr.calls, "invalid names never reach the manager")
 
-	_, err = client.ListGroupKeys(context.Background(), &emptypb.Empty{})
+	res, err := client.GetGroupKey(context.Background(), &emptypb.Empty{})
+	require.NoError(t, err)
+	assert.Nil(t, res.GetGroup(), "no group is an empty response")
+
+	_, err = client.ExportGroupKey(context.Background(), &emptypb.Empty{})
 	require.NoError(t, err)
 }

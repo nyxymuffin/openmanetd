@@ -364,7 +364,7 @@ func TestAPIAuthMiddleware_GroupKeyRequiresSession(t *testing.T) {
 	mw := auth.NewAPIAuthMiddleware(store, true)
 
 	for _, rpc := range []string{
-		"GenerateGroupKey", "ListGroupKeys", "ExportGroupKey",
+		"GenerateGroupKey", "GetGroupKey", "ExportGroupKey",
 		"ApplyGroupKey", "SetGroupKeyEnabled", "DeleteGroupKey",
 	} {
 		path := "/openmanet.group_key.v1.GroupKeyService/" + rpc
