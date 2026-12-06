@@ -32,6 +32,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/system"
 	"github.com/openmanet/openmanetd/internal/sysupgrade"
 	"github.com/openmanet/openmanetd/internal/terminal"
+	"github.com/openmanet/openmanetd/internal/timesync"
 	"github.com/openmanet/openmanetd/internal/util/board"
 	"github.com/openmanet/openmanetd/internal/util/logger"
 	"github.com/openmanet/openmanetd/internal/wireless"
@@ -106,6 +107,8 @@ func Start(staticFS fs.FS) {
 			log.Fatal().Err(err).Msg("Failed to initialize GPS service")
 		}
 	}
+
+	timeSync := startTimeSync(ctx, cfg)
 
 	// Initialize and start management module
 	if cfg.GetAlfredEnable() {
@@ -292,6 +295,7 @@ func Start(staticFS fs.FS) {
 		SessionStore:        sessionStore,
 		Authenticator:       authenticator,
 		Sysupgrade:          sysupgradeMgr,
+		TimeSync:            timeSync,
 		AuthEnabled:         cfg.GetAuthEnable(),
 		SetupUCIReader:      setupReader,
 		SetupSnapshotter:    setupSnapshotter,
@@ -555,6 +559,41 @@ func startMeshNeighborsSnapshotter(
 	snap.Start(ctx)
 
 	return snap
+}
+
+// startTimeSync starts the mesh time sync manager when it is enabled. It
+// returns the literal nil (not a typed nil pointer in the interface) when
+// disabled or when the mesh interface name is unusable, so the status
+// handler's nil check works.
+func startTimeSync(ctx context.Context, cfg *config.Config) handlers.TimeSyncStateProvider {
+	log := logger.GetLogger("timesync")
+
+	opts := timesync.NodeOptions{
+		MeshNetInterface: cfg.GetMeshNetInterface(),
+		// Read once: changing GNSS or alwaysBroadcast takes an openmanetd restart.
+		GNSSEnabled: cfg.GetEnableGNSS() && board.GNSSsupoorted(),
+	}
+
+	if !cfg.GetTimeSyncEnable() {
+		// Undo anything an earlier run set up, then leave ntpd alone.
+		if err := timesync.Disable(ctx, log, opts); err != nil {
+			log.Warn().Err(err).Msg("Mesh time sync disabled; cleanup incomplete")
+		}
+
+		return nil
+	}
+
+	deps, err := timesync.NodeDeps(opts)
+	if err != nil {
+		log.Error().Err(err).Msg("Mesh time sync not started")
+
+		return nil
+	}
+
+	mgr := timesync.NewManager(log, deps, cfg.GetTimeSyncAlwaysBroadcast(), timesync.DefaultInterval)
+	go mgr.Run(ctx)
+
+	return mgr
 }
 
 func resetDBOnStart(ctx context.Context, db *models.Queries, log zerolog.Logger) error {

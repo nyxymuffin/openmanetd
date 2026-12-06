@@ -22,6 +22,14 @@ gnss:
   # "internal" (local gpsd receiver, default) or "external_cot" (adopt the
   # position broadcast by a connected EUD, e.g. ATAK, as Cursor-on-Target).
   source: internal
+timesync:
+  # Manage ntpd for mesh time: GPS nodes broadcast authenticated NTP to the
+  # mesh, every node follows those broadcasts and serves time to its EUDs.
+  enable: true
+  # Always broadcast, even without a GPS receiver. Without a GPS node the
+  # nodes elect a time anchor on their own; set this on one node to make it
+  # the anchor instead.
+  alwaysBroadcast: false
 blos:
   enable: false
 comms:

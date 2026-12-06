@@ -1251,6 +1251,43 @@ func TestConfigOnChangeCallback(t *testing.T) {
 	}
 }
 
+func TestTimeSyncSettings(t *testing.T) {
+	tests := []struct {
+		set                 map[string]bool
+		name                string
+		wantEnable          bool
+		wantAlwaysBroadcast bool
+	}{
+		{name: "defaults", wantEnable: DefaultTimeSyncEnable, wantAlwaysBroadcast: DefaultTimeSyncAlwaysBroadcast},
+		{name: "disabled", set: map[string]bool{"timesync.enable": false}, wantEnable: false},
+		{
+			name:                "anchor node",
+			set:                 map[string]bool{"timesync.alwaysBroadcast": true},
+			wantEnable:          true,
+			wantAlwaysBroadcast: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			for k, val := range tt.set {
+				v.Set(k, val)
+			}
+
+			cfg := New(v)
+
+			if got := cfg.GetTimeSyncEnable(); got != tt.wantEnable {
+				t.Errorf("GetTimeSyncEnable() = %v, want %v", got, tt.wantEnable)
+			}
+
+			if got := cfg.GetTimeSyncAlwaysBroadcast(); got != tt.wantAlwaysBroadcast {
+				t.Errorf("GetTimeSyncAlwaysBroadcast() = %v, want %v", got, tt.wantAlwaysBroadcast)
+			}
+		})
+	}
+}
+
 func TestGetEnableGNSS(t *testing.T) {
 	tests := []struct {
 		setValue *bool

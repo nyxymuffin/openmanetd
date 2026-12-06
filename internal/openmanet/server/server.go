@@ -21,6 +21,7 @@ import (
 	services "github.com/openmanet/openmanetd/internal/api/openmanet/service/v1/servicev1connect"
 	setupconnect "github.com/openmanet/openmanetd/internal/api/openmanet/setup/v1/setupv1connect"
 	supconnect "github.com/openmanet/openmanetd/internal/api/openmanet/sysupgrade/v1/sysupgradev1connect"
+	timesyncconnect "github.com/openmanet/openmanetd/internal/api/openmanet/timesync/v1/timesyncv1connect"
 	wificonfigconnect "github.com/openmanet/openmanetd/internal/api/openmanet/wifi_config/v1/wifi_configv1connect"
 	"github.com/openmanet/openmanetd/internal/auth"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
@@ -66,6 +67,8 @@ type APIServer struct {
 	SessionStore          *auth.SessionStore
 	Authenticator         auth.Authenticator
 	Sysupgrade            *sysupgrade.Manager
+	// TimeSync is nil when mesh time sync is disabled.
+	TimeSync handlers.TimeSyncStateProvider
 	// Setup wizard dependencies. Each is constructed in
 	// internal/openmanet/openmanet.go and passed through here so the
 	// server registration block can stay declarative.
@@ -198,6 +201,11 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		Cfg: cfg.Cfg,
 		Log: cfg.Log,
 		GPS: cfg.GPS,
+	}, connect.WithInterceptors(validateInterceptor)))
+
+	api.Handle(timesyncconnect.NewTimeSyncServiceHandler(&handlers.TimeSyncService{
+		Log:     cfg.Log.With().Str("service", "timesync").Logger(),
+		Manager: cfg.TimeSync,
 	}, connect.WithInterceptors(validateInterceptor)))
 
 	// SetupService runs the first-boot wizard. The middleware exempts
