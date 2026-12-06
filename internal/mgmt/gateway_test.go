@@ -358,7 +358,8 @@ func TestReceiveGatewayDataOnce_NoBestGateway(t *testing.T) {
 	}
 
 	// Gateways list is non-empty but none are flagged Best — GetBest() returns nil.
-	// Regression test for SIGSEGV at gateway.go:219 dereferencing nil *Gateway.
+	// Regression test for SIGSEGV at gateway.go:219 dereferencing nil *Gateway;
+	// the announced gateway (aa:bb...) is chosen without touching a nil best.
 	batGwys := batmanadv.Gateways{
 		{OrigAddress: "aa:bb:cc:dd:ee:ff", Best: false},
 		{OrigAddress: "11:22:33:44:55:66", Best: false},
@@ -377,7 +378,7 @@ func TestReceiveGatewayDataOnce_NoBestGateway(t *testing.T) {
 		newFakeNetworkReader(),
 	)
 	require.NoError(t, err)
-	assert.False(t, routeCalled, "route should not be replaced when no gateway is marked best")
+	assert.True(t, routeCalled, "with no best gateway yet, the announced one is used")
 }
 
 func TestReceiveGatewayDataOnce_RequestError(t *testing.T) {
@@ -411,4 +412,98 @@ func TestReceiveGatewayDataOnce_InvalidProtobuf(t *testing.T) {
 		newFakeNetworkReader(),
 	)
 	require.NoError(t, err)
+}
+
+// receiveRoute runs one receive pass and returns the gateway IP the
+// default route was pointed at, or "" when it was left alone.
+func receiveRoute(t *testing.T, records []alfred.Record, batGwys batmanadv.Gateways) string {
+	t.Helper()
+
+	gw := newGatewayTestWorker()
+	gw.Config.IFace = "br-ahwlan"
+
+	var routed string
+
+	err := gw.receiveGatewayDataOnceWithDeps(&fakeAlfredClient{records: records},
+		func(_ string) (*batmanadv.MeshConfig, error) { return makeMeshConfig("client", ""), nil },
+		func(_ string) (*batmanadv.Gateways, error) { return &batGwys, nil },
+		func(ip net.IP, _ string) error {
+			routed = ip.String()
+
+			return nil
+		},
+		func(_, _ string, _ network.ConfigReader) error { return nil },
+		newFakeNetworkReader(),
+	)
+	require.NoError(t, err)
+
+	return routed
+}
+
+func TestReceiveGatewayDataOnce_skipsBestFromAnotherGroup(t *testing.T) {
+	// batman-adv ranks another group's meshgate (cc:..) best, but only this
+	// group's meshgates announce over the group's alfred.
+	records := []alfred.Record{
+		makeGatewayRecord(t, "aa:aa:aa:aa:aa:01", "10.41.0.1", "ct-gate-1"),
+		makeGatewayRecord(t, "aa:aa:aa:aa:aa:02", "10.41.0.2", "ct-gate-2"),
+	}
+	batGwys := batmanadv.Gateways{
+		{OrigAddress: "cc:cc:cc:cc:cc:01", Best: true, Throughput: 90000},
+		{OrigAddress: "aa:aa:aa:aa:aa:01", Throughput: 20000},
+		{OrigAddress: "aa:aa:aa:aa:aa:02", Throughput: 45000},
+	}
+
+	assert.Equal(t, "10.41.0.2", receiveRoute(t, records, batGwys), "the group's strongest meshgate")
+}
+
+func TestReceiveGatewayDataOnce_prefersBatmanBestWhenAnnounced(t *testing.T) {
+	records := []alfred.Record{
+		makeGatewayRecord(t, "aa:aa:aa:aa:aa:01", "10.41.0.1", "gate-1"),
+		makeGatewayRecord(t, "aa:aa:aa:aa:aa:02", "10.41.0.2", "gate-2"),
+	}
+	batGwys := batmanadv.Gateways{
+		{OrigAddress: "aa:aa:aa:aa:aa:01", Best: true, Throughput: 10000},
+		{OrigAddress: "aa:aa:aa:aa:aa:02", Throughput: 80000},
+	}
+
+	assert.Equal(t, "10.41.0.1", receiveRoute(t, records, batGwys),
+		"batman-adv's own choice wins when it has a record (hysteresis lives there)")
+}
+
+func TestReceiveGatewayDataOnce_tqDecidesUnderBatmanIV(t *testing.T) {
+	records := []alfred.Record{
+		makeGatewayRecord(t, "aa:aa:aa:aa:aa:01", "10.41.0.1", "gate-1"),
+		makeGatewayRecord(t, "aa:aa:aa:aa:aa:02", "10.41.0.2", "gate-2"),
+	}
+	batGwys := batmanadv.Gateways{
+		{OrigAddress: "cc:cc:cc:cc:cc:01", Best: true, TQ: 255},
+		{OrigAddress: "aa:aa:aa:aa:aa:01", TQ: 120},
+		{OrigAddress: "aa:aa:aa:aa:aa:02", TQ: 200},
+	}
+
+	assert.Equal(t, "10.41.0.2", receiveRoute(t, records, batGwys))
+}
+
+func TestReceiveGatewayDataOnce_noOwnGroupGateway(t *testing.T) {
+	records := []alfred.Record{makeGatewayRecord(t, "aa:aa:aa:aa:aa:09", "10.41.0.9", "offline")}
+	batGwys := batmanadv.Gateways{{OrigAddress: "cc:cc:cc:cc:cc:01", Best: true}}
+
+	assert.Empty(t, receiveRoute(t, records, batGwys), "no reachable meshgate in the group: route left alone")
+}
+
+func TestReceiveGatewayDataOnce_recordMACCaseInsensitive(t *testing.T) {
+	records := []alfred.Record{makeGatewayRecord(t, "AA:AA:AA:AA:AA:01", "10.41.0.1", "gate-1")}
+	batGwys := batmanadv.Gateways{{OrigAddress: "aa:aa:aa:aa:aa:01", Best: true}}
+
+	assert.Equal(t, "10.41.0.1", receiveRoute(t, records, batGwys))
+}
+
+func TestPickGateway_nilAndEmpty(t *testing.T) {
+	gw, data := pickGateway(nil, map[string]*proto.Gateway{"aa": {}})
+	assert.Nil(t, gw)
+	assert.Nil(t, data)
+
+	gw, data = pickGateway(&batmanadv.Gateways{{OrigAddress: "aa", Best: true}}, nil)
+	assert.Nil(t, gw)
+	assert.Nil(t, data)
 }

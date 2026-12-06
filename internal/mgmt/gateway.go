@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/openmanet/go-alfred"
@@ -205,50 +206,111 @@ func (gw *GatewayWorker) receiveGatewayDataOnceWithDeps( //nolint:gocognit
 		return nil
 	}
 
-	batGw := batGwys.GetBest()
+	known := gatewayRecordsByMAC(records, gw.Config)
+
+	batGw, gatewayData := pickGateway(batGwys, known)
 	if batGw == nil {
-		gw.Config.Log.Debug().Msg("No best gateway selected in batman-adv yet")
+		gw.Config.Log.Debug().Int("batman_gateways", len(*batGwys)).Int("announced", len(known)).
+			Msg("No batman-adv gateway has an alfred gateway record yet")
 
 		return nil
 	}
 
-	for _, rec := range records {
-		var gatewayData proto.Gateway
+	// Replace default route with the chosen gateway IP
+	ipString := net.ParseIP(gatewayData.Ipaddr)
+	if ipString == nil {
+		return nil
+	}
 
-		if err := gatewayData.UnmarshalVT(rec.Data); err != nil {
-			gw.Config.Log.Error().Err(err).Msg("Error unmarshaling gateway data")
+	if routeErr := replaceRoute(ipString, gw.Config.IFace); routeErr != nil {
+		gw.Config.Log.Error().Err(routeErr).Msgf("Failed to replace default route with gateway %s", gatewayData.Ipaddr)
+	}
 
-			continue
-		}
+	iFaceName, ifaceErr := util.InterfaceWithoutBridge(gw.Config.IFace)
+	if ifaceErr != nil {
+		gw.Config.Log.Error().Err(ifaceErr).Msg("Error normalizing interface name for DNS setting")
 
-		if gatewayData.Mac != batGw.OrigAddress {
-			continue
-		}
+		return nil
+	}
 
-		// Replace default route with the matched gateway IP
-		ipString := net.ParseIP(gatewayData.Ipaddr)
-		if ipString == nil {
-			continue
-		}
-
-		if routeErr := replaceRoute(ipString, gw.Config.IFace); routeErr != nil {
-			gw.Config.Log.Error().Err(routeErr).Msgf("Failed to replace default route with gateway %s", gatewayData.Ipaddr)
-		}
-
-		iFaceName, ifaceErr := util.InterfaceWithoutBridge(gw.Config.IFace)
-		if ifaceErr != nil {
-			gw.Config.Log.Error().Err(ifaceErr).Msg("Error normalizing interface name for DNS setting")
-
-			continue
-		}
-
-		if dnsErr := setDNS(iFaceName, ipString.String(), networkReader); dnsErr != nil {
-			gw.Config.Log.Error().Err(dnsErr).Msgf("Failed to set DNS server to gateway %s", gatewayData.Ipaddr)
-		}
-
-		// Once we've matched the best gateway, stop processing
-		break
+	if dnsErr := setDNS(iFaceName, ipString.String(), networkReader); dnsErr != nil {
+		gw.Config.Log.Error().Err(dnsErr).Msgf("Failed to set DNS server to gateway %s", gatewayData.Ipaddr)
 	}
 
 	return nil
+}
+
+// gatewayRecordsByMAC decodes alfred gateway records keyed by the
+// gateway's batman-adv originator MAC (lower case). Undecodable records
+// are logged and skipped.
+func gatewayRecordsByMAC(records []alfred.Record, cfg *ManagementConfig) map[string]*proto.Gateway {
+	known := make(map[string]*proto.Gateway, len(records))
+
+	for _, rec := range records {
+		data := &proto.Gateway{}
+		if err := data.UnmarshalVT(rec.Data); err != nil {
+			cfg.Log.Error().Err(err).Msg("Error unmarshaling gateway data")
+
+			continue
+		}
+
+		known[strings.ToLower(data.GetMac())] = data
+	}
+
+	return known
+}
+
+// pickGateway chooses the gateway to route through: batman-adv's own best
+// gateway when it has an alfred record, otherwise the batman-adv gateway
+// with a record and the best link (throughput under BATMAN_V, TQ under
+// BATMAN_IV). Gateways without a record are never chosen, because their
+// address is unknown.
+//
+// Inside a MACsec group this is what keeps radios on their own group's
+// meshgates: batman-adv sees every meshgate on the shared mesh and may
+// rank another group's highest, but alfred runs inside the group, so only
+// the group's own meshgates have records. On the plain mesh every
+// meshgate publishes, so this matches batman-adv's choice whenever its
+// best gateway has announced itself.
+func pickGateway(batGwys *batmanadv.Gateways, known map[string]*proto.Gateway) (*batmanadv.Gateway, *proto.Gateway) {
+	if batGwys == nil || len(known) == 0 {
+		return nil, nil
+	}
+
+	if best := batGwys.GetBest(); best != nil {
+		if data, ok := known[best.OrigAddress]; ok {
+			return best, data
+		}
+	}
+
+	var (
+		chosen     *batmanadv.Gateway
+		chosenData *proto.Gateway
+	)
+
+	for i := range *batGwys {
+		cand := &(*batGwys)[i]
+
+		data, ok := known[cand.OrigAddress]
+		if !ok {
+			continue
+		}
+
+		if chosen == nil || betterGateway(cand, chosen) {
+			chosen, chosenData = cand, data
+		}
+	}
+
+	return chosen, chosenData
+}
+
+// betterGateway reports whether a has a better link than b. Throughput
+// decides first (BATMAN_V); TQ breaks ties and decides under BATMAN_IV,
+// where throughput is zero.
+func betterGateway(a, b *batmanadv.Gateway) bool {
+	if a.Throughput != b.Throughput {
+		return a.Throughput > b.Throughput
+	}
+
+	return a.TQ > b.TQ
 }
