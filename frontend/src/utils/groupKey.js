@@ -101,6 +101,18 @@ export function keyLeaderLabel(status) {
   return status.keyServerMac || '—';
 }
 
+// isOutsideGroup reports whether a topology host is outside this node's
+// group. A grouped node's alfred runs inside the group, so only members
+// publish records it can see; a batman originator with no record at all
+// (not even a stale one) is a radio on the shared mesh that is not in the
+// group. A member that has just joined reads as outside for up to one
+// publish interval (15 s). Self is always in.
+export function isOutsideGroup(host) {
+  if (!host || host.isSelf) return false;
+  if (host.gossipStale) return false;
+  return !(Number.isFinite(host.gossipAgeSeconds) && host.gossipAgeSeconds >= 0);
+}
+
 // groupTitle is the group's name with its short ID, e.g. "CT · 37D9".
 export function groupTitle(group) {
   if (!group?.name) return '—';

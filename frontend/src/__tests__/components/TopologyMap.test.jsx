@@ -621,3 +621,31 @@ describe('TestTopologyMapInteraction', () => {
     expect(arg).toHaveProperty('interfaces');
   });
 });
+
+describe('TestTopologyMapGroupView', () => {
+  // directRF's peer carries no gossip record, so in a group it is outside.
+  function withoutRecord() {
+    const base = directRF();
+    return { ...base, nodes: base.nodes.map((n) => ({ ...n, gossipAgeSeconds: n.isSelf ? 0 : -1 })) };
+  }
+
+  it('marks hosts with no record as outside the group when groupView is on', () => {
+    const { container } = render(<TopologyMap topology={withoutRecord()} groupView />);
+    const outside = [...container.querySelectorAll('.topo-node.outside-group')];
+    expect(outside.length).toBe(1);
+    expect(outside[0].classList.contains('self')).toBe(false);
+    expect(outside[0].textContent).toContain('NOT IN GROUP');
+  });
+
+  it('marks nothing without groupView', () => {
+    const { container } = render(<TopologyMap topology={withoutRecord()} />);
+    expect(container.querySelectorAll('.topo-node.outside-group').length).toBe(0);
+  });
+
+  it('keeps members with a record inside the group', () => {
+    const base = directRF();
+    const fixture = { ...base, nodes: base.nodes.map((n) => ({ ...n, gossipAgeSeconds: 3 })) };
+    const { container } = render(<TopologyMap topology={fixture} groupView />);
+    expect(container.querySelectorAll('.topo-node.outside-group').length).toBe(0);
+  });
+});

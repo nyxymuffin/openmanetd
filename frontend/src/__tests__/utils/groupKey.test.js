@@ -12,6 +12,7 @@ import {
   GROUP_KEY_PREFIX,
   GroupKeyError,
   groupTitle,
+  isOutsideGroup,
   keyLeaderLabel,
   stateInfo,
 } from '../../utils/groupKey.js';
@@ -106,5 +107,17 @@ describe('labels', () => {
     expect(groupTitle({})).toBe('—');
     expect(groupTitle({ name: 'CT', groupId: '37D9' })).toBe('CT · 37D9');
     expect(groupTitle({ name: 'CT', groupId: '' })).toBe('CT');
+  });
+});
+
+describe('isOutsideGroup', () => {
+  it('treats only hosts with no record at all as outside', () => {
+    expect(isOutsideGroup(null)).toBe(false);
+    expect(isOutsideGroup({ isSelf: true, gossipAgeSeconds: -1 })).toBe(false);
+    expect(isOutsideGroup({ gossipAgeSeconds: 0 })).toBe(false);
+    expect(isOutsideGroup({ gossipAgeSeconds: 12 })).toBe(false);
+    expect(isOutsideGroup({ gossipStale: true, gossipAgeSeconds: -1 })).toBe(false);
+    expect(isOutsideGroup({ gossipAgeSeconds: -1 })).toBe(true);
+    expect(isOutsideGroup({})).toBe(true);
   });
 });
