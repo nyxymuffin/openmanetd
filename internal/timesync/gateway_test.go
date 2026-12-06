@@ -141,6 +141,24 @@ func TestGatewayFallback_ntpdSilenceRestartsQuietPeriod(t *testing.T) {
 	assert.True(t, reconcileParams(t, m).Gateway)
 }
 
+func TestGatewayFallback_anchorsOnlyWithoutItsUplink(t *testing.T) {
+	m, ntpd, _ := newAnchorManager(t, gatewayFacts(t), false)
+
+	ntpd.setSys(timesync.SysVars{Leap: 0, Stratum: 2})
+	reconcileParams(t, m)
+	reconcileParams(t, m)
+	ntpd.advance(time.Hour)
+	assert.False(t, reconcileParams(t, m).Anchor, "on internet time: not lonely")
+
+	ntpd.setSys(timesync.SysVars{Leap: 0, Stratum: 10})
+	assert.False(t, reconcileParams(t, m).Anchor, "uplink lost: listening starts")
+	ntpd.advance(testAnchorDelay)
+
+	params := reconcileParams(t, m)
+	assert.True(t, params.Anchor, "orphan with nothing heard: becomes the anchor")
+	assert.True(t, params.Gateway)
+}
+
 func TestGatewayFallback_notAGatewayOrHasGPS(t *testing.T) {
 	gps := gatewayFacts(t)
 	gps.GPS = true
