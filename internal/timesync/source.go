@@ -24,6 +24,9 @@ const (
 	// for anything that needs correct time (certificate checks, config
 	// conflict rules).
 	SourceOrphan
+	// SourceInternet: a gateway following an internet NTP server (plain,
+	// unauthenticated NTP; mesh broadcasts are always authenticated).
+	SourceInternet
 )
 
 // String names the source for logs.
@@ -39,6 +42,8 @@ func (s Source) String() string {
 		return "mesh"
 	case SourceOrphan:
 		return "orphan"
+	case SourceInternet:
+		return "internet"
 	default:
 		return "unknown"
 	}
@@ -72,9 +77,13 @@ func ClassifySource(st ControlStatus) (Source, string) {
 		return SourcePPS, ""
 	case refclockNMEA:
 		return SourceGPS, ""
-	default:
-		return SourceMesh, peer.SrcAddr
 	}
+
+	if !peer.Authentic {
+		return SourceInternet, peer.SrcAddr
+	}
+
+	return SourceMesh, peer.SrcAddr
 }
 
 func isRefclock(addr string) bool {

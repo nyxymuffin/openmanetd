@@ -223,10 +223,19 @@ func TestClassifySource(t *testing.T) {
 			name: "stratum 6 from the mesh is still mesh",
 			st: timesync.ControlStatus{
 				Sys:   timesync.SysVars{Stratum: 6, SysPeer: 4},
-				Peers: []timesync.PeerVars{{AssocID: 4, SrcAddr: "10.41.0.9", Stratum: 5}},
+				Peers: []timesync.PeerVars{{AssocID: 4, SrcAddr: "10.41.0.9", Stratum: 5, Authentic: true}},
 			},
 			want:     timesync.SourceMesh,
 			wantAddr: "10.41.0.9",
+		},
+		{
+			name: "gateway on an unauthenticated internet server",
+			st: timesync.ControlStatus{
+				Sys:   timesync.SysVars{Stratum: 2, SysPeer: 5},
+				Peers: []timesync.PeerVars{{AssocID: 5, SrcAddr: "192.0.2.10", Stratum: 1}},
+			},
+			want:     timesync.SourceInternet,
+			wantAddr: "192.0.2.10",
 		},
 		{name: "pps by selection", st: timesync.ControlStatus{Sys: timesync.SysVars{Stratum: 1}, Peers: gpsPeers}, want: timesync.SourcePPS},
 		{
@@ -250,7 +259,8 @@ func TestClassifySource(t *testing.T) {
 
 	for s, name := range map[timesync.Source]string{
 		timesync.SourceNone: "none", timesync.SourceGPS: "gps", timesync.SourcePPS: "pps",
-		timesync.SourceMesh: "mesh", timesync.SourceOrphan: "orphan", timesync.Source(42): "unknown",
+		timesync.SourceMesh: "mesh", timesync.SourceOrphan: "orphan", timesync.SourceInternet: "internet",
+		timesync.Source(42): "unknown",
 	} {
 		assert.Equal(t, name, s.String())
 	}

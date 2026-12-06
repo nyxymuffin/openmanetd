@@ -14,6 +14,7 @@ import (
 	"github.com/digineo/go-uci/v2"
 	"github.com/rs/zerolog"
 
+	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/openmanet/openmanetd/internal/system"
 	"github.com/openmanet/openmanetd/internal/util"
@@ -41,6 +42,9 @@ const (
 
 // NodeOptions select the real dependencies on a node.
 type NodeOptions struct {
+	// IsGateway reports whether batman-adv runs in gw_mode server; nil means
+	// asking batctl.
+	IsGateway func() bool
 	// MeshNetInterface is the mesh bridge, e.g. "br-ahwlan".
 	MeshNetInterface string
 	GPSDAddr         string
@@ -69,6 +73,21 @@ func (o *NodeOptions) defaults() {
 	if o.UCIDir == "" {
 		o.UCIDir = uci.DefaultTreePath
 	}
+
+	if o.IsGateway == nil {
+		o.IsGateway = batmanGateway
+	}
+}
+
+// batmanGateway asks batman-adv whether this node is a gateway. A failed
+// query (batctl missing, mesh down) counts as not a gateway.
+func batmanGateway() bool {
+	cfg, err := batmanadv.GetMeshConfig("")
+	if err != nil {
+		return false
+	}
+
+	return cfg.IsGatewayMode()
 }
 
 // NodeDeps returns the manager dependencies for a real node: UCI for the
@@ -150,6 +169,11 @@ func readNodeFacts(ctx context.Context, reader network.ConfigReader, section str
 		facts.GPSUnknown = gerr != nil
 		facts.GPS = gps
 		facts.PPS = gps && HasPPS(opts.PPSClassDir)
+	}
+
+	facts.Gateway = opts.IsGateway()
+	if facts.Gateway {
+		facts.Upstream = ReadUpstreamServers(SavedServersPath)
 	}
 
 	facts.Warnings = append(facts.Warnings, boardRefclockWarnings(opts.BoardFragmentDir)...)

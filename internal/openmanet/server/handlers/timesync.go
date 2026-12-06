@@ -117,7 +117,9 @@ func timeSource(s timesync.Source) timesyncv1.TimeSource {
 		return timesyncv1.TimeSource_TIME_SOURCE_GPS
 	case timesync.SourcePPS:
 		return timesyncv1.TimeSource_TIME_SOURCE_PPS
-	case timesync.SourceMesh:
+	case timesync.SourceMesh, timesync.SourceInternet:
+		// The proto has no internet source yet; a gateway's upstream server
+		// shows as the source address.
 		return timesyncv1.TimeSource_TIME_SOURCE_MESH
 	case timesync.SourceOrphan:
 		return timesyncv1.TimeSource_TIME_SOURCE_ORPHAN
