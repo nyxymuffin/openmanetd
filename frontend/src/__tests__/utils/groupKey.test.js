@@ -12,7 +12,7 @@ import {
   freeGroupNumbers,
   GROUP_KEY_PREFIX,
   GroupKeyError,
-  keyServerLabel,
+  keyLeaderLabel,
   stateInfo,
 } from '../../utils/groupKey.js';
 
@@ -100,10 +100,10 @@ describe('labels', () => {
     expect(stateInfo(99).label).toBe('Unknown');
   });
 
-  it('describes the key server', () => {
-    expect(keyServerLabel(null)).toBe('—');
-    expect(keyServerLabel({ isKeyServer: true })).toBe('This node');
-    expect(keyServerLabel({ isKeyServer: false, keyServerMac: '02:00:00:00:00:01' })).toBe('02:00:00:00:00:01');
-    expect(keyServerLabel({ isKeyServer: false, keyServerMac: '' })).toBe('—');
+  it('describes the key leader', () => {
+    expect(keyLeaderLabel(null)).toBe('—');
+    expect(keyLeaderLabel({ isKeyServer: true })).toBe('This node');
+    expect(keyLeaderLabel({ isKeyServer: false, keyServerMac: '02:00:00:00:00:01' })).toBe('02:00:00:00:00:01');
+    expect(keyLeaderLabel({ isKeyServer: false, keyServerMac: '' })).toBe('—');
   });
 });

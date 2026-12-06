@@ -3,10 +3,10 @@
 // =============================================================================
 //
 // Each group is a MACsec key shared by its members over the mesh; members
-// elect a key server among themselves. Status polls every 5 s while the tab
-// is visible. Showing a key is the only action that fetches key material:
-// it sits behind a confirm, and the response lives in state only until the
-// share panel closes.
+// elect a key leader (the MKA key server) among themselves. Status polls
+// every 5 s while the tab is visible. Showing a key is the only action that
+// fetches key material: it sits behind a confirm, and the response lives in
+// state only until the share panel closes.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -26,7 +26,7 @@ import {
   decodeGroupKeyText,
   freeGroupNumbers,
   GROUP_KEY_PREFIX,
-  keyServerLabel,
+  keyLeaderLabel,
   stateInfo,
 } from '../utils/groupKey.js';
 import { MacsecCipherSuite } from '../gen/openmanet/group_key/v1/group_key_pb.js';
@@ -81,7 +81,7 @@ function GroupRow({ group, busy, onToggle, onAsk }) {
         {detail && <div className="groups-detail">{detail}</div>}
       </td>
       <td>{peers}</td>
-      <td>{keyServerLabel(group.status)}</td>
+      <td>{keyLeaderLabel(group.status)}</td>
       <td className="groups-fp">{group.keyFingerprint || '—'}</td>
       <td>{cipherLabel(group.cipherSuite)}</td>
       <td>
@@ -392,7 +392,10 @@ export default function SettingsGroups({ shareTimeoutMs = SHARE_TIMEOUT_MS }) {
               <thead>
                 <tr>
                   <th>#</th><th>Name</th><th>State</th><th>Peers</th>
-                  <th>Key server</th><th>Fingerprint</th><th>Cipher</th><th></th>
+                  <th title="The member elected to hand out data keys. Members re-elect if it leaves.">
+                    Key leader
+                  </th>
+                  <th>Fingerprint</th><th>Cipher</th><th></th>
                 </tr>
               </thead>
               <tbody>

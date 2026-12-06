@@ -100,8 +100,9 @@ export function stateInfo(state) {
   return STATES[state] ?? { label: 'Unknown', tone: 'muted' };
 }
 
-// keyServerLabel describes who distributes the group's data key.
-export function keyServerLabel(status) {
+// keyLeaderLabel names the member elected (MKA key server) to hand out the
+// group's data key. No member is fixed in the role.
+export function keyLeaderLabel(status) {
   if (!status) return '—';
   if (status.isKeyServer) return 'This node';
   return status.keyServerMac || '—';
