@@ -23,6 +23,7 @@ describe('SettingsLayout', () => {
     expect(screen.getByRole('tab', { name: /general/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /terminal/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /logs/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /groups/i })).toBeInTheDocument();
     expect(screen.getByText('GENERAL_BODY')).toBeInTheDocument();
   });
 

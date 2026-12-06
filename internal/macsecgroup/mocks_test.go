@@ -1,0 +1,320 @@
+package macsecgroup_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/digineo/go-uci/v2"
+	"github.com/openmanet/openmanetd/internal/macsecgroup"
+)
+
+// fakeSystem records side effects and serves canned supplicant status.
+type fakeSystem struct {
+	mu        sync.Mutex
+	links     map[string]macsecgroup.Cipher
+	configs   map[int][]byte
+	iface     string
+	status    map[int]string
+	macsec    map[string]string
+	statusErr error
+	createErr error
+	calls     []string
+}
+
+func newFakeSystem() *fakeSystem {
+	return &fakeSystem{
+		links:   map[string]macsecgroup.Cipher{},
+		configs: map[int][]byte{},
+		status:  map[int]string{},
+		macsec:  map[string]string{},
+	}
+}
+
+func (f *fakeSystem) CreateVLAN(_ context.Context, parent, name string, vid int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("vlan %s on %s id %d", name, parent, vid))
+
+	if _, ok := f.links[name]; !ok {
+		f.links[name] = -1 // not a MACsec link; no cipher
+	}
+
+	return nil
+}
+
+func (f *fakeSystem) CreateLink(_ context.Context, parent, name string, port int, c macsecgroup.Cipher) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("create %s on %s port %d", name, parent, port))
+
+	if f.createErr != nil {
+		return f.createErr
+	}
+
+	if _, ok := f.links[name]; !ok {
+		f.links[name] = c
+	}
+
+	return nil
+}
+
+func (f *fakeSystem) DeleteLink(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "delete "+name)
+	delete(f.links, name)
+
+	return nil
+}
+
+func (f *fakeSystem) WriteSupplicantConfig(n int, iface string, data []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("write conf %d", n))
+	f.configs[n] = data
+	f.iface = iface
+
+	return nil
+}
+
+func (f *fakeSystem) RemoveSupplicantConfig(n int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("remove conf %d", n))
+	delete(f.configs, n)
+
+	return nil
+}
+
+func (f *fakeSystem) SupplicantStatus(_ context.Context, n int, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.statusErr != nil {
+		return "", f.statusErr
+	}
+
+	out, ok := f.status[n]
+	if !ok {
+		return "", errors.New("no supplicant")
+	}
+
+	return out, nil
+}
+
+func (f *fakeSystem) hasLink(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	_, ok := f.links[name]
+
+	return ok
+}
+
+func (f *fakeSystem) config(n int) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.configs[n]
+}
+
+func (f *fakeSystem) callLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.calls)
+}
+
+// fakeReloader counts reloads per service.
+type fakeReloader struct {
+	mu      sync.Mutex
+	reloads []string
+	err     error
+}
+
+func (f *fakeReloader) Reload(_ context.Context, service string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.reloads = append(f.reloads, service)
+
+	return f.err
+}
+
+func (f *fakeReloader) Restart(_ context.Context, service string) error {
+	return f.Reload(context.Background(), service)
+}
+
+func (f *fakeReloader) list() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.reloads)
+}
+
+// fakeUCI is an in-memory network.ConfigReader.
+type fakeUCI struct {
+	mu       sync.Mutex
+	order    map[string][]string          // config -> sections in order
+	types    map[string]map[string]string // config -> section -> type
+	opts     map[string]map[string]map[string][]string
+	commits  int
+	addError error
+}
+
+func newFakeUCI() *fakeUCI {
+	return &fakeUCI{
+		order: map[string][]string{},
+		types: map[string]map[string]string{},
+		opts:  map[string]map[string]map[string][]string{},
+	}
+}
+
+func (f *fakeUCI) Get(config, section, option string) ([]string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	v, ok := f.opts[config][section][option]
+
+	return slices.Clone(v), ok
+}
+
+func (f *fakeUCI) GetSections(config, secType string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var out []string
+
+	for _, s := range f.order[config] {
+		if f.types[config][s] == secType {
+			out = append(out, s)
+		}
+	}
+
+	return out, nil
+}
+
+func (f *fakeUCI) SetType(config, section, option string, typ uci.OptionType, values ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if _, ok := f.types[config][section]; !ok {
+		return fmt.Errorf("no section %s.%s", config, section)
+	}
+
+	if typ == uci.TypeList {
+		f.opts[config][section][option] = append(f.opts[config][section][option], values...)
+	} else {
+		f.opts[config][section][option] = slices.Clone(values)
+	}
+
+	return nil
+}
+
+func (f *fakeUCI) Del(config, section, option string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.opts[config][section], option)
+
+	return nil
+}
+
+func (f *fakeUCI) AddSection(config, section, typ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.addError != nil {
+		return f.addError
+	}
+
+	if f.types[config] == nil {
+		f.types[config] = map[string]string{}
+		f.opts[config] = map[string]map[string][]string{}
+	}
+
+	if _, ok := f.types[config][section]; ok {
+		return fmt.Errorf("section %s.%s exists", config, section)
+	}
+
+	f.types[config][section] = typ
+	f.opts[config][section] = map[string][]string{}
+	f.order[config] = append(f.order[config], section)
+
+	return nil
+}
+
+func (f *fakeUCI) DelSection(config, section string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.types[config], section)
+	delete(f.opts[config], section)
+	f.order[config] = slices.DeleteFunc(f.order[config], func(s string) bool { return s == section })
+
+	return nil
+}
+
+func (f *fakeUCI) Commit() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.commits++
+
+	return nil
+}
+
+func (f *fakeUCI) ReloadConfig() error { return nil }
+
+func (f *fakeUCI) has(config, section string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	_, ok := f.types[config][section]
+
+	return ok
+}
+
+func (f *fakeUCI) sectionCount(config, secType string) int {
+	s, _ := f.GetSections(config, secType)
+
+	return len(s)
+}
+
+func (f *fakeSystem) LinkExists(name string) bool {
+	return f.hasLink(name)
+}
+
+func (f *fakeSystem) MACsecShow(_ context.Context, link string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out, ok := f.macsec[link]
+	if !ok {
+		return "", errors.New("no such link")
+	}
+
+	return out, nil
+}
+
+func (f *fakeSystem) setMACsec(link, out string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.macsec[link] = out
+}
+
+func (f *fakeSystem) setStatus(n int, out string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.status[n] = out
+}
