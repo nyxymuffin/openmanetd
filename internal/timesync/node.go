@@ -24,8 +24,9 @@ const (
 	ntpdService = "ntpd"
 	// dnsmasqService serves the mesh DHCP pool.
 	dnsmasqService = "dnsmasq"
-	// ntpGroup is the group ntpd drops to (ntpd -u ntp:ntp).
+	// ntpGroup and ntpUser are what ntpd drops to (ntpd -u ntp:ntp).
 	ntpGroup = "ntp"
+	ntpUser  = "ntp"
 	// DefaultGPSDAddr is gpsd's local control socket.
 	DefaultGPSDAddr = "localhost:2947"
 	// DefaultPPSClassDir lists the kernel's PPS sources.
@@ -82,7 +83,7 @@ func NodeDeps(opts NodeOptions) (Deps, error) {
 	opts.defaults()
 
 	reader := NewTreeReader(opts.UCIDir)
-	files := DiskFiles{}
+	files := DiskFiles{ServiceUIDs: lookupNTPUser()}
 
 	return Deps{
 		Facts:        func(ctx context.Context) (Facts, error) { return readNodeFacts(ctx, reader, section, opts) },
@@ -193,6 +194,22 @@ func interfaceWarning(reader network.ConfigReader, section string) string {
 	return fmt.Sprintf("system.ntp.interface limits ntpd to %v; add %q or mesh time broadcasts are not heard.", ifaces, section)
 }
 
+// lookupNTPUser returns the ntp user's ID as the one trusted directory owner
+// besides root, or none when the node has no ntp user.
+func lookupNTPUser() []int {
+	u, err := user.Lookup(ntpUser)
+	if err != nil {
+		return nil
+	}
+
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return nil
+	}
+
+	return []int{uid}
+}
+
 func lookupNTPGroup() int {
 	g, err := user.LookupGroup(ntpGroup)
 	if err != nil {
@@ -225,7 +242,7 @@ func Disable(ctx context.Context, log zerolog.Logger, opts NodeOptions) error {
 		return reloadErr //nolint:wrapcheck // TreeReader wraps it
 	}
 
-	files := DiskFiles{}
+	files := DiskFiles{ServiceUIDs: lookupNTPUser()}
 
 	ntpdChanged, err := removeAll(files, FragmentPath, KeysPath)
 	if err != nil {
