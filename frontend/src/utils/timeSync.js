@@ -64,6 +64,15 @@ export function describeSync(status) {
   return { cls: 'crit', label: 'NOT SYNCHRONIZED' };
 }
 
+// isInternetSource is true on a gateway following an internet NTP server:
+// the status API reports it as a mesh source, but mesh broadcasts are always
+// authenticated and internet NTP never is.
+export function isInternetSource(status) {
+  if (status?.source !== TimeSource.MESH || !status.sourceAddress) return false;
+  const peer = status.peers?.find((p) => p.address === status.sourceAddress);
+  return peer ? !peer.authenticated : false;
+}
+
 // describeSource names where the time comes from.
 export function describeSource(status) {
   if (!status?.ntpdReachable) return '—';
@@ -73,6 +82,7 @@ export function describeSource(status) {
     case TimeSource.GPS:
       return 'GPS NMEA (local)';
     case TimeSource.MESH:
+      if (isInternetSource(status)) return `Internet NTP · ${status.sourceAddress}`;
       return status.sourceAddress ? `Mesh broadcast · ${status.sourceAddress}` : 'Mesh broadcast';
     case TimeSource.ORPHAN:
       return status.sourceAddress
@@ -93,7 +103,7 @@ export function describeRole(status) {
     case TimeSyncRole.GPS:
       return `GPS node${status.pps ? ' with PPS' : ''}${broadcasting}`;
     case TimeSyncRole.CLIENT:
-      return `Client${broadcasting}`;
+      return `${isInternetSource(status) ? 'Gateway' : 'Client'}${broadcasting}`;
     default:
       return 'Starting';
   }
