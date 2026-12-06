@@ -60,6 +60,79 @@ func TestGetMeshNetInterface(t *testing.T) {
 	}
 }
 
+func TestGetCommsInterface(t *testing.T) {
+	tests := []struct {
+		commsInterface   *string
+		meshNetInterface *string
+		name             string
+		want             string
+		wantMeshNet      string
+	}{
+		{
+			name:           "returns configured value",
+			commsInterface: strPtr("br-grp1"),
+			want:           "br-grp1",
+			wantMeshNet:    DefaultMeshNetInterface,
+		},
+		{
+			name:             "falls back to meshNetInterface when unset",
+			meshNetInterface: strPtr("wlh0"),
+			want:             "wlh0",
+			wantMeshNet:      "wlh0",
+		},
+		{
+			name:           "falls back to default when empty and meshNetInterface unset",
+			commsInterface: strPtr(""),
+			want:           DefaultMeshNetInterface,
+			wantMeshNet:    DefaultMeshNetInterface,
+		},
+		{
+			name:             "configured value does not change meshNetInterface",
+			commsInterface:   strPtr("br-grp1"),
+			meshNetInterface: strPtr("wlh0"),
+			want:             "br-grp1",
+			wantMeshNet:      "wlh0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			if tt.commsInterface != nil {
+				v.Set("comms.interface", *tt.commsInterface)
+			}
+
+			if tt.meshNetInterface != nil {
+				v.Set("meshNetInterface", *tt.meshNetInterface)
+			}
+
+			cfg := New(v)
+
+			if got := cfg.GetCommsInterface(); got != tt.want {
+				t.Errorf("GetCommsInterface() = %v, want %v", got, tt.want)
+			}
+
+			if got := cfg.GetMeshNetInterface(); got != tt.wantMeshNet {
+				t.Errorf("GetMeshNetInterface() = %v, want %v", got, tt.wantMeshNet)
+			}
+		})
+	}
+}
+
+func TestGetCommsInterface_followsMeshNetInterfaceReload(t *testing.T) {
+	v := viper.New()
+	v.Set("meshNetInterface", "wlh0")
+
+	cfg := New(v)
+
+	v.Set("meshNetInterface", "wlh1")
+	cfg.reload()
+
+	if got := cfg.GetCommsInterface(); got != "wlh1" {
+		t.Errorf("GetCommsInterface() after reload = %v, want %v", got, "wlh1")
+	}
+}
+
 func TestGetAlfredMode(t *testing.T) {
 	tests := []struct {
 		name     string
