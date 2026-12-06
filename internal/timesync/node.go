@@ -14,6 +14,7 @@ import (
 	"github.com/digineo/go-uci/v2"
 	"github.com/rs/zerolog"
 
+	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/openmanet/openmanetd/internal/system"
 	"github.com/openmanet/openmanetd/internal/util"
@@ -24,8 +25,9 @@ const (
 	ntpdService = "ntpd"
 	// dnsmasqService serves the mesh DHCP pool.
 	dnsmasqService = "dnsmasq"
-	// ntpGroup is the group ntpd drops to (ntpd -u ntp:ntp).
+	// ntpGroup and ntpUser are what ntpd drops to (ntpd -u ntp:ntp).
 	ntpGroup = "ntp"
+	ntpUser  = "ntp"
 	// DefaultGPSDAddr is gpsd's local control socket.
 	DefaultGPSDAddr = "localhost:2947"
 	// DefaultPPSClassDir lists the kernel's PPS sources.
@@ -40,6 +42,9 @@ const (
 
 // NodeOptions select the real dependencies on a node.
 type NodeOptions struct {
+	// IsGateway reports whether batman-adv runs in gw_mode server; nil means
+	// asking batctl.
+	IsGateway func() bool
 	// MeshNetInterface is the mesh bridge, e.g. "br-ahwlan".
 	MeshNetInterface string
 	GPSDAddr         string
@@ -68,6 +73,21 @@ func (o *NodeOptions) defaults() {
 	if o.UCIDir == "" {
 		o.UCIDir = uci.DefaultTreePath
 	}
+
+	if o.IsGateway == nil {
+		o.IsGateway = batmanGateway
+	}
+}
+
+// batmanGateway asks batman-adv whether this node is a gateway. A failed
+// query (batctl missing, mesh down) counts as not a gateway.
+func batmanGateway() bool {
+	cfg, err := batmanadv.GetMeshConfig("")
+	if err != nil {
+		return false
+	}
+
+	return cfg.IsGatewayMode()
 }
 
 // NodeDeps returns the manager dependencies for a real node: UCI for the
@@ -82,7 +102,7 @@ func NodeDeps(opts NodeOptions) (Deps, error) {
 	opts.defaults()
 
 	reader := NewTreeReader(opts.UCIDir)
-	files := DiskFiles{}
+	files := DiskFiles{ServiceUIDs: lookupNTPUser()}
 
 	return Deps{
 		Facts:        func(ctx context.Context) (Facts, error) { return readNodeFacts(ctx, reader, section, opts) },
@@ -151,6 +171,11 @@ func readNodeFacts(ctx context.Context, reader network.ConfigReader, section str
 		facts.PPS = gps && HasPPS(opts.PPSClassDir)
 	}
 
+	facts.Gateway = opts.IsGateway()
+	if facts.Gateway {
+		facts.Upstream = ReadUpstreamServers(SavedServersPath)
+	}
+
 	facts.Warnings = append(facts.Warnings, boardRefclockWarnings(opts.BoardFragmentDir)...)
 
 	if w := interfaceWarning(reader, section); w != "" {
@@ -193,6 +218,22 @@ func interfaceWarning(reader network.ConfigReader, section string) string {
 	return fmt.Sprintf("system.ntp.interface limits ntpd to %v; add %q or mesh time broadcasts are not heard.", ifaces, section)
 }
 
+// lookupNTPUser returns the ntp user's ID as the one trusted directory owner
+// besides root, or none when the node has no ntp user.
+func lookupNTPUser() []int {
+	u, err := user.Lookup(ntpUser)
+	if err != nil {
+		return nil
+	}
+
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return nil
+	}
+
+	return []int{uid}
+}
+
 func lookupNTPGroup() int {
 	g, err := user.LookupGroup(ntpGroup)
 	if err != nil {
@@ -225,7 +266,7 @@ func Disable(ctx context.Context, log zerolog.Logger, opts NodeOptions) error {
 		return reloadErr //nolint:wrapcheck // TreeReader wraps it
 	}
 
-	files := DiskFiles{}
+	files := DiskFiles{ServiceUIDs: lookupNTPUser()}
 
 	ntpdChanged, err := removeAll(files, FragmentPath, KeysPath)
 	if err != nil {

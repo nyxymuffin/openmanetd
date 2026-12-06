@@ -69,6 +69,10 @@ type Params struct {
 	Subnet *net.IPNet
 	// KeysPath is the keys file the fragment names; empty means KeysPath.
 	KeysPath string
+	// Upstream are the internet NTP servers a gateway without GPS follows,
+	// over plain NTP (neither encrypted nor authenticated; Nyx approved it
+	// for the gateway fallback). Empty on every other node.
+	Upstream []string
 	Role     Role
 	// PPS adds the gpsd PPS refclock (SHM unit 1). Only used for RoleGPS.
 	PPS bool
@@ -78,11 +82,14 @@ type Params struct {
 	// Anchor makes a node without GPS broadcast as the elected mesh time
 	// anchor (see anchorElection), at anchorStratum.
 	Anchor bool
+	// Gateway makes a gateway broadcast its internet time (see
+	// gatewayFallback).
+	Gateway bool
 }
 
 // Broadcasts reports whether a node with these params sends mesh broadcasts.
 func (p Params) Broadcasts() bool {
-	return p.Role == RoleGPS || p.AlwaysBroadcast || p.Anchor
+	return p.Role == RoleGPS || p.AlwaysBroadcast || p.Anchor || p.Gateway
 }
 
 // orphanTOS returns the orphan stratum, and ntpd's orphanwait in seconds
@@ -144,6 +151,17 @@ func RenderFragment(p Params) ([]byte, error) {
 
 	if p.Role == RoleGPS {
 		writeRefclocks(&b, p.PPS)
+	}
+
+	if upstream := ValidUpstream(p.Upstream); len(upstream) > 0 {
+		b.WriteString("# Gateway with no GPS on the mesh: internet time over plain NTP\n")
+		b.WriteString("# (unauthenticated; a GPS node's stratum-1 broadcast always wins)\n")
+
+		for _, s := range upstream {
+			b.WriteString("server " + s + " iburst\n")
+		}
+
+		b.WriteString("\n")
 	}
 
 	if p.Broadcasts() {

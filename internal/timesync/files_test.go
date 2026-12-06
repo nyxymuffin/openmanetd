@@ -75,9 +75,12 @@ func TestDiskFiles_refusesUnsafeDir(t *testing.T) {
 	link := filepath.Join(base, "link")
 	require.NoError(t, os.Symlink(target, link))
 
-	for _, dir := range []string{wide, link} {
-		_, err := timesync.DiskFiles{}.WriteIfChanged(filepath.Join(dir, "f"), []byte("x"), 0o644, -1)
-		require.ErrorIs(t, err, timesync.ErrUnsafeDir, dir)
+	// A trusted service owner does not make a writable directory or a symlink safe.
+	for _, files := range []timesync.DiskFiles{{}, {ServiceUIDs: []int{os.Getuid()}}} {
+		for _, dir := range []string{wide, link} {
+			_, err := files.WriteIfChanged(filepath.Join(dir, "f"), []byte("x"), 0o644, -1)
+			require.ErrorIs(t, err, timesync.ErrUnsafeDir, dir)
+		}
 	}
 }
 

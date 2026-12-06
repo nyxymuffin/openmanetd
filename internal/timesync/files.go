@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // FileStore writes generated files, reporting whether anything changed so
@@ -17,14 +18,18 @@ type FileStore interface {
 }
 
 // DiskFiles writes files atomically on the local filesystem.
-type DiskFiles struct{}
+type DiskFiles struct {
+	// ServiceUIDs are directory owners trusted besides the calling user: the
+	// ntp user, which owns /var/lib/ntp where ntpd keeps its drift file.
+	ServiceUIDs []int
+}
 
 // WriteIfChanged writes data to path with perm unless the file already holds
 // exactly that content with that mode. gid >= 0 sets the file's group (the
 // owner stays the calling user, root on a node); gid < 0 leaves it alone.
 // The file is written to a temporary name in the same directory and renamed
 // into place, so readers never see a partial file.
-func (DiskFiles) WriteIfChanged(path string, data []byte, perm fs.FileMode, gid int) (bool, error) {
+func (d DiskFiles) WriteIfChanged(path string, data []byte, perm fs.FileMode, gid int) (bool, error) {
 	if same, err := unchanged(path, data, perm, gid); err != nil || same {
 		return false, err
 	}
@@ -34,7 +39,7 @@ func (DiskFiles) WriteIfChanged(path string, data []byte, perm fs.FileMode, gid 
 		return false, fmt.Errorf("timesync: create %s: %w", dir, err)
 	}
 
-	if err := checkDir(dir); err != nil {
+	if err := checkDir(dir, d.ServiceUIDs); err != nil {
 		return false, err
 	}
 
@@ -75,21 +80,28 @@ func (DiskFiles) Remove(path string) (bool, error) {
 // could be controlled by another user.
 var ErrUnsafeDir = errors.New("timesync: unsafe directory")
 
-// checkDir refuses a directory that is a symlink, is owned by another user,
-// or is writable by group or others: /tmp/ntpd.d sits in world-writable /tmp,
-// and whoever controls it controls what ntpd, running as root, reads.
-func checkDir(dir string) error {
+// checkDir refuses a directory that is a symlink, is owned by anyone but the
+// calling user or a trusted service user, or is writable by group or others:
+// /tmp/ntpd.d sits in world-writable /tmp, and whoever controls it controls
+// what ntpd, running as root, reads. The ntp user may own a directory because
+// ntpd already runs as that user; the write itself is a rename of a new file,
+// which never follows a symlink planted in the directory.
+func checkDir(dir string, serviceUIDs []int) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("timesync: stat %s: %w", dir, err)
 	}
 
-	if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || fileUID(info) != os.Geteuid() {
-		return fmt.Errorf("%w: %s must be a directory owned by uid %d and not group or world writable",
+	if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || !trustedOwner(fileUID(info), os.Geteuid(), serviceUIDs) {
+		return fmt.Errorf("%w: %s must be a directory owned by uid %d or a service user and not group or world writable",
 			ErrUnsafeDir, dir, os.Geteuid())
 	}
 
 	return nil
+}
+
+func trustedOwner(uid, euid int, serviceUIDs []int) bool {
+	return uid >= 0 && (uid == euid || slices.Contains(serviceUIDs, uid))
 }
 
 func unchanged(path string, data []byte, perm fs.FileMode, gid int) (bool, error) {

@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import {
   describeRole,
   describeSource,
+  isInternetSource,
   describeSync,
   durationToMs,
   formatMs,
@@ -105,6 +106,36 @@ describe('DescribeSource', () => {
     expect(describeSource(s(TimeSource.NONE))).toBe('Waiting for a source');
     expect(describeSource(s(TimeSource.UNSPECIFIED))).toBe('—');
   });
+
+  it('tells a gateway on internet time from a mesh broadcast', () => {
+    const internet = { address: '192.0.2.10', authenticated: false };
+    const mesh = { address: '10.41.0.1', authenticated: true };
+
+    expect(
+      describeSource(s(TimeSource.MESH, { sourceAddress: '192.0.2.10', peers: [mesh, internet] })),
+    ).toBe('Internet NTP · 192.0.2.10');
+    expect(describeSource(s(TimeSource.MESH, { sourceAddress: '10.41.0.1', peers: [mesh, internet] }))).toBe(
+      'Mesh broadcast · 10.41.0.1',
+    );
+    expect(describeSource(s(TimeSource.MESH, { sourceAddress: '10.41.0.1', peers: [] }))).toBe(
+      'Mesh broadcast · 10.41.0.1',
+    );
+  });
+});
+
+describe('IsInternetSource', () => {
+  const internet = { address: '192.0.2.10', authenticated: false };
+
+  it.each([
+    ['null', null, false],
+    ['empty', {}, false],
+    ['orphan', { source: TimeSource.ORPHAN, sourceAddress: '192.0.2.10', peers: [internet] }, false],
+    ['mesh without address', { source: TimeSource.MESH, peers: [internet] }, false],
+    ['mesh, peer missing', { source: TimeSource.MESH, sourceAddress: '192.0.2.10' }, false],
+    ['unauthenticated system peer', { source: TimeSource.MESH, sourceAddress: '192.0.2.10', peers: [internet] }, true],
+  ])('%s', (_name, status, want) => {
+    expect(isInternetSource(status)).toBe(want);
+  });
 });
 
 describe('DescribeRole', () => {
@@ -117,6 +148,16 @@ describe('DescribeRole', () => {
     expect(describeRole({ enabled: true, role: TimeSyncRole.GPS })).toBe('GPS node');
     expect(describeRole({ enabled: true, role: TimeSyncRole.CLIENT })).toBe('Client');
     expect(describeRole({ enabled: true, role: TimeSyncRole.CLIENT, broadcasting: true })).toBe('Client · broadcasting');
+    expect(
+      describeRole({
+        enabled: true,
+        role: TimeSyncRole.CLIENT,
+        broadcasting: true,
+        source: TimeSource.MESH,
+        sourceAddress: '192.0.2.10',
+        peers: [{ address: '192.0.2.10', authenticated: false }],
+      }),
+    ).toBe('Gateway · broadcasting');
     expect(describeRole({ enabled: true, role: TimeSyncRole.UNSPECIFIED })).toBe('Starting');
   });
 });

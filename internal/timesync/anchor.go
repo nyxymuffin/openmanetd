@@ -44,6 +44,9 @@ type anchorElection struct {
 // should broadcast as the anchor.
 func (e *anchorElection) update(st ControlStatus, now time.Time) bool {
 	heard, better := hearSources(st)
+	// A node on real time of its own (a gateway following internet time) is
+	// not lonely either; once its uplink fails it drops to orphan stratum.
+	heard = heard || onRealTime(st.Sys)
 
 	if e.active {
 		if better {
@@ -105,6 +108,12 @@ func hearSources(st ControlStatus) (heard, better bool) {
 	}
 
 	return heard, better
+}
+
+// onRealTime reports whether ntpd is synchronized to a real time source
+// rather than running in orphan mode.
+func onRealTime(sys SysVars) bool {
+	return sys.Synced() && sys.Stratum > 0 && sys.Stratum < pinnedStratum
 }
 
 // lowerAddr reports whether src sorts below dst. An unknown local address

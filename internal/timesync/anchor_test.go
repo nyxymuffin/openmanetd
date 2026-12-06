@@ -46,6 +46,13 @@ func (f *fakeNTPDStatus) set(peers []timesync.PeerVars, err error) {
 	f.err = err
 }
 
+func (f *fakeNTPDStatus) setSys(sys timesync.SysVars) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.st.Sys = sys
+}
+
 func (f *fakeNTPDStatus) advance(d time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

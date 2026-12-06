@@ -46,11 +46,17 @@ type Facts struct {
 	// Warnings are problems that do not stop the configuration, such as a
 	// board ntpd fragment that also configures the gpsd refclocks.
 	Warnings []string
+	// Upstream are the internet NTP servers a gateway uses for the gateway
+	// fallback; only read on a gateway.
+	Upstream []string
 	GPS      bool
 	PPS      bool
 	// GPSUnknown means gpsd did not answer this round; the manager keeps
 	// the previous GPS and PPS values instead of flipping the role.
 	GPSUnknown bool
+	// Gateway is true on a batman-adv gateway (gw_mode server), which has
+	// the mesh's internet uplink.
+	Gateway bool
 }
 
 // Paths are where the manager reads and writes on the node.
@@ -117,6 +123,10 @@ type State struct {
 	// Anchor: this node broadcasts as the mesh time anchor without GPS,
 	// elected or pinned with alwaysBroadcast.
 	Anchor bool
+	// Gateway: this node is a gateway following internet time (see
+	// gatewayFallback); GatewayBroadcast says whether it broadcasts it.
+	Gateway          bool
+	GatewayBroadcast bool
 }
 
 // Manager keeps the ntpd key, fragment and service settings in step with
@@ -185,6 +195,8 @@ type managerStatus struct {
 	noPoolLogged bool
 	// anchor is the anchor election's state.
 	anchor anchorElection
+	// gateway is the gateway fallback's state.
+	gateway gatewayFallback
 }
 
 // NewManager returns a manager. alwaysBroadcast makes a node without GPS
@@ -281,6 +293,8 @@ func (m *Manager) reconcileAndRecord(ctx context.Context) {
 		st.Applied = time.Now()
 		st.Broadcasts = params.Broadcasts()
 		st.Anchor = params.Role == RoleClient && (params.AlwaysBroadcast || params.Anchor)
+		st.Gateway = len(params.Upstream) > 0
+		st.GatewayBroadcast = params.Gateway
 	} else {
 		st.Applied = m.status.state.Applied
 	}
@@ -337,12 +351,20 @@ func (m *Manager) reconcile(ctx context.Context) (Params, []string, error) {
 
 	m.settleGPS(&facts)
 
+	gateway := facts.Gateway && !facts.GPS
+	mesh := m.meshStatus(ctx, facts.GPS, gateway)
+
 	params := Params{
 		Subnet: facts.Subnet, Role: RoleClient, PPS: facts.PPS && m.ppsUsable(ctx, facts),
-		AlwaysBroadcast: m.alwaysBroadcast, Anchor: m.electAnchor(ctx, facts.GPS), KeysPath: m.deps.Paths.Keys,
+		AlwaysBroadcast: m.alwaysBroadcast, Anchor: m.electAnchor(mesh, facts.GPS), KeysPath: m.deps.Paths.Keys,
+		Gateway: m.gatewayBroadcast(mesh, gateway),
 	}
 	if facts.GPS {
 		params.Role = RoleGPS
+	}
+
+	if gateway {
+		params.Upstream = ValidUpstream(facts.Upstream)
 	}
 
 	key, err := m.keys.derive(facts.Credentials)
@@ -394,7 +416,27 @@ func (m *Manager) settleGPS(facts *Facts) {
 // without GPS and reports whether this node is the anchor. A node with
 // alwaysBroadcast set is an anchor anyway; while ntpd does not answer the
 // last decision stands.
-func (m *Manager) electAnchor(ctx context.Context, gps bool) bool {
+// meshView is one ntpd snapshot for the anchor election and the gateway
+// fallback; ok is false when ntpd did not answer.
+type meshView struct {
+	st ControlStatus
+	ok bool
+}
+
+// meshStatus queries ntpd once per reconcile when the anchor election or the
+// gateway fallback needs it.
+func (m *Manager) meshStatus(ctx context.Context, gps, gateway bool) meshView {
+	needAnchor := !gps && !m.alwaysBroadcast
+	if m.deps.NTPDStatus == nil || (!needAnchor && !gateway) {
+		return meshView{}
+	}
+
+	st, err := m.deps.NTPDStatus(ctx)
+
+	return meshView{st: st, ok: err == nil}
+}
+
+func (m *Manager) electAnchor(mesh meshView, gps bool) bool {
 	if m.alwaysBroadcast || m.deps.NTPDStatus == nil {
 		return false
 	}
@@ -407,14 +449,12 @@ func (m *Manager) electAnchor(ctx context.Context, gps bool) bool {
 		return false
 	}
 
-	st, err := m.deps.NTPDStatus(ctx)
-
 	m.status.mu.Lock()
 	was := m.status.anchor.active
 
 	now := was
-	if err == nil {
-		now = m.status.anchor.update(st, m.deps.Now())
+	if mesh.ok {
+		now = m.status.anchor.update(mesh.st, m.deps.Now())
 	} else {
 		m.status.anchor.restartLonely()
 	}
@@ -425,6 +465,40 @@ func (m *Manager) electAnchor(ctx context.Context, gps bool) bool {
 		m.log.Info().Msg("timesync: no GPS or anchor heard on the mesh; this node is now the time anchor")
 	case was && !now:
 		m.log.Info().Msg("timesync: a better time source is on the mesh; this node stops anchoring")
+	}
+
+	return now
+}
+
+// gatewayBroadcast runs the gateway fallback for a gateway without GPS. With
+// no ntpd status (no NTPDStatus dependency) a gateway always broadcasts; when
+// ntpd does not answer, the last decision stands and the quiet period starts
+// again.
+func (m *Manager) gatewayBroadcast(mesh meshView, gateway bool) bool {
+	if !gateway || m.deps.NTPDStatus == nil {
+		m.status.mu.Lock()
+		m.status.gateway.reset()
+		m.status.mu.Unlock()
+
+		return gateway
+	}
+
+	m.status.mu.Lock()
+	was := !m.status.gateway.standDown
+
+	now := was
+	if mesh.ok {
+		now = m.status.gateway.update(mesh.st, m.deps.Now())
+	} else {
+		m.status.gateway.restartQuiet()
+	}
+	m.status.mu.Unlock()
+
+	switch {
+	case now && !was:
+		m.log.Info().Msg("timesync: no GPS node heard; this gateway broadcasts internet time again")
+	case was && !now:
+		m.log.Info().Msg("timesync: a GPS node is on the mesh; this gateway stops broadcasting internet time")
 	}
 
 	return now
@@ -488,6 +562,7 @@ func (m *Manager) restartIfNeeded(ctx context.Context, changed bool, params Para
 	m.status.restartPending = false
 	m.status.restarts++
 	m.status.anchor.restartLonely()
+	m.status.gateway.restartQuiet()
 
 	if params.Role == RoleGPS && params.PPS && m.status.ppsSince.IsZero() {
 		m.status.ppsSince = time.Now()

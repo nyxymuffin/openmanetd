@@ -100,6 +100,18 @@ func TestTimeSyncService_sources(t *testing.T) {
 			wantNTPD: true,
 		},
 		{
+			name:  "gateway on internet time is synchronized",
+			state: timesync.State{Applied: time.Now(), Gateway: true, GatewayBroadcast: true, Broadcasts: true},
+			ctl: timesync.ControlStatus{
+				Sys:   timesync.SysVars{Stratum: 2, SysPeer: 3},
+				Peers: []timesync.PeerVars{{AssocID: 3, SrcAddr: "192.0.2.10", Stratum: 1}},
+			},
+			wantSrc:  timesyncv1.TimeSource_TIME_SOURCE_MESH,
+			wantRole: timesyncv1.TimeSyncRole_TIME_SYNC_ROLE_CLIENT,
+			wantSync: true,
+			wantNTPD: true,
+		},
+		{
 			name:     "orphan is not synchronized",
 			state:    timesync.State{Applied: time.Now()},
 			ctl:      timesync.ControlStatus{Sys: timesync.SysVars{Stratum: 10, RefID: "127.0.0.1"}},
