@@ -213,7 +213,7 @@ function NewGroupPanel({ current, onCreated }) {
     <div className="lat-panel">
       <div className="panel-head"><h3>New Group</h3></div>
       <div className="groups-help">
-        Every radio that joins uses this name, so pick one your team will recognise. The group&apos;s ID and subnet come from the name.
+        Every radio that joins uses this name, so pick one your team will recognise. The group&apos;s ID comes from the name. While a radio is in a group it reaches only the group&apos;s members.
       </div>
       <div className="groups-form">
         <div className="lat-field">

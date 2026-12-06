@@ -42,6 +42,10 @@ type System interface {
 	DeleteLink(ctx context.Context, name string) error
 	// LinkExists reports whether a net device of that name exists.
 	LinkExists(name string) bool
+	// LinkMTU returns a net device's MTU.
+	LinkMTU(name string) (int, error)
+	// SetMTU sets a net device's MTU.
+	SetMTU(ctx context.Context, name string, mtu int) error
 	// MACsecShow returns `ip macsec show <link>`.
 	MACsecShow(ctx context.Context, link string) (string, error)
 	// WriteSupplicantConfig writes the config named name and the name of
@@ -134,6 +138,21 @@ func (s *OSSystem) LinkExists(name string) bool {
 	_, err := net.InterfaceByName(name)
 
 	return err == nil
+}
+
+// LinkMTU implements System.
+func (s *OSSystem) LinkMTU(name string) (int, error) {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, fmt.Errorf("interface %s: %w", name, err)
+	}
+
+	return iface.MTU, nil
+}
+
+// SetMTU implements System.
+func (s *OSSystem) SetMTU(ctx context.Context, name string, mtu int) error {
+	return s.run(ctx, s.ipPath(), "link", "set", name, "mtu", strconv.Itoa(mtu))
 }
 
 // MACsecShow implements System.

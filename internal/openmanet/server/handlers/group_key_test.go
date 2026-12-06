@@ -79,7 +79,7 @@ func TestGroupKeyService_generate(t *testing.T) {
 
 func TestGroupKeyService_getHasNoSecret(t *testing.T) {
 	mgr := &fakeGroupKeyManager{group: &macsecgroup.Group{
-		Name: "CT", ID: "37D9", VLAN: 3566, Subnet: "10.102.0.0/16",
+		Name: "CT", ID: "37D9", VLAN: 3566, Subnet: "10.41.0.0/16",
 		CKN: groupKeyBytes(t, 16), Fingerprint: "0123abcd",
 		Enabled: true, CreatedAt: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC),
 		Status: macsecgroup.Status{
@@ -95,7 +95,7 @@ func TestGroupKeyService_getHasNoSecret(t *testing.T) {
 	require.NotNil(t, g)
 	assert.Equal(t, "37D9", g.GetGroupId())
 	assert.Equal(t, uint32(3566), g.GetVlanId())
-	assert.Equal(t, "10.102.0.0/16", g.GetSubnet())
+	assert.Equal(t, "10.41.0.0/16", g.GetSubnet())
 	assert.Equal(t, "0123abcd", g.GetKeyFingerprint())
 	assert.Equal(t, groupkeyv1.GroupKeyState_GROUP_KEY_STATE_SECURED, g.GetStatus().GetState())
 	assert.Equal(t, uint32(2), g.GetStatus().GetPeerCount())

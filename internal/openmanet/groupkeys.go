@@ -14,18 +14,21 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// newGroupKeyManager builds the MACsec group key manager. Groups run on
-// the batman-adv interface; addresses derive from the mesh interface.
-func newGroupKeyManager(cfg *config.Config) *macsecgroup.Manager {
+// newGroupKeyManager builds the MACsec group key manager. The group runs
+// on a VLAN of the batman-adv interface, and its link takes bat0's place
+// in the mesh bridge.
+func newGroupKeyManager(cfg *config.Config, log zerolog.Logger) *macsecgroup.Manager {
 	return &macsecgroup.Manager{
 		Store: macsecgroup.NewStore(macsecgroup.DefaultStoreDir),
 		Sys:   &macsecgroup.OSSystem{},
 		// A fresh reader per operation: go-uci caches whole configs, and a
 		// long-lived copy would commit stale network/firewall state.
-		UCI:      func() network.ConfigReader { return network.NewUCINetworkConfigReader() },
-		Reloader: &system.InitDReloader{},
-		Parent:   cfg.GetAlfredBatInterface,
-		MeshIP:   func() (net.IP, error) { return interfaceIPv4(cfg.GetMeshNetInterface()) },
+		UCI:        func() network.ConfigReader { return network.NewUCINetworkConfigReader() },
+		Reloader:   &system.InitDReloader{},
+		Parent:     cfg.GetAlfredBatInterface,
+		MeshBridge: cfg.GetMeshNetInterface,
+		MeshNet:    func() (*net.IPNet, error) { return interfaceIPv4Net(cfg.GetMeshNetInterface()) },
+		Warn:       func(msg string) { log.Warn().Msg("MACsec group: " + msg) },
 	}
 }
 
@@ -104,8 +107,9 @@ func watchGroupKeys(ctx context.Context, mgr *macsecgroup.Manager, log zerolog.L
 	})
 }
 
-// interfaceIPv4 returns the first IPv4 address on the named interface.
-func interfaceIPv4(name string) (net.IP, error) {
+// interfaceIPv4Net returns the network of the first IPv4 address on the
+// named interface.
+func interfaceIPv4Net(name string) (*net.IPNet, error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
 		return nil, fmt.Errorf("interface %s: %w", name, err)
@@ -117,10 +121,8 @@ func interfaceIPv4(name string) (net.IP, error) {
 	}
 
 	for _, a := range addrs {
-		if ipnet, ok := a.(*net.IPNet); ok {
-			if ip4 := ipnet.IP.To4(); ip4 != nil {
-				return ip4, nil
-			}
+		if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() != nil {
+			return &net.IPNet{IP: ipnet.IP.Mask(ipnet.Mask), Mask: ipnet.Mask}, nil
 		}
 	}
 

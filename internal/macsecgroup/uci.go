@@ -1,8 +1,8 @@
 package macsecgroup
 
 import (
+	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strconv"
 
@@ -18,114 +18,114 @@ const (
 	uciInterface = "interface"
 	uciZone      = "zone"
 
-	groupNetmask = "255.255.0.0"
-
-	// bridgeSection is the UCI section name of the group's bridge device
-	// (section names cannot contain hyphens).
+	// bridgeSection was the UCI section of the separate group bridge
+	// (br-grp) before the group link moved into the mesh bridge. Only
+	// legacy cleanup uses it.
 	bridgeSection = "br_grp"
 )
 
-// uciOpt is one option write in the network config.
-type uciOpt struct {
-	name  string
-	value string
-	list  bool
-}
-
-// GroupAddress maps the node's mesh IPv4 (10.41.x.y) to its address in
-// the group's subnet: 10.<id.SubnetOctet>.x.y. Host parts are unique on
-// the mesh, so they stay unique inside the group.
-func GroupAddress(meshIP net.IP, id Identity) (string, error) {
-	ip4 := meshIP.To4()
-	if ip4 == nil {
-		return "", fmt.Errorf("macsecgroup: mesh address %q is not IPv4", meshIP)
-	}
-
-	return "10." + strconv.Itoa(id.SubnetOctet) + "." +
-		strconv.Itoa(int(ip4[2])) + "." + strconv.Itoa(int(ip4[3])), nil
-}
+// ErrNoMeshBridge is returned when the mesh bridge (br-ahwlan) has no UCI
+// device section, so the group link has nowhere to go.
+var ErrNoMeshBridge = errors.New("macsecgroup: mesh bridge not found in network config")
 
 // legacyBridgeSection is numbered group n's bridge section.
 func legacyBridgeSection(n int) string { return bridgeSection + strconv.Itoa(n) }
 
-// ApplyGroupNetwork writes the group's bridge, interface and firewall
-// zone, replacing any earlier copy, and commits. The caller reloads
-// network and firewall.
-func ApplyGroupNetwork(reader network.ConfigReader, ipaddr string) error {
-	if err := removeSections(reader, NetworkName, bridgeSection); err != nil {
-		return err
+// AttachToMeshBridge makes the group link the mesh bridge's way onto the
+// mesh: LinkName replaces parent (bat0) in the bridge's ports, so every
+// frame the radio and its local devices send to the mesh goes through
+// MACsec, and plain mesh frames no longer reach the bridge. It commits
+// when it changes anything and reports whether it did. The caller reloads
+// network.
+func AttachToMeshBridge(reader network.ConfigReader, bridge, parent string) (bool, error) {
+	return setMeshBridgeUplink(reader, bridge, LinkName, parent)
+}
+
+// DetachFromMeshBridge puts parent (bat0) back in the mesh bridge's ports
+// in place of the group link, returning the radio to the plain mesh. It
+// commits when it changes anything and reports whether it did.
+func DetachFromMeshBridge(reader network.ConfigReader, bridge, parent string) (bool, error) {
+	return setMeshBridgeUplink(reader, bridge, parent, LinkName)
+}
+
+// MeshBridgeHasGroup reports whether the group link is one of the mesh
+// bridge's ports.
+func MeshBridgeHasGroup(reader network.ConfigReader, bridge string) bool {
+	section, err := network.FindBridgeBySectionName(reader, bridge)
+	if err != nil || section == "" {
+		return false
 	}
 
-	if err := reader.AddSection(uciNetwork, bridgeSection, uciDevice); err != nil {
-		return fmt.Errorf("add bridge section: %w", err)
-	}
+	ports, _ := reader.Get(uciNetwork, section, "ports")
 
-	err := setOptions(reader, bridgeSection, []uciOpt{
-		{name: "name", value: BridgeName},
-		{name: "type", value: "bridge"},
-		// The MACsec link exists only while the group runs; keep the
-		// bridge (and its address) up without it.
-		{name: "bridge_empty", value: "1"},
-		{name: "ports", value: LinkName, list: true},
-	})
+	return slices.Contains(ports, LinkName)
+}
+
+// setMeshBridgeUplink rewrites the bridge's ports so that add is present
+// in place of remove, keeping the other ports and their order.
+func setMeshBridgeUplink(reader network.ConfigReader, bridge, add, remove string) (bool, error) {
+	section, err := network.FindBridgeBySectionName(reader, bridge)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("find mesh bridge %s: %w", bridge, err)
 	}
 
-	if addErr := reader.AddSection(uciNetwork, NetworkName, uciInterface); addErr != nil {
-		return fmt.Errorf("add interface section: %w", addErr)
+	if section == "" {
+		return false, fmt.Errorf("%w: %s", ErrNoMeshBridge, bridge)
 	}
 
-	err = setOptions(reader, NetworkName, []uciOpt{
-		{name: "device", value: BridgeName},
-		{name: "proto", value: "static"},
-		{name: "ipaddr", value: ipaddr},
-		{name: "netmask", value: groupNetmask},
-	})
-	if err != nil {
-		return err
+	ports, _ := reader.Get(uciNetwork, section, "ports")
+
+	updated := make([]string, 0, len(ports)+1)
+	for _, p := range ports {
+		if p != remove && p != add {
+			updated = append(updated, p)
+		}
 	}
 
-	// fw4 rejects input on interfaces in no zone, so the group gets its
-	// own zone (input/output/forward ACCEPT, no forwardings to others).
-	if _, err := network.GetOrCreateZone(reader, NetworkName); err != nil {
-		return fmt.Errorf("create firewall zone: %w", err)
+	updated = append(updated, add)
+
+	if slices.Equal(ports, updated) {
+		return false, nil
+	}
+
+	// Delete then set: a list write appends on some readers.
+	if err := reader.Del(uciNetwork, section, "ports"); err != nil {
+		return false, fmt.Errorf("clear %s ports: %w", bridge, err)
+	}
+
+	if err := reader.SetType(uciNetwork, section, "ports", uci.TypeList, updated...); err != nil {
+		return false, fmt.Errorf("set %s ports: %w", bridge, err)
 	}
 
 	if err := reader.Commit(); err != nil {
-		return fmt.Errorf("commit group network: %w", err)
+		return false, fmt.Errorf("commit mesh bridge ports: %w", err)
 	}
 
-	return nil
+	return true, nil
 }
 
-// RemoveGroupNetwork deletes the group's bridge, interface and firewall
-// zone and commits. Missing sections are not an error.
-func RemoveGroupNetwork(reader network.ConfigReader) error {
-	if err := removeSections(reader, NetworkName, bridgeSection); err != nil {
-		return err
-	}
-
-	if err := reader.Commit(); err != nil {
-		return fmt.Errorf("commit group network removal: %w", err)
-	}
-
-	return nil
-}
-
-// RemoveLegacyGroupNetworks deletes the sections numbered groups 1-8
-// left behind (grpN, br_grpN and their zones) and commits when anything
-// was removed. It reports whether it removed anything.
+// RemoveLegacyGroupNetworks deletes the sections earlier group layouts
+// left behind: numbered groups 1-8 (grpN, br_grpN and their zones) and
+// the separate group bridge (grp, br_grp and its zone). It commits when
+// anything was removed and reports whether it removed anything.
 func RemoveLegacyGroupNetworks(reader network.ConfigReader) (bool, error) {
-	removed := false
+	type names struct{ netName, br string }
+
+	legacy := make([]names, 0, LegacyMaxGroup+1)
+	legacy = append(legacy, names{NetworkName, bridgeSection})
 
 	for n := 1; n <= LegacyMaxGroup; n++ {
-		netName, br := LegacyNetworkName(n), legacyBridgeSection(n)
-		if !networkPresent(reader, netName, br) {
+		legacy = append(legacy, names{LegacyNetworkName(n), legacyBridgeSection(n)})
+	}
+
+	removed := false
+
+	for _, l := range legacy {
+		if !networkPresent(reader, l.netName, l.br) {
 			continue
 		}
 
-		if err := removeSections(reader, netName, br); err != nil {
+		if err := removeSections(reader, l.netName, l.br); err != nil {
 			return removed, err
 		}
 
@@ -167,8 +167,8 @@ func removeSections(reader network.ConfigReader, netName, br string) error {
 }
 
 // zonesFor lists the firewall zones that belong to network netName:
-// named netName, or covering only that network (GetOrCreateZone appends
-// a counter to the name when netName is already taken).
+// named netName, or covering only that network (GetOrCreateZone appended
+// a counter to the name when netName was already taken).
 func zonesFor(reader network.ConfigReader, netName string) ([]string, error) {
 	zones, err := reader.GetSections(uciFirewall, uciZone)
 	if err != nil {
@@ -187,12 +187,6 @@ func zonesFor(reader network.ConfigReader, netName string) ([]string, error) {
 	}
 
 	return out, nil
-}
-
-// GroupNetworkPresent reports whether any UCI section of the group
-// exists.
-func GroupNetworkPresent(reader network.ConfigReader) bool {
-	return networkPresent(reader, NetworkName, bridgeSection)
 }
 
 func networkPresent(reader network.ConfigReader, netName, br string) bool {
@@ -222,21 +216,6 @@ func delIfPresent(reader network.ConfigReader, config, typ, section string) erro
 
 	if err := reader.DelSection(config, section); err != nil {
 		return fmt.Errorf("delete %s.%s: %w", config, section, err)
-	}
-
-	return nil
-}
-
-func setOptions(reader network.ConfigReader, section string, opts []uciOpt) error {
-	for _, o := range opts {
-		typ := uci.TypeOption
-		if o.list {
-			typ = uci.TypeList
-		}
-
-		if err := reader.SetType(uciNetwork, section, o.name, typ, o.value); err != nil {
-			return fmt.Errorf("set network.%s.%s: %w", section, o.name, err)
-		}
 	}
 
 	return nil

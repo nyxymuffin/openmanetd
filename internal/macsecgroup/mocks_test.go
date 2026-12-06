@@ -20,7 +20,9 @@ type fakeSystem struct {
 	iface     string
 	status    map[string]string
 	macsec    map[string]string
+	mtus      map[string]int
 	statusErr error
+	setMTUErr error
 	createErr error
 	calls     []string
 }
@@ -31,6 +33,7 @@ func newFakeSystem() *fakeSystem {
 		configs: map[string][]byte{},
 		status:  map[string]string{},
 		macsec:  map[string]string{},
+		mtus:    map[string]int{"bat0": 1500},
 	}
 }
 
@@ -42,6 +45,7 @@ func (f *fakeSystem) CreateVLAN(_ context.Context, parent, name string, vid int)
 
 	if _, ok := f.links[name]; !ok {
 		f.links[name] = -1 // not a MACsec link; no cipher
+		f.mtus[name] = f.mtus[parent]
 	}
 
 	return nil
@@ -59,6 +63,7 @@ func (f *fakeSystem) CreateLink(_ context.Context, parent, name string, port int
 
 	if _, ok := f.links[name]; !ok {
 		f.links[name] = c
+		f.mtus[name] = f.mtus[parent] - 32
 	}
 
 	return nil
@@ -305,6 +310,22 @@ func (f *fakeUCI) has(config, section string) bool {
 	return ok
 }
 
+// addMeshBridge writes the br-ahwlan device section the setup wizard
+// creates: ethernet ports, then bat0.
+func (f *fakeUCI) addMeshBridge() {
+	_ = f.AddSection("network", "ahwlan_dev", "device") // a fresh fake has no such section
+	_ = f.SetType("network", "ahwlan_dev", "type", uci.TypeOption, "bridge")
+	_ = f.SetType("network", "ahwlan_dev", "name", uci.TypeOption, "br-ahwlan")
+	_ = f.SetType("network", "ahwlan_dev", "ports", uci.TypeList, "eth0", "eth1", "bat0")
+}
+
+// meshPorts returns br-ahwlan's ports.
+func (f *fakeUCI) meshPorts() []string {
+	ports, _ := f.Get("network", "ahwlan_dev", "ports")
+
+	return ports
+}
+
 func (f *fakeUCI) sectionCount(config, secType string) int {
 	s, _ := f.GetSections(config, secType)
 
@@ -313,6 +334,40 @@ func (f *fakeUCI) sectionCount(config, secType string) int {
 
 func (f *fakeSystem) LinkExists(name string) bool {
 	return f.hasLink(name)
+}
+
+func (f *fakeSystem) LinkMTU(name string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	mtu, ok := f.mtus[name]
+	if !ok {
+		return 0, errors.New("no such link")
+	}
+
+	return mtu, nil
+}
+
+func (f *fakeSystem) SetMTU(_ context.Context, name string, mtu int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("mtu %s %d", name, mtu))
+
+	if f.setMTUErr != nil {
+		return f.setMTUErr
+	}
+
+	f.mtus[name] = mtu
+
+	return nil
+}
+
+func (f *fakeSystem) mtu(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.mtus[name]
 }
 
 func (f *fakeSystem) MACsecShow(_ context.Context, link string) (string, error) {

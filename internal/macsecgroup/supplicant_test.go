@@ -28,17 +28,17 @@ func TestNames(t *testing.T) {
 }
 
 // TestDeriveIdentity_golden pins the derivation: radios on different
-// releases must derive the same VLAN, port and subnet from a name, so any
+// releases must derive the same VLAN and port from a name, so any
 // change here splits every existing group.
 func TestDeriveIdentity_golden(t *testing.T) {
 	tests := []struct {
 		name string
 		want macsecgroup.Identity
 	}{
-		{"Blue", macsecgroup.Identity{ID: "8E40", VLAN: 2237, Port: 43514, SubnetOctet: 92}},
-		{"CT", macsecgroup.Identity{ID: "37D9", VLAN: 3566, Port: 4594, SubnetOctet: 102}},
-		{"TA", macsecgroup.Identity{ID: "E94B", VLAN: 1494, Port: 17560, SubnetOctet: 80}},
-		{"DPS", macsecgroup.Identity{ID: "09F7", VLAN: 3564, Port: 32315, SubnetOctet: 119}},
+		{"Blue", macsecgroup.Identity{ID: "8E40", VLAN: 2237, Port: 43514}},
+		{"CT", macsecgroup.Identity{ID: "37D9", VLAN: 3566, Port: 4594}},
+		{"TA", macsecgroup.Identity{ID: "E94B", VLAN: 1494, Port: 17560}},
+		{"DPS", macsecgroup.Identity{ID: "09F7", VLAN: 3564, Port: 32315}},
 	}
 
 	for _, tc := range tests {
@@ -46,8 +46,6 @@ func TestDeriveIdentity_golden(t *testing.T) {
 			assert.Equal(t, tc.want, macsecgroup.DeriveIdentity(tc.name))
 		})
 	}
-
-	assert.Equal(t, "10.102.0.0/16", macsecgroup.DeriveIdentity("CT").Subnet())
 }
 
 func TestDeriveIdentity_ranges(t *testing.T) {
@@ -60,9 +58,6 @@ func TestDeriveIdentity_ranges(t *testing.T) {
 		require.LessOrEqual(t, id.VLAN, 4093)
 		require.GreaterOrEqual(t, id.Port, 1)
 		require.LessOrEqual(t, id.Port, 65534)
-		require.GreaterOrEqual(t, id.SubnetOctet, 64)
-		require.LessOrEqual(t, id.SubnetOctet, 127)
-		require.NotEqual(t, 41, id.SubnetOctet, "never the mesh subnet")
 	}
 }
 

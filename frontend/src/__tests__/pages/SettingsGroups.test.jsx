@@ -24,7 +24,7 @@ function group(overrides = {}) {
     name: 'CT',
     groupId: '37D9',
     vlanId: 3566,
-    subnet: '10.102.0.0/16',
+    subnet: '10.41.0.0/16',
     keyFingerprint: '0123abcd',
     cipherSuite: MacsecCipherSuite.GCM_AES_128,
     enabled: true,
@@ -68,7 +68,7 @@ describe('SettingsGroups', () => {
     expect(screen.getByText('This node')).toBeInTheDocument();
     expect(screen.getByText('0123abcd')).toBeInTheDocument();
     expect(screen.getByText('GCM-AES-128')).toBeInTheDocument();
-    expect(screen.getByText('10.102.0.0/16')).toBeInTheDocument();
+    expect(screen.getByText('10.41.0.0/16')).toBeInTheDocument();
     expect(screen.getByText('3566')).toBeInTheDocument();
   });
 

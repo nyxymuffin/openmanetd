@@ -1,7 +1,6 @@
 package macsecgroup_test
 
 import (
-	"net"
 	"testing"
 
 	"github.com/digineo/go-uci/v2"
@@ -10,102 +9,56 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGroupAddress(t *testing.T) {
-	addr, err := macsecgroup.GroupAddress(net.ParseIP("10.41.25.72"), macsecgroup.DeriveIdentity("CT"))
-	require.NoError(t, err)
-	assert.Equal(t, "10.102.25.72", addr)
-
-	addr, err = macsecgroup.GroupAddress(net.ParseIP("10.41.0.9"), macsecgroup.Identity{SubnetOctet: 64})
-	require.NoError(t, err)
-	assert.Equal(t, "10.64.0.9", addr)
-
-	_, err = macsecgroup.GroupAddress(net.ParseIP("fe80::1"), macsecgroup.DeriveIdentity("CT"))
-	assert.Error(t, err)
-}
-
-func TestApplyGroupNetwork(t *testing.T) {
+func TestAttachToMeshBridge(t *testing.T) {
 	u := newFakeUCI()
-	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, "10.102.1.5"))
+	u.addMeshBridge()
 
-	name, _ := u.Get("network", "br_grp", "name")
-	assert.Equal(t, []string{"br-grp"}, name)
-
-	ports, _ := u.Get("network", "br_grp", "ports")
-	assert.Equal(t, []string{"macsec-grp"}, ports)
-
-	empty, _ := u.Get("network", "br_grp", "bridge_empty")
-	assert.Equal(t, []string{"1"}, empty)
-
-	dev, _ := u.Get("network", "grp", "device")
-	assert.Equal(t, []string{"br-grp"}, dev)
-
-	ip, _ := u.Get("network", "grp", "ipaddr")
-	assert.Equal(t, []string{"10.102.1.5"}, ip)
-
-	mask, _ := u.Get("network", "grp", "netmask")
-	assert.Equal(t, []string{"255.255.0.0"}, mask)
-
-	zoneNet, _ := u.Get("firewall", "grp", "network")
-	assert.Equal(t, []string{"grp"}, zoneNet)
+	changed, err := macsecgroup.AttachToMeshBridge(u, "br-ahwlan", "bat0")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, []string{"eth0", "eth1", "macsec-grp"}, u.meshPorts(),
+		"the group link replaces bat0; local ports stay")
+	assert.True(t, macsecgroup.MeshBridgeHasGroup(u, "br-ahwlan"))
 	assert.Equal(t, 1, u.commits)
+
+	changed, err = macsecgroup.AttachToMeshBridge(u, "br-ahwlan", "bat0")
+	require.NoError(t, err)
+	assert.False(t, changed, "already attached")
+	assert.Equal(t, 1, u.commits, "no change, no commit")
 }
 
-func TestApplyGroupNetwork_idempotent(t *testing.T) {
+func TestDetachFromMeshBridge(t *testing.T) {
 	u := newFakeUCI()
-	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, "10.102.1.5"))
-	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, "10.80.1.5"))
+	u.addMeshBridge()
 
-	assert.Equal(t, 1, u.sectionCount("network", "device"))
-	assert.Equal(t, 1, u.sectionCount("network", "interface"))
-	assert.Equal(t, 1, u.sectionCount("firewall", "zone"), "no duplicate zone")
+	_, err := macsecgroup.AttachToMeshBridge(u, "br-ahwlan", "bat0")
+	require.NoError(t, err)
 
-	ports, _ := u.Get("network", "br_grp", "ports")
-	assert.Equal(t, []string{"macsec-grp"}, ports, "list not appended twice")
+	changed, err := macsecgroup.DetachFromMeshBridge(u, "br-ahwlan", "bat0")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, []string{"eth0", "eth1", "bat0"}, u.meshPorts(), "bat0 back, the radio is on the plain mesh")
+	assert.False(t, macsecgroup.MeshBridgeHasGroup(u, "br-ahwlan"))
 
-	ip, _ := u.Get("network", "grp", "ipaddr")
-	assert.Equal(t, []string{"10.80.1.5"}, ip, "switching groups rewrites the address")
+	changed, err = macsecgroup.DetachFromMeshBridge(u, "br-ahwlan", "bat0")
+	require.NoError(t, err)
+	assert.False(t, changed, "already detached")
 }
 
-func TestRemoveGroupNetwork(t *testing.T) {
+func TestAttachToMeshBridge_noBridge(t *testing.T) {
 	u := newFakeUCI()
-	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, "10.102.1.5"))
-	require.True(t, macsecgroup.GroupNetworkPresent(u))
 
-	require.NoError(t, macsecgroup.RemoveGroupNetwork(u))
-
-	assert.False(t, u.has("network", "br_grp"))
-	assert.False(t, u.has("network", "grp"))
-	assert.False(t, u.has("firewall", "grp"))
-	assert.False(t, macsecgroup.GroupNetworkPresent(u))
-
-	require.NoError(t, macsecgroup.RemoveGroupNetwork(u), "removing twice is fine")
+	_, err := macsecgroup.AttachToMeshBridge(u, "br-ahwlan", "bat0")
+	require.ErrorIs(t, err, macsecgroup.ErrNoMeshBridge)
+	assert.False(t, macsecgroup.MeshBridgeHasGroup(u, "br-ahwlan"))
 }
 
-func TestRemoveGroupNetwork_matchesSuffixedZoneByNetwork(t *testing.T) {
-	u := newFakeUCI()
-	// A pre-existing section named grp forces GetOrCreateZone to give the
-	// group's zone another name; removal must still find it by its network.
-	require.NoError(t, u.AddSection("firewall", "grp", "rule"))
-	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, "10.102.1.5"))
-
-	zones, _ := u.GetSections("firewall", "zone")
-	require.Len(t, zones, 1)
-	assert.NotEqual(t, "grp", zones[0])
-	assert.True(t, macsecgroup.GroupNetworkPresent(u))
-
-	require.NoError(t, macsecgroup.RemoveGroupNetwork(u))
-	assert.Equal(t, 0, u.sectionCount("firewall", "zone"))
-	assert.False(t, macsecgroup.GroupNetworkPresent(u))
-	assert.True(t, u.has("firewall", "grp"), "the unrelated rule stays")
-}
-
-// addLegacyNetwork writes numbered group n's sections as earlier releases
-// did: br_grpN, grpN and a zone named grpN.
-func addLegacyNetwork(t *testing.T, u *fakeUCI, n int) {
+// addLegacyNetwork writes sections as an earlier layout did: interface
+// netName, bridge section br and a zone named netName.
+func addLegacyNetwork(t *testing.T, u *fakeUCI, netName, br string) {
 	t.Helper()
 
-	netName := macsecgroup.LegacyNetworkName(n)
-	require.NoError(t, u.AddSection("network", "br_"+netName, "device"))
+	require.NoError(t, u.AddSection("network", br, "device"))
 	require.NoError(t, u.AddSection("network", netName, "interface"))
 	require.NoError(t, u.AddSection("firewall", netName, "zone"))
 	require.NoError(t, u.SetType("firewall", netName, "network", uci.TypeOption, netName))
@@ -113,26 +66,44 @@ func addLegacyNetwork(t *testing.T, u *fakeUCI, n int) {
 
 func TestRemoveLegacyGroupNetworks(t *testing.T) {
 	u := newFakeUCI()
-	addLegacyNetwork(t, u, 1)
-	addLegacyNetwork(t, u, 8)
-	require.NoError(t, macsecgroup.ApplyGroupNetwork(u, "10.102.1.5"))
-	commits := u.commits
+	u.addMeshBridge()
+	addLegacyNetwork(t, u, "grp1", "br_grp1")
+	addLegacyNetwork(t, u, "grp8", "br_grp8")
+	addLegacyNetwork(t, u, "grp", "br_grp")
 
 	removed, err := macsecgroup.RemoveLegacyGroupNetworks(u)
 	require.NoError(t, err)
 	assert.True(t, removed)
-	assert.Equal(t, commits+1, u.commits)
+	assert.Equal(t, 1, u.commits)
 
-	for _, s := range []string{"br_grp1", "grp1", "br_grp8", "grp8"} {
+	for _, s := range []string{"br_grp1", "grp1", "br_grp8", "grp8", "br_grp", "grp"} {
 		assert.False(t, u.has("network", s), s)
 	}
 
-	assert.False(t, u.has("firewall", "grp1"))
-	assert.False(t, u.has("firewall", "grp8"))
-	assert.True(t, macsecgroup.GroupNetworkPresent(u), "the current group stays")
+	for _, z := range []string{"grp1", "grp8", "grp"} {
+		assert.False(t, u.has("firewall", z), z)
+	}
+
+	assert.True(t, u.has("network", "ahwlan_dev"), "the mesh bridge stays")
 
 	removed, err = macsecgroup.RemoveLegacyGroupNetworks(u)
 	require.NoError(t, err)
 	assert.False(t, removed)
-	assert.Equal(t, commits+1, u.commits, "nothing left, so no commit")
+	assert.Equal(t, 1, u.commits, "nothing left, so no commit")
+}
+
+func TestRemoveLegacyGroupNetworks_matchesSuffixedZoneByNetwork(t *testing.T) {
+	u := newFakeUCI()
+	// GetOrCreateZone named the zone grp1 when "grp" was taken; it must
+	// still be found by its network.
+	require.NoError(t, u.AddSection("firewall", "grp", "rule"))
+	require.NoError(t, u.AddSection("network", "grp", "interface"))
+	require.NoError(t, u.AddSection("firewall", "grp_zone", "zone"))
+	require.NoError(t, u.SetType("firewall", "grp_zone", "network", uci.TypeOption, "grp"))
+
+	removed, err := macsecgroup.RemoveLegacyGroupNetworks(u)
+	require.NoError(t, err)
+	assert.True(t, removed)
+	assert.Equal(t, 0, u.sectionCount("firewall", "zone"))
+	assert.True(t, u.has("firewall", "grp"), "the unrelated rule stays")
 }

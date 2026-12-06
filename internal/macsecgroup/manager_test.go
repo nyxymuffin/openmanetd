@@ -34,15 +34,41 @@ func (c *fakeClock) advance(d time.Duration) {
 }
 
 type testEnv struct {
-	mgr    *macsecgroup.Manager
-	sys    *fakeSystem
-	uci    *fakeUCI
-	reload *fakeReloader
-	clock  *fakeClock
+	mgr      *macsecgroup.Manager
+	sys      *fakeSystem
+	uci      *fakeUCI
+	reload   *fakeReloader
+	clock    *fakeClock
+	warnings *warnLog
 }
 
+// warnLog collects Manager.Warn messages.
+type warnLog struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (w *warnLog) add(msg string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.msgs = append(w.msgs, msg)
+}
+
+func (w *warnLog) list() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return append([]string(nil), w.msgs...)
+}
+
+// groupPorts and plainPorts are br-ahwlan's ports with the group running
+// and on the plain mesh.
+func groupPorts() []string { return []string{"eth0", "eth1", "macsec-grp"} }
+func plainPorts() []string { return []string{"eth0", "eth1", "bat0"} }
+
 // Blue's derived identity (see TestDeriveIdentity_golden): VLAN 2237,
-// port 43514, subnet 10.92.0.0/16.
+// port 43514.
 const (
 	blueVLAN = "bat0.2237"
 	ctVLAN   = "bat0.3566"
@@ -53,20 +79,26 @@ func newTestManager(t *testing.T) *testEnv {
 	t.Helper()
 
 	env := &testEnv{
-		sys:    newFakeSystem(),
-		uci:    newFakeUCI(),
-		reload: &fakeReloader{},
-		clock:  &fakeClock{now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)},
+		sys:      newFakeSystem(),
+		uci:      newFakeUCI(),
+		reload:   &fakeReloader{},
+		clock:    &fakeClock{now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)},
+		warnings: &warnLog{},
 	}
 	env.mgr = &macsecgroup.Manager{
-		Store:    macsecgroup.NewStore(t.TempDir()),
-		Sys:      env.sys,
-		UCI:      func() network.ConfigReader { return env.uci },
-		Reloader: env.reload,
-		Parent:   func() string { return "bat0" },
-		MeshIP:   func() (net.IP, error) { return net.ParseIP("10.41.7.9"), nil },
-		Now:      env.clock.Now,
+		Store:      macsecgroup.NewStore(t.TempDir()),
+		Sys:        env.sys,
+		UCI:        func() network.ConfigReader { return env.uci },
+		Reloader:   env.reload,
+		Parent:     func() string { return "bat0" },
+		MeshBridge: func() string { return "br-ahwlan" },
+		MeshNet: func() (*net.IPNet, error) {
+			return &net.IPNet{IP: net.IPv4(10, 41, 0, 0).To4(), Mask: net.CIDRMask(16, 32)}, nil
+		},
+		Warn: env.warnings.add,
+		Now:  env.clock.Now,
 	}
+	env.uci.addMeshBridge()
 
 	return env
 }
@@ -81,7 +113,7 @@ func TestGenerate_storesAndStarts(t *testing.T) {
 	assert.Equal(t, "Blue", g.Name)
 	assert.Equal(t, "8E40", g.ID)
 	assert.Equal(t, 2237, g.VLAN)
-	assert.Equal(t, "10.92.0.0/16", g.Subnet)
+	assert.Equal(t, "10.41.0.0/16", g.Subnet, "the group carries the mesh subnet")
 	assert.Len(t, g.CKN, 16)
 	assert.Len(t, g.Fingerprint, 8)
 	assert.True(t, g.Enabled)
@@ -96,15 +128,19 @@ func TestGenerate_storesAndStarts(t *testing.T) {
 	assert.Contains(t, string(env.sys.config(conf)), "macsec_port=43514")
 	assert.Equal(t, blueVLAN, env.sys.iface, "the supplicant runs on the group VLAN")
 
-	ip, _ := env.uci.Get("network", "grp", "ipaddr")
-	assert.Equal(t, []string{"10.92.7.9"}, ip)
+	assert.Equal(t, groupPorts(), env.uci.meshPorts(), "the group link takes bat0's place in br-ahwlan")
 	assert.Equal(t, []string{"network", "firewall", "openmanet-macsec"}, env.reload.list())
+	assert.Equal(t, 1500, env.sys.mtu("macsec-grp"), "full Ethernet payload through the group")
+	assert.Equal(t, 1532, env.sys.mtu("bat0"))
+	assert.Empty(t, env.warnings.list())
 
 	calls := env.sys.callLog()
-	require.GreaterOrEqual(t, len(calls), 3)
-	assert.Equal(t, "vlan "+blueVLAN+" on bat0 id 2237", calls[0], "VLAN first: bat0 itself is a bridge port")
+	require.GreaterOrEqual(t, len(calls), 6)
+	assert.Equal(t, "vlan "+blueVLAN+" on bat0 id 2237", calls[0], "VLAN first: bat0 is a bridge port until the swap")
 	assert.Equal(t, "create macsec-grp on "+blueVLAN+" port 43514", calls[1], "MACsec link before the supplicant config")
-	assert.Equal(t, "write conf grp", calls[2])
+	assert.Equal(t,
+		[]string{"mtu bat0 1532", "mtu " + blueVLAN + " 1532", "mtu macsec-grp 1500", "write conf grp"},
+		calls[2:6], "MTU raised before the supplicant starts")
 }
 
 func TestGenerate_disabledTouchesNothing(t *testing.T) {
@@ -160,8 +196,7 @@ func TestGenerate_replaceSwitchesGroups(t *testing.T) {
 	assert.True(t, env.sys.hasLink(ctVLAN), "the new group runs on its own VLAN")
 	assert.Equal(t, ctVLAN, env.sys.iface)
 
-	ip, _ := env.uci.Get("network", "grp", "ipaddr")
-	assert.Equal(t, []string{"10.102.7.9"}, ip)
+	assert.Equal(t, groupPorts(), env.uci.meshPorts(), "still behind the group link")
 }
 
 func TestGenerate_rejectsInvalidName(t *testing.T) {
@@ -340,7 +375,7 @@ func TestSetEnabled(t *testing.T) {
 	g, err := env.mgr.SetEnabled(ctx, true)
 	require.NoError(t, err)
 	assert.True(t, g.Enabled)
-	assert.True(t, env.uci.has("network", "grp"))
+	assert.Equal(t, groupPorts(), env.uci.meshPorts())
 
 	g, err = env.mgr.SetEnabled(ctx, false)
 	require.NoError(t, err)
@@ -348,8 +383,7 @@ func TestSetEnabled(t *testing.T) {
 	assert.False(t, env.sys.hasLink("macsec-grp"))
 	assert.False(t, env.sys.hasLink(blueVLAN), "the group VLAN goes too")
 	assert.Nil(t, env.sys.config(conf))
-	assert.False(t, env.uci.has("network", "grp"))
-	assert.False(t, env.uci.has("firewall", "grp"))
+	assert.Equal(t, plainPorts(), env.uci.meshPorts(), "disabled: back on the plain mesh")
 }
 
 func TestStop_supplicantGoesBeforeLink(t *testing.T) {
@@ -438,7 +472,8 @@ func TestReconcile_removesLegacyGroups(t *testing.T) {
 	env := newTestManager(t)
 	env.sys.addLink("macsec-grp2")
 	env.sys.addLink("bat0.3002")
-	addLegacyNetwork(t, env.uci, 2)
+	addLegacyNetwork(t, env.uci, "grp2", "br_grp2")
+	addLegacyNetwork(t, env.uci, "grp", "br_grp")
 
 	on := makeRecord(t, "Blue")
 	on.Enabled = true
@@ -452,8 +487,9 @@ func TestReconcile_removesLegacyGroups(t *testing.T) {
 	assert.False(t, env.uci.has("firewall", "grp2"))
 	assert.Contains(t, env.sys.callLog(), "remove conf grp2")
 
+	assert.False(t, env.uci.has("network", "br_grp"), "piece-1 group bridge removed")
 	assert.True(t, env.sys.hasLink("macsec-grp"), "the current group still starts")
-	assert.True(t, env.uci.has("network", "grp"))
+	assert.Equal(t, groupPorts(), env.uci.meshPorts())
 }
 
 func TestReconcile_reportsErrors(t *testing.T) {
@@ -469,7 +505,7 @@ func TestReconcile_reportsErrors(t *testing.T) {
 
 func TestReconcile_keepsEnabledOnFailureForRetry(t *testing.T) {
 	env := newTestManager(t)
-	env.mgr.MeshIP = func() (net.IP, error) { return nil, errors.New("no IPv4 on br-ahwlan") }
+	env.mgr.MeshBridge = func() string { return "br-missing" }
 
 	on := makeRecord(t, "Blue")
 	on.Enabled = true
@@ -480,7 +516,7 @@ func TestReconcile_keepsEnabledOnFailureForRetry(t *testing.T) {
 	rec, _ := env.mgr.Export()
 	assert.True(t, rec.Enabled, "a boot-time failure must not disable the group")
 
-	env.mgr.MeshIP = func() (net.IP, error) { return net.ParseIP("10.41.7.9"), nil }
+	env.mgr.MeshBridge = func() string { return "br-ahwlan" }
 	require.NoError(t, env.mgr.Reconcile(context.Background()))
 	assert.NotNil(t, env.sys.config(conf))
 }
@@ -545,7 +581,7 @@ func TestGenerate_failedStartRollsBack(t *testing.T) {
 	require.NoError(t, getErr, "the key is kept")
 	assert.False(t, rec.Enabled, "stored disabled, never half-enabled")
 	assert.False(t, env.sys.hasLink(blueVLAN), "partial VLAN torn down")
-	assert.False(t, env.uci.has("network", "grp"))
+	assert.Equal(t, plainPorts(), env.uci.meshPorts(), "bat0 never left the bridge")
 }
 
 func TestSetEnabled_failedStartRollsBack(t *testing.T) {
@@ -635,3 +671,52 @@ type reloaderFunc func(context.Context, string) error
 
 func (f reloaderFunc) Reload(ctx context.Context, svc string) error  { return f(ctx, svc) }
 func (f reloaderFunc) Restart(ctx context.Context, svc string) error { return f(ctx, svc) }
+
+func TestStart_mtuRefusedWarns(t *testing.T) {
+	env := newTestManager(t)
+	env.sys.setMTUErr = errors.New("invalid argument")
+
+	g, err := env.mgr.Generate(context.Background(), "Blue", nil, true, false)
+	require.NoError(t, err, "a smaller MTU degrades the group, it does not fail it")
+	assert.True(t, g.Enabled)
+
+	warnings := env.warnings.list()
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "bat0")
+	assert.Contains(t, warnings[0], "1468-byte packets")
+}
+
+func TestStart_mtuAlreadyRaised(t *testing.T) {
+	env := newTestManager(t)
+	env.sys.mtus["bat0"] = 1532
+
+	_, err := env.mgr.Generate(context.Background(), "Blue", nil, true, false)
+	require.NoError(t, err)
+	assert.Empty(t, env.sys.callsWith("mtu bat0"), "bat0 already big enough")
+	assert.Equal(t, 1500, env.sys.mtu("macsec-grp"))
+}
+
+func TestStart_noMeshBridgeRollsBack(t *testing.T) {
+	env := newTestManager(t)
+	env.mgr.MeshBridge = func() string { return "br-missing" }
+
+	_, err := env.mgr.Generate(context.Background(), "Blue", nil, true, false)
+	require.ErrorIs(t, err, macsecgroup.ErrStartFailed)
+	require.ErrorIs(t, err, macsecgroup.ErrNoMeshBridge)
+
+	rec, _ := env.mgr.Export()
+	assert.False(t, rec.Enabled)
+	assert.False(t, env.sys.hasLink("macsec-grp"), "link torn down")
+	assert.Equal(t, plainPorts(), env.uci.meshPorts())
+}
+
+func TestReconcile_detachesDisabledGroupLeftInBridge(t *testing.T) {
+	env := newTestManager(t)
+	require.NoError(t, env.mgr.Store.Save(makeRecord(t, "Blue")))
+
+	_, err := macsecgroup.AttachToMeshBridge(env.uci, "br-ahwlan", "bat0")
+	require.NoError(t, err)
+
+	require.NoError(t, env.mgr.Reconcile(context.Background()))
+	assert.Equal(t, plainPorts(), env.uci.meshPorts(), "a crash mid-disable must not strand the radio off the mesh")
+}

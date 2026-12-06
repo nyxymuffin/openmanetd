@@ -106,9 +106,16 @@ type Manager struct {
 	// Parent returns the batman-adv interface (bat0); the group runs on a
 	// VLAN of it (see VLANName).
 	Parent func() string
-	// MeshIP returns the node's mesh IPv4, used for the group address.
-	MeshIP func() (net.IP, error)
-	Store  *Store
+	// MeshBridge returns the mesh bridge (br-ahwlan). While the group
+	// runs, its link replaces Parent among the bridge's ports.
+	MeshBridge func() string
+	// MeshNet returns the mesh bridge's IPv4 network, reported as the
+	// group's subnet. Nil, or an error, reports none.
+	MeshNet func() (*net.IPNet, error)
+	// Warn receives degraded-but-working conditions (a group MTU below
+	// 1500). Nil drops them.
+	Warn  func(msg string)
+	Store *Store
 	// sem serializes whole operations, which span UCI writes, exec
 	// calls and reloads; a channel lets waiters honor ctx.
 	sem     chan struct{}
@@ -495,8 +502,9 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	return errors.Join(legacyErr, err)
 }
 
-// removeLegacy tears down whatever numbered groups 1-8 left on the node:
-// supplicant configs, links, VLANs and UCI sections. It does nothing, and
+// removeLegacy tears down what earlier group layouts left on the node:
+// numbered groups 1-8 (supplicant configs, links, VLANs, UCI sections) and
+// the separate group bridge's UCI sections (grp, br_grp). It does nothing, and
 // reloads nothing, when none of it is present.
 func (m *Manager) removeLegacy(ctx context.Context) error {
 	var (
@@ -541,17 +549,64 @@ func (m *Manager) removeLegacy(ctx context.Context) error {
 func (m *Manager) present(rec Record) bool {
 	return m.Sys.LinkExists(LinkName) ||
 		m.Sys.LinkExists(VLANName(m.Parent(), rec.Identity())) ||
-		GroupNetworkPresent(m.UCI())
+		MeshBridgeHasGroup(m.UCI(), m.MeshBridge())
 }
 
-// start creates the VLAN, the MACsec link, bridge, address and zone,
-// then the supplicant. The link must exist before the supplicant so
-// hostap adopts it.
+const (
+	// groupMTU is what the group link should carry: a full Ethernet
+	// payload, so devices behind the radio need no MTU change.
+	groupMTU = 1500
+
+	// macsecOverhead is the SecTAG with SCI (16 bytes) plus the ICV (16).
+	// The VLAN tag adds nothing: bat0 carries it outside its MTU.
+	macsecOverhead = 32
+)
+
+// raiseMTU tries to give the group link a 1500-byte MTU by raising the
+// batman-adv interface and the VLAN to 1532 (batman-adv fragments over
+// the radio links as needed). A kernel that refuses leaves the group on
+// a smaller MTU; that is reported through Warn, not as a failure, since
+// the group still works for traffic that fits.
+func (m *Manager) raiseMTU(ctx context.Context, parent, vlan string) {
+	want := groupMTU + macsecOverhead
+
+	for _, dev := range []string{parent, vlan} {
+		cur, err := m.Sys.LinkMTU(dev)
+		if err != nil || cur >= want {
+			continue
+		}
+
+		if err := m.Sys.SetMTU(ctx, dev, want); err != nil {
+			m.warn(fmt.Sprintf("could not raise %s MTU to %d (%v); the group carries %d-byte packets",
+				dev, want, err, cur-macsecOverhead))
+
+			return
+		}
+	}
+
+	if cur, err := m.Sys.LinkMTU(LinkName); err == nil && cur < groupMTU {
+		if err := m.Sys.SetMTU(ctx, LinkName, groupMTU); err != nil {
+			m.warn(fmt.Sprintf("could not raise %s MTU to %d (%v); the group carries %d-byte packets",
+				LinkName, groupMTU, err, cur))
+		}
+	}
+}
+
+func (m *Manager) warn(msg string) {
+	if m.Warn != nil {
+		m.Warn(msg)
+	}
+}
+
+// start creates the VLAN and the MACsec link, writes the supplicant
+// config, then swaps the link into the mesh bridge in place of bat0. The
+// link must exist before the supplicant so hostap adopts it.
 func (m *Manager) start(ctx context.Context, rec Record) error {
 	id := rec.Identity()
-	vlan := VLANName(m.Parent(), id)
+	parent := m.Parent()
+	vlan := VLANName(parent, id)
 
-	if err := m.Sys.CreateVLAN(ctx, m.Parent(), vlan, id.VLAN); err != nil {
+	if err := m.Sys.CreateVLAN(ctx, parent, vlan, id.VLAN); err != nil {
 		return fmt.Errorf("create group vlan: %w", err)
 	}
 
@@ -559,25 +614,17 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 		return fmt.Errorf("create group link: %w", err)
 	}
 
-	meshIP, err := m.MeshIP()
-	if err != nil {
-		return fmt.Errorf("mesh address: %w", err)
-	}
+	m.raiseMTU(ctx, parent, vlan)
 
-	addr, err := GroupAddress(meshIP, id)
-	if err != nil {
-		return err
+	if err := m.Sys.WriteSupplicantConfig(NetworkName, vlan, RenderConfig(rec, m.priority())); err != nil {
+		return fmt.Errorf("group supplicant config: %w", err)
 	}
 
 	// A fresh reader per operation: the UCI library caches whole
 	// configs, and a long-lived copy would write back stale state over
 	// changes made since by the wizard, other handlers or LuCI.
-	if err := ApplyGroupNetwork(m.UCI(), addr); err != nil {
-		return fmt.Errorf("group network: %w", err)
-	}
-
-	if err := m.Sys.WriteSupplicantConfig(NetworkName, vlan, RenderConfig(rec, m.priority())); err != nil {
-		return fmt.Errorf("group supplicant config: %w", err)
+	if _, err := AttachToMeshBridge(m.UCI(), m.MeshBridge(), parent); err != nil {
+		return fmt.Errorf("attach group to mesh bridge: %w", err)
 	}
 
 	if err := m.reload(ctx); err != nil {
@@ -590,8 +637,8 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 }
 
 // stop removes the supplicant first (so it cannot keep using the link),
-// then the link, VLAN, bridge, address and zone. Every step runs even if
-// an earlier one fails; the errors are joined.
+// puts bat0 back in the mesh bridge, then deletes the link and VLAN.
+// Every step runs even if an earlier one fails; the errors are joined.
 func (m *Manager) stop(ctx context.Context, rec Record) error {
 	var errs []error
 
@@ -601,16 +648,34 @@ func (m *Manager) stop(ctx context.Context, rec Record) error {
 		}
 	}
 
+	parent := m.Parent()
+
 	add("remove supplicant config", m.Sys.RemoveSupplicantConfig(NetworkName))
 	add("reload "+SupplicantService, m.Reloader.Reload(ctx, SupplicantService))
-	add("delete link", m.Sys.DeleteLink(ctx, LinkName))
-	add("delete vlan", m.Sys.DeleteLink(ctx, VLANName(m.Parent(), rec.Identity())))
-	add("remove network", RemoveGroupNetwork(m.UCI()))
+
+	_, detachErr := DetachFromMeshBridge(m.UCI(), m.MeshBridge(), parent)
+	add("return bat0 to mesh bridge", detachErr)
 	add("reload network", m.reloadNetwork(ctx))
+	add("delete link", m.Sys.DeleteLink(ctx, LinkName))
+	add("delete vlan", m.Sys.DeleteLink(ctx, VLANName(parent, rec.Identity())))
 
 	m.started.clear()
 
 	return errors.Join(errs...)
+}
+
+// meshSubnet is the mesh bridge's IPv4 network in CIDR form, or "".
+func (m *Manager) meshSubnet() string {
+	if m.MeshNet == nil {
+		return ""
+	}
+
+	n, err := m.MeshNet()
+	if err != nil || n == nil {
+		return ""
+	}
+
+	return n.String()
 }
 
 func (m *Manager) reload(ctx context.Context) error {
@@ -644,7 +709,7 @@ func (m *Manager) describe(ctx context.Context, rec Record) Group {
 		Name:        rec.Name,
 		ID:          id.ID,
 		VLAN:        id.VLAN,
-		Subnet:      id.Subnet(),
+		Subnet:      m.meshSubnet(),
 		CKN:         rec.CKN,
 		Fingerprint: fp,
 		Cipher:      rec.Cipher,
