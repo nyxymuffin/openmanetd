@@ -28,7 +28,6 @@ func (m *GroupKeyMaterial) CloneVT() *GroupKeyMaterial {
 	}
 	r := new(GroupKeyMaterial)
 	r.Name = m.Name
-	r.GroupNumber = m.GroupNumber
 	r.CipherSuite = m.CipherSuite
 	r.CreatedAt = (*timestamppb.Timestamp)((*timestamppb1.Timestamp)(m.CreatedAt).CloneVT())
 	if rhs := m.Ckn; rhs != nil {
@@ -99,12 +98,14 @@ func (m *GroupKey) CloneVT() *GroupKey {
 	}
 	r := new(GroupKey)
 	r.Name = m.Name
-	r.GroupNumber = m.GroupNumber
 	r.KeyFingerprint = m.KeyFingerprint
 	r.CipherSuite = m.CipherSuite
 	r.CreatedAt = (*timestamppb.Timestamp)((*timestamppb1.Timestamp)(m.CreatedAt).CloneVT())
 	r.Enabled = m.Enabled
 	r.Status = m.Status.CloneVT()
+	r.GroupId = m.GroupId
+	r.VlanId = m.VlanId
+	r.Subnet = m.Subnet
 	if rhs := m.Ckn; rhs != nil {
 		tmpBytes := make([]byte, len(rhs))
 		copy(tmpBytes, rhs)
@@ -127,9 +128,9 @@ func (m *GenerateGroupKeyRequest) CloneVT() *GenerateGroupKeyRequest {
 	}
 	r := new(GenerateGroupKeyRequest)
 	r.Name = m.Name
-	r.GroupNumber = m.GroupNumber
 	r.CipherSuite = m.CipherSuite
 	r.Enable = m.Enable
+	r.ReplaceExisting = m.ReplaceExisting
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -158,18 +159,12 @@ func (m *GenerateGroupKeyResponse) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
-func (m *ListGroupKeysResponse) CloneVT() *ListGroupKeysResponse {
+func (m *GetGroupKeyResponse) CloneVT() *GetGroupKeyResponse {
 	if m == nil {
-		return (*ListGroupKeysResponse)(nil)
+		return (*GetGroupKeyResponse)(nil)
 	}
-	r := new(ListGroupKeysResponse)
-	if rhs := m.Groups; rhs != nil {
-		tmpContainer := make([]*GroupKey, len(rhs))
-		for k, v := range rhs {
-			tmpContainer[k] = v.CloneVT()
-		}
-		r.Groups = tmpContainer
-	}
+	r := new(GetGroupKeyResponse)
+	r.Group = m.Group.CloneVT()
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -177,24 +172,7 @@ func (m *ListGroupKeysResponse) CloneVT() *ListGroupKeysResponse {
 	return r
 }
 
-func (m *ListGroupKeysResponse) CloneMessageVT() proto.Message {
-	return m.CloneVT()
-}
-
-func (m *ExportGroupKeyRequest) CloneVT() *ExportGroupKeyRequest {
-	if m == nil {
-		return (*ExportGroupKeyRequest)(nil)
-	}
-	r := new(ExportGroupKeyRequest)
-	r.GroupNumber = m.GroupNumber
-	if len(m.unknownFields) > 0 {
-		r.unknownFields = make([]byte, len(m.unknownFields))
-		copy(r.unknownFields, m.unknownFields)
-	}
-	return r
-}
-
-func (m *ExportGroupKeyRequest) CloneMessageVT() proto.Message {
+func (m *GetGroupKeyResponse) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
@@ -258,7 +236,6 @@ func (m *SetGroupKeyEnabledRequest) CloneVT() *SetGroupKeyEnabledRequest {
 		return (*SetGroupKeyEnabledRequest)(nil)
 	}
 	r := new(SetGroupKeyEnabledRequest)
-	r.GroupNumber = m.GroupNumber
 	r.Enabled = m.Enabled
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
@@ -288,23 +265,6 @@ func (m *SetGroupKeyEnabledResponse) CloneMessageVT() proto.Message {
 	return m.CloneVT()
 }
 
-func (m *DeleteGroupKeyRequest) CloneVT() *DeleteGroupKeyRequest {
-	if m == nil {
-		return (*DeleteGroupKeyRequest)(nil)
-	}
-	r := new(DeleteGroupKeyRequest)
-	r.GroupNumber = m.GroupNumber
-	if len(m.unknownFields) > 0 {
-		r.unknownFields = make([]byte, len(m.unknownFields))
-		copy(r.unknownFields, m.unknownFields)
-	}
-	return r
-}
-
-func (m *DeleteGroupKeyRequest) CloneMessageVT() proto.Message {
-	return m.CloneVT()
-}
-
 func (m *DeleteGroupKeyResponse) CloneVT() *DeleteGroupKeyResponse {
 	if m == nil {
 		return (*DeleteGroupKeyResponse)(nil)
@@ -328,9 +288,6 @@ func (this *GroupKeyMaterial) EqualVT(that *GroupKeyMaterial) bool {
 		return false
 	}
 	if this.Name != that.Name {
-		return false
-	}
-	if this.GroupNumber != that.GroupNumber {
 		return false
 	}
 	if string(this.Ckn) != string(that.Ckn) {
@@ -423,9 +380,6 @@ func (this *GroupKey) EqualVT(that *GroupKey) bool {
 	if this.Name != that.Name {
 		return false
 	}
-	if this.GroupNumber != that.GroupNumber {
-		return false
-	}
 	if string(this.Ckn) != string(that.Ckn) {
 		return false
 	}
@@ -442,6 +396,15 @@ func (this *GroupKey) EqualVT(that *GroupKey) bool {
 		return false
 	}
 	if !this.Status.EqualVT(that.Status) {
+		return false
+	}
+	if this.GroupId != that.GroupId {
+		return false
+	}
+	if this.VlanId != that.VlanId {
+		return false
+	}
+	if this.Subnet != that.Subnet {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -463,13 +426,13 @@ func (this *GenerateGroupKeyRequest) EqualVT(that *GenerateGroupKeyRequest) bool
 	if this.Name != that.Name {
 		return false
 	}
-	if this.GroupNumber != that.GroupNumber {
-		return false
-	}
 	if this.CipherSuite != that.CipherSuite {
 		return false
 	}
 	if this.Enable != that.Enable {
+		return false
+	}
+	if this.ReplaceExisting != that.ReplaceExisting {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -501,53 +464,20 @@ func (this *GenerateGroupKeyResponse) EqualMessageVT(thatMsg proto.Message) bool
 	}
 	return this.EqualVT(that)
 }
-func (this *ListGroupKeysResponse) EqualVT(that *ListGroupKeysResponse) bool {
+func (this *GetGroupKeyResponse) EqualVT(that *GetGroupKeyResponse) bool {
 	if this == that {
 		return true
 	} else if this == nil || that == nil {
 		return false
 	}
-	if len(this.Groups) != len(that.Groups) {
-		return false
-	}
-	for i, vx := range this.Groups {
-		vy := that.Groups[i]
-		if p, q := vx, vy; p != q {
-			if p == nil {
-				p = &GroupKey{}
-			}
-			if q == nil {
-				q = &GroupKey{}
-			}
-			if !p.EqualVT(q) {
-				return false
-			}
-		}
-	}
-	return string(this.unknownFields) == string(that.unknownFields)
-}
-
-func (this *ListGroupKeysResponse) EqualMessageVT(thatMsg proto.Message) bool {
-	that, ok := thatMsg.(*ListGroupKeysResponse)
-	if !ok {
-		return false
-	}
-	return this.EqualVT(that)
-}
-func (this *ExportGroupKeyRequest) EqualVT(that *ExportGroupKeyRequest) bool {
-	if this == that {
-		return true
-	} else if this == nil || that == nil {
-		return false
-	}
-	if this.GroupNumber != that.GroupNumber {
+	if !this.Group.EqualVT(that.Group) {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
 }
 
-func (this *ExportGroupKeyRequest) EqualMessageVT(thatMsg proto.Message) bool {
-	that, ok := thatMsg.(*ExportGroupKeyRequest)
+func (this *GetGroupKeyResponse) EqualMessageVT(thatMsg proto.Message) bool {
+	that, ok := thatMsg.(*GetGroupKeyResponse)
 	if !ok {
 		return false
 	}
@@ -628,9 +558,6 @@ func (this *SetGroupKeyEnabledRequest) EqualVT(that *SetGroupKeyEnabledRequest) 
 	} else if this == nil || that == nil {
 		return false
 	}
-	if this.GroupNumber != that.GroupNumber {
-		return false
-	}
 	if this.Enabled != that.Enabled {
 		return false
 	}
@@ -658,25 +585,6 @@ func (this *SetGroupKeyEnabledResponse) EqualVT(that *SetGroupKeyEnabledResponse
 
 func (this *SetGroupKeyEnabledResponse) EqualMessageVT(thatMsg proto.Message) bool {
 	that, ok := thatMsg.(*SetGroupKeyEnabledResponse)
-	if !ok {
-		return false
-	}
-	return this.EqualVT(that)
-}
-func (this *DeleteGroupKeyRequest) EqualVT(that *DeleteGroupKeyRequest) bool {
-	if this == that {
-		return true
-	} else if this == nil || that == nil {
-		return false
-	}
-	if this.GroupNumber != that.GroupNumber {
-		return false
-	}
-	return string(this.unknownFields) == string(that.unknownFields)
-}
-
-func (this *DeleteGroupKeyRequest) EqualMessageVT(thatMsg proto.Message) bool {
-	that, ok := thatMsg.(*DeleteGroupKeyRequest)
 	if !ok {
 		return false
 	}
@@ -756,11 +664,6 @@ func (m *GroupKeyMaterial) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.Ckn)))
 		i--
 		dAtA[i] = 0x1a
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x10
 	}
 	if len(m.Name) > 0 {
 		i -= len(m.Name)
@@ -933,6 +836,25 @@ func (m *GroupKey) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if len(m.Subnet) > 0 {
+		i -= len(m.Subnet)
+		copy(dAtA[i:], m.Subnet)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.Subnet)))
+		i--
+		dAtA[i] = 0x5a
+	}
+	if m.VlanId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.VlanId))
+		i--
+		dAtA[i] = 0x50
+	}
+	if len(m.GroupId) > 0 {
+		i -= len(m.GroupId)
+		copy(dAtA[i:], m.GroupId)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.GroupId)))
+		i--
+		dAtA[i] = 0x4a
+	}
 	if m.Status != nil {
 		size, err := m.Status.MarshalToSizedBufferVT(dAtA[:i])
 		if err != nil {
@@ -982,11 +904,6 @@ func (m *GroupKey) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 		i--
 		dAtA[i] = 0x1a
 	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x10
-	}
 	if len(m.Name) > 0 {
 		i -= len(m.Name)
 		copy(dAtA[i:], m.Name)
@@ -1027,6 +944,16 @@ func (m *GenerateGroupKeyRequest) MarshalToSizedBufferVT(dAtA []byte) (int, erro
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.ReplaceExisting {
+		i--
+		if m.ReplaceExisting {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
+	}
 	if m.Enable {
 		i--
 		if m.Enable {
@@ -1041,11 +968,6 @@ func (m *GenerateGroupKeyRequest) MarshalToSizedBufferVT(dAtA []byte) (int, erro
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.CipherSuite))
 		i--
 		dAtA[i] = 0x18
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x10
 	}
 	if len(m.Name) > 0 {
 		i -= len(m.Name)
@@ -1100,7 +1022,7 @@ func (m *GenerateGroupKeyResponse) MarshalToSizedBufferVT(dAtA []byte) (int, err
 	return len(dAtA) - i, nil
 }
 
-func (m *ListGroupKeysResponse) MarshalVT() (dAtA []byte, err error) {
+func (m *GetGroupKeyResponse) MarshalVT() (dAtA []byte, err error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -1113,12 +1035,12 @@ func (m *ListGroupKeysResponse) MarshalVT() (dAtA []byte, err error) {
 	return dAtA[:n], nil
 }
 
-func (m *ListGroupKeysResponse) MarshalToVT(dAtA []byte) (int, error) {
+func (m *GetGroupKeyResponse) MarshalToVT(dAtA []byte) (int, error) {
 	size := m.SizeVT()
 	return m.MarshalToSizedBufferVT(dAtA[:size])
 }
 
-func (m *ListGroupKeysResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
+func (m *GetGroupKeyResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m == nil {
 		return 0, nil
 	}
@@ -1130,55 +1052,15 @@ func (m *ListGroupKeysResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error)
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
-	if len(m.Groups) > 0 {
-		for iNdEx := len(m.Groups) - 1; iNdEx >= 0; iNdEx-- {
-			size, err := m.Groups[iNdEx].MarshalToSizedBufferVT(dAtA[:i])
-			if err != nil {
-				return 0, err
-			}
-			i -= size
-			i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
-			i--
-			dAtA[i] = 0xa
+	if m.Group != nil {
+		size, err := m.Group.MarshalToSizedBufferVT(dAtA[:i])
+		if err != nil {
+			return 0, err
 		}
-	}
-	return len(dAtA) - i, nil
-}
-
-func (m *ExportGroupKeyRequest) MarshalVT() (dAtA []byte, err error) {
-	if m == nil {
-		return nil, nil
-	}
-	size := m.SizeVT()
-	dAtA = make([]byte, size)
-	n, err := m.MarshalToSizedBufferVT(dAtA[:size])
-	if err != nil {
-		return nil, err
-	}
-	return dAtA[:n], nil
-}
-
-func (m *ExportGroupKeyRequest) MarshalToVT(dAtA []byte) (int, error) {
-	size := m.SizeVT()
-	return m.MarshalToSizedBufferVT(dAtA[:size])
-}
-
-func (m *ExportGroupKeyRequest) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
-	if m == nil {
-		return 0, nil
-	}
-	i := len(dAtA)
-	_ = i
-	var l int
-	_ = l
-	if m.unknownFields != nil {
-		i -= len(m.unknownFields)
-		copy(dAtA[i:], m.unknownFields)
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
+		i -= size
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
 		i--
-		dAtA[i] = 0x8
+		dAtA[i] = 0xa
 	}
 	return len(dAtA) - i, nil
 }
@@ -1386,11 +1268,6 @@ func (m *SetGroupKeyEnabledRequest) MarshalToSizedBufferVT(dAtA []byte) (int, er
 		i--
 		dAtA[i] = 0x10
 	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x8
-	}
 	return len(dAtA) - i, nil
 }
 
@@ -1433,44 +1310,6 @@ func (m *SetGroupKeyEnabledResponse) MarshalToSizedBufferVT(dAtA []byte) (int, e
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
 		i--
 		dAtA[i] = 0xa
-	}
-	return len(dAtA) - i, nil
-}
-
-func (m *DeleteGroupKeyRequest) MarshalVT() (dAtA []byte, err error) {
-	if m == nil {
-		return nil, nil
-	}
-	size := m.SizeVT()
-	dAtA = make([]byte, size)
-	n, err := m.MarshalToSizedBufferVT(dAtA[:size])
-	if err != nil {
-		return nil, err
-	}
-	return dAtA[:n], nil
-}
-
-func (m *DeleteGroupKeyRequest) MarshalToVT(dAtA []byte) (int, error) {
-	size := m.SizeVT()
-	return m.MarshalToSizedBufferVT(dAtA[:size])
-}
-
-func (m *DeleteGroupKeyRequest) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
-	if m == nil {
-		return 0, nil
-	}
-	i := len(dAtA)
-	_ = i
-	var l int
-	_ = l
-	if m.unknownFields != nil {
-		i -= len(m.unknownFields)
-		copy(dAtA[i:], m.unknownFields)
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x8
 	}
 	return len(dAtA) - i, nil
 }
@@ -1566,11 +1405,6 @@ func (m *GroupKeyMaterial) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.Ckn)))
 		i--
 		dAtA[i] = 0x1a
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x10
 	}
 	if len(m.Name) > 0 {
 		i -= len(m.Name)
@@ -1743,6 +1577,25 @@ func (m *GroupKey) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if len(m.Subnet) > 0 {
+		i -= len(m.Subnet)
+		copy(dAtA[i:], m.Subnet)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.Subnet)))
+		i--
+		dAtA[i] = 0x5a
+	}
+	if m.VlanId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.VlanId))
+		i--
+		dAtA[i] = 0x50
+	}
+	if len(m.GroupId) > 0 {
+		i -= len(m.GroupId)
+		copy(dAtA[i:], m.GroupId)
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(len(m.GroupId)))
+		i--
+		dAtA[i] = 0x4a
+	}
 	if m.Status != nil {
 		size, err := m.Status.MarshalToSizedBufferVTStrict(dAtA[:i])
 		if err != nil {
@@ -1792,11 +1645,6 @@ func (m *GroupKey) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
 		i--
 		dAtA[i] = 0x1a
 	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x10
-	}
 	if len(m.Name) > 0 {
 		i -= len(m.Name)
 		copy(dAtA[i:], m.Name)
@@ -1837,6 +1685,16 @@ func (m *GenerateGroupKeyRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (int
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.ReplaceExisting {
+		i--
+		if m.ReplaceExisting {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
+	}
 	if m.Enable {
 		i--
 		if m.Enable {
@@ -1851,11 +1709,6 @@ func (m *GenerateGroupKeyRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (int
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.CipherSuite))
 		i--
 		dAtA[i] = 0x18
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x10
 	}
 	if len(m.Name) > 0 {
 		i -= len(m.Name)
@@ -1910,7 +1763,7 @@ func (m *GenerateGroupKeyResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (in
 	return len(dAtA) - i, nil
 }
 
-func (m *ListGroupKeysResponse) MarshalVTStrict() (dAtA []byte, err error) {
+func (m *GetGroupKeyResponse) MarshalVTStrict() (dAtA []byte, err error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -1923,12 +1776,12 @@ func (m *ListGroupKeysResponse) MarshalVTStrict() (dAtA []byte, err error) {
 	return dAtA[:n], nil
 }
 
-func (m *ListGroupKeysResponse) MarshalToVTStrict(dAtA []byte) (int, error) {
+func (m *GetGroupKeyResponse) MarshalToVTStrict(dAtA []byte) (int, error) {
 	size := m.SizeVT()
 	return m.MarshalToSizedBufferVTStrict(dAtA[:size])
 }
 
-func (m *ListGroupKeysResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
+func (m *GetGroupKeyResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
 	if m == nil {
 		return 0, nil
 	}
@@ -1940,55 +1793,15 @@ func (m *ListGroupKeysResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int, 
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
-	if len(m.Groups) > 0 {
-		for iNdEx := len(m.Groups) - 1; iNdEx >= 0; iNdEx-- {
-			size, err := m.Groups[iNdEx].MarshalToSizedBufferVTStrict(dAtA[:i])
-			if err != nil {
-				return 0, err
-			}
-			i -= size
-			i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
-			i--
-			dAtA[i] = 0xa
+	if m.Group != nil {
+		size, err := m.Group.MarshalToSizedBufferVTStrict(dAtA[:i])
+		if err != nil {
+			return 0, err
 		}
-	}
-	return len(dAtA) - i, nil
-}
-
-func (m *ExportGroupKeyRequest) MarshalVTStrict() (dAtA []byte, err error) {
-	if m == nil {
-		return nil, nil
-	}
-	size := m.SizeVT()
-	dAtA = make([]byte, size)
-	n, err := m.MarshalToSizedBufferVTStrict(dAtA[:size])
-	if err != nil {
-		return nil, err
-	}
-	return dAtA[:n], nil
-}
-
-func (m *ExportGroupKeyRequest) MarshalToVTStrict(dAtA []byte) (int, error) {
-	size := m.SizeVT()
-	return m.MarshalToSizedBufferVTStrict(dAtA[:size])
-}
-
-func (m *ExportGroupKeyRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
-	if m == nil {
-		return 0, nil
-	}
-	i := len(dAtA)
-	_ = i
-	var l int
-	_ = l
-	if m.unknownFields != nil {
-		i -= len(m.unknownFields)
-		copy(dAtA[i:], m.unknownFields)
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
+		i -= size
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(size))
 		i--
-		dAtA[i] = 0x8
+		dAtA[i] = 0xa
 	}
 	return len(dAtA) - i, nil
 }
@@ -2196,11 +2009,6 @@ func (m *SetGroupKeyEnabledRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (i
 		i--
 		dAtA[i] = 0x10
 	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x8
-	}
 	return len(dAtA) - i, nil
 }
 
@@ -2247,44 +2055,6 @@ func (m *SetGroupKeyEnabledResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (
 	return len(dAtA) - i, nil
 }
 
-func (m *DeleteGroupKeyRequest) MarshalVTStrict() (dAtA []byte, err error) {
-	if m == nil {
-		return nil, nil
-	}
-	size := m.SizeVT()
-	dAtA = make([]byte, size)
-	n, err := m.MarshalToSizedBufferVTStrict(dAtA[:size])
-	if err != nil {
-		return nil, err
-	}
-	return dAtA[:n], nil
-}
-
-func (m *DeleteGroupKeyRequest) MarshalToVTStrict(dAtA []byte) (int, error) {
-	size := m.SizeVT()
-	return m.MarshalToSizedBufferVTStrict(dAtA[:size])
-}
-
-func (m *DeleteGroupKeyRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
-	if m == nil {
-		return 0, nil
-	}
-	i := len(dAtA)
-	_ = i
-	var l int
-	_ = l
-	if m.unknownFields != nil {
-		i -= len(m.unknownFields)
-		copy(dAtA[i:], m.unknownFields)
-	}
-	if m.GroupNumber != 0 {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.GroupNumber))
-		i--
-		dAtA[i] = 0x8
-	}
-	return len(dAtA) - i, nil
-}
-
 func (m *DeleteGroupKeyResponse) MarshalVTStrict() (dAtA []byte, err error) {
 	if m == nil {
 		return nil, nil
@@ -2327,9 +2097,6 @@ func (m *GroupKeyMaterial) SizeVT() (n int) {
 	l = len(m.Name)
 	if l > 0 {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
-	}
-	if m.GroupNumber != 0 {
-		n += 1 + protohelpers.SizeOfVarint(uint64(m.GroupNumber))
 	}
 	l = len(m.Ckn)
 	if l > 0 {
@@ -2413,9 +2180,6 @@ func (m *GroupKey) SizeVT() (n int) {
 	if l > 0 {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
-	if m.GroupNumber != 0 {
-		n += 1 + protohelpers.SizeOfVarint(uint64(m.GroupNumber))
-	}
 	l = len(m.Ckn)
 	if l > 0 {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
@@ -2438,6 +2202,17 @@ func (m *GroupKey) SizeVT() (n int) {
 		l = m.Status.SizeVT()
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
+	l = len(m.GroupId)
+	if l > 0 {
+		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
+	}
+	if m.VlanId != 0 {
+		n += 1 + protohelpers.SizeOfVarint(uint64(m.VlanId))
+	}
+	l = len(m.Subnet)
+	if l > 0 {
+		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
+	}
 	n += len(m.unknownFields)
 	return n
 }
@@ -2452,13 +2227,13 @@ func (m *GenerateGroupKeyRequest) SizeVT() (n int) {
 	if l > 0 {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
-	if m.GroupNumber != 0 {
-		n += 1 + protohelpers.SizeOfVarint(uint64(m.GroupNumber))
-	}
 	if m.CipherSuite != 0 {
 		n += 1 + protohelpers.SizeOfVarint(uint64(m.CipherSuite))
 	}
 	if m.Enable {
+		n += 2
+	}
+	if m.ReplaceExisting {
 		n += 2
 	}
 	n += len(m.unknownFields)
@@ -2479,30 +2254,15 @@ func (m *GenerateGroupKeyResponse) SizeVT() (n int) {
 	return n
 }
 
-func (m *ListGroupKeysResponse) SizeVT() (n int) {
+func (m *GetGroupKeyResponse) SizeVT() (n int) {
 	if m == nil {
 		return 0
 	}
 	var l int
 	_ = l
-	if len(m.Groups) > 0 {
-		for _, e := range m.Groups {
-			l = e.SizeVT()
-			n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
-		}
-	}
-	n += len(m.unknownFields)
-	return n
-}
-
-func (m *ExportGroupKeyRequest) SizeVT() (n int) {
-	if m == nil {
-		return 0
-	}
-	var l int
-	_ = l
-	if m.GroupNumber != 0 {
-		n += 1 + protohelpers.SizeOfVarint(uint64(m.GroupNumber))
+	if m.Group != nil {
+		l = m.Group.SizeVT()
+		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -2570,9 +2330,6 @@ func (m *SetGroupKeyEnabledRequest) SizeVT() (n int) {
 	}
 	var l int
 	_ = l
-	if m.GroupNumber != 0 {
-		n += 1 + protohelpers.SizeOfVarint(uint64(m.GroupNumber))
-	}
 	if m.Enabled {
 		n += 2
 	}
@@ -2589,19 +2346,6 @@ func (m *SetGroupKeyEnabledResponse) SizeVT() (n int) {
 	if m.Group != nil {
 		l = m.Group.SizeVT()
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
-	}
-	n += len(m.unknownFields)
-	return n
-}
-
-func (m *DeleteGroupKeyRequest) SizeVT() (n int) {
-	if m == nil {
-		return 0
-	}
-	var l int
-	_ = l
-	if m.GroupNumber != 0 {
-		n += 1 + protohelpers.SizeOfVarint(uint64(m.GroupNumber))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -2678,25 +2422,6 @@ func (m *GroupKeyMaterial) UnmarshalVT(dAtA []byte) error {
 			}
 			m.Name = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
-		case 2:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 3:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Ckn", wireType)
@@ -3259,25 +2984,6 @@ func (m *GroupKey) UnmarshalVT(dAtA []byte) error {
 			}
 			m.Name = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
-		case 2:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 3:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Ckn", wireType)
@@ -3455,6 +3161,89 @@ func (m *GroupKey) UnmarshalVT(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		case 9:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field GroupId", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.GroupId = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 10:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field VlanId", wireType)
+			}
+			m.VlanId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.VlanId |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 11:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Subnet", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Subnet = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -3538,25 +3327,6 @@ func (m *GenerateGroupKeyRequest) UnmarshalVT(dAtA []byte) error {
 			}
 			m.Name = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
-		case 2:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 3:
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field CipherSuite", wireType)
@@ -3596,6 +3366,26 @@ func (m *GenerateGroupKeyRequest) UnmarshalVT(dAtA []byte) error {
 				}
 			}
 			m.Enable = bool(v != 0)
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ReplaceExisting", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ReplaceExisting = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -3705,7 +3495,7 @@ func (m *GenerateGroupKeyResponse) UnmarshalVT(dAtA []byte) error {
 	}
 	return nil
 }
-func (m *ListGroupKeysResponse) UnmarshalVT(dAtA []byte) error {
+func (m *GetGroupKeyResponse) UnmarshalVT(dAtA []byte) error {
 	l := len(dAtA)
 	iNdEx := 0
 	for iNdEx < l {
@@ -3728,15 +3518,15 @@ func (m *ListGroupKeysResponse) UnmarshalVT(dAtA []byte) error {
 		fieldNum := int32(wire >> 3)
 		wireType := int(wire & 0x7)
 		if wireType == 4 {
-			return fmt.Errorf("proto: ListGroupKeysResponse: wiretype end group for non-group")
+			return fmt.Errorf("proto: GetGroupKeyResponse: wiretype end group for non-group")
 		}
 		if fieldNum <= 0 {
-			return fmt.Errorf("proto: ListGroupKeysResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+			return fmt.Errorf("proto: GetGroupKeyResponse: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
 		case 1:
 			if wireType != 2 {
-				return fmt.Errorf("proto: wrong wireType = %d for field Groups", wireType)
+				return fmt.Errorf("proto: wrong wireType = %d for field Group", wireType)
 			}
 			var msglen int
 			for shift := uint(0); ; shift += 7 {
@@ -3763,81 +3553,13 @@ func (m *ListGroupKeysResponse) UnmarshalVT(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Groups = append(m.Groups, &GroupKey{})
-			if err := m.Groups[len(m.Groups)-1].UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
+			if m.Group == nil {
+				m.Group = &GroupKey{}
+			}
+			if err := m.Group.UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
 			iNdEx = postIndex
-		default:
-			iNdEx = preIndex
-			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
-			if err != nil {
-				return err
-			}
-			if (skippy < 0) || (iNdEx+skippy) < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			if (iNdEx + skippy) > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.unknownFields = append(m.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
-			iNdEx += skippy
-		}
-	}
-
-	if iNdEx > l {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
-}
-func (m *ExportGroupKeyRequest) UnmarshalVT(dAtA []byte) error {
-	l := len(dAtA)
-	iNdEx := 0
-	for iNdEx < l {
-		preIndex := iNdEx
-		var wire uint64
-		for shift := uint(0); ; shift += 7 {
-			if shift >= 64 {
-				return protohelpers.ErrIntOverflow
-			}
-			if iNdEx >= l {
-				return io.ErrUnexpectedEOF
-			}
-			b := dAtA[iNdEx]
-			iNdEx++
-			wire |= uint64(b&0x7F) << shift
-			if b < 0x80 {
-				break
-			}
-		}
-		fieldNum := int32(wire >> 3)
-		wireType := int(wire & 0x7)
-		if wireType == 4 {
-			return fmt.Errorf("proto: ExportGroupKeyRequest: wiretype end group for non-group")
-		}
-		if fieldNum <= 0 {
-			return fmt.Errorf("proto: ExportGroupKeyRequest: illegal tag %d (wire type %d)", fieldNum, wire)
-		}
-		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -4254,25 +3976,6 @@ func (m *SetGroupKeyEnabledRequest) UnmarshalVT(dAtA []byte) error {
 			return fmt.Errorf("proto: SetGroupKeyEnabledRequest: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 2:
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Enabled", wireType)
@@ -4380,76 +4083,6 @@ func (m *SetGroupKeyEnabledResponse) UnmarshalVT(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
-		default:
-			iNdEx = preIndex
-			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
-			if err != nil {
-				return err
-			}
-			if (skippy < 0) || (iNdEx+skippy) < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			if (iNdEx + skippy) > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.unknownFields = append(m.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
-			iNdEx += skippy
-		}
-	}
-
-	if iNdEx > l {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
-}
-func (m *DeleteGroupKeyRequest) UnmarshalVT(dAtA []byte) error {
-	l := len(dAtA)
-	iNdEx := 0
-	for iNdEx < l {
-		preIndex := iNdEx
-		var wire uint64
-		for shift := uint(0); ; shift += 7 {
-			if shift >= 64 {
-				return protohelpers.ErrIntOverflow
-			}
-			if iNdEx >= l {
-				return io.ErrUnexpectedEOF
-			}
-			b := dAtA[iNdEx]
-			iNdEx++
-			wire |= uint64(b&0x7F) << shift
-			if b < 0x80 {
-				break
-			}
-		}
-		fieldNum := int32(wire >> 3)
-		wireType := int(wire & 0x7)
-		if wireType == 4 {
-			return fmt.Errorf("proto: DeleteGroupKeyRequest: wiretype end group for non-group")
-		}
-		if fieldNum <= 0 {
-			return fmt.Errorf("proto: DeleteGroupKeyRequest: illegal tag %d (wire type %d)", fieldNum, wire)
-		}
-		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -4588,25 +4221,6 @@ func (m *GroupKeyMaterial) UnmarshalVTUnsafe(dAtA []byte) error {
 			}
 			m.Name = stringValue
 			iNdEx = postIndex
-		case 2:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 3:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Ckn", wireType)
@@ -5187,25 +4801,6 @@ func (m *GroupKey) UnmarshalVTUnsafe(dAtA []byte) error {
 			}
 			m.Name = stringValue
 			iNdEx = postIndex
-		case 2:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 3:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Ckn", wireType)
@@ -5384,6 +4979,97 @@ func (m *GroupKey) UnmarshalVTUnsafe(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		case 9:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field GroupId", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			var stringValue string
+			if intStringLen > 0 {
+				stringValue = unsafe.String(&dAtA[iNdEx], intStringLen)
+			}
+			m.GroupId = stringValue
+			iNdEx = postIndex
+		case 10:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field VlanId", wireType)
+			}
+			m.VlanId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.VlanId |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 11:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Subnet", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return protohelpers.ErrInvalidLength
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			var stringValue string
+			if intStringLen > 0 {
+				stringValue = unsafe.String(&dAtA[iNdEx], intStringLen)
+			}
+			m.Subnet = stringValue
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -5471,25 +5157,6 @@ func (m *GenerateGroupKeyRequest) UnmarshalVTUnsafe(dAtA []byte) error {
 			}
 			m.Name = stringValue
 			iNdEx = postIndex
-		case 2:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 3:
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field CipherSuite", wireType)
@@ -5529,6 +5196,26 @@ func (m *GenerateGroupKeyRequest) UnmarshalVTUnsafe(dAtA []byte) error {
 				}
 			}
 			m.Enable = bool(v != 0)
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ReplaceExisting", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.ReplaceExisting = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -5638,7 +5325,7 @@ func (m *GenerateGroupKeyResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 	}
 	return nil
 }
-func (m *ListGroupKeysResponse) UnmarshalVTUnsafe(dAtA []byte) error {
+func (m *GetGroupKeyResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 	l := len(dAtA)
 	iNdEx := 0
 	for iNdEx < l {
@@ -5661,15 +5348,15 @@ func (m *ListGroupKeysResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 		fieldNum := int32(wire >> 3)
 		wireType := int(wire & 0x7)
 		if wireType == 4 {
-			return fmt.Errorf("proto: ListGroupKeysResponse: wiretype end group for non-group")
+			return fmt.Errorf("proto: GetGroupKeyResponse: wiretype end group for non-group")
 		}
 		if fieldNum <= 0 {
-			return fmt.Errorf("proto: ListGroupKeysResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+			return fmt.Errorf("proto: GetGroupKeyResponse: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
 		case 1:
 			if wireType != 2 {
-				return fmt.Errorf("proto: wrong wireType = %d for field Groups", wireType)
+				return fmt.Errorf("proto: wrong wireType = %d for field Group", wireType)
 			}
 			var msglen int
 			for shift := uint(0); ; shift += 7 {
@@ -5696,81 +5383,13 @@ func (m *ListGroupKeysResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Groups = append(m.Groups, &GroupKey{})
-			if err := m.Groups[len(m.Groups)-1].UnmarshalVTUnsafe(dAtA[iNdEx:postIndex]); err != nil {
+			if m.Group == nil {
+				m.Group = &GroupKey{}
+			}
+			if err := m.Group.UnmarshalVTUnsafe(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
 			iNdEx = postIndex
-		default:
-			iNdEx = preIndex
-			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
-			if err != nil {
-				return err
-			}
-			if (skippy < 0) || (iNdEx+skippy) < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			if (iNdEx + skippy) > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.unknownFields = append(m.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
-			iNdEx += skippy
-		}
-	}
-
-	if iNdEx > l {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
-}
-func (m *ExportGroupKeyRequest) UnmarshalVTUnsafe(dAtA []byte) error {
-	l := len(dAtA)
-	iNdEx := 0
-	for iNdEx < l {
-		preIndex := iNdEx
-		var wire uint64
-		for shift := uint(0); ; shift += 7 {
-			if shift >= 64 {
-				return protohelpers.ErrIntOverflow
-			}
-			if iNdEx >= l {
-				return io.ErrUnexpectedEOF
-			}
-			b := dAtA[iNdEx]
-			iNdEx++
-			wire |= uint64(b&0x7F) << shift
-			if b < 0x80 {
-				break
-			}
-		}
-		fieldNum := int32(wire >> 3)
-		wireType := int(wire & 0x7)
-		if wireType == 4 {
-			return fmt.Errorf("proto: ExportGroupKeyRequest: wiretype end group for non-group")
-		}
-		if fieldNum <= 0 {
-			return fmt.Errorf("proto: ExportGroupKeyRequest: illegal tag %d (wire type %d)", fieldNum, wire)
-		}
-		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -6195,25 +5814,6 @@ func (m *SetGroupKeyEnabledRequest) UnmarshalVTUnsafe(dAtA []byte) error {
 			return fmt.Errorf("proto: SetGroupKeyEnabledRequest: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 2:
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field Enabled", wireType)
@@ -6321,76 +5921,6 @@ func (m *SetGroupKeyEnabledResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
-		default:
-			iNdEx = preIndex
-			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
-			if err != nil {
-				return err
-			}
-			if (skippy < 0) || (iNdEx+skippy) < 0 {
-				return protohelpers.ErrInvalidLength
-			}
-			if (iNdEx + skippy) > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.unknownFields = append(m.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
-			iNdEx += skippy
-		}
-	}
-
-	if iNdEx > l {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
-}
-func (m *DeleteGroupKeyRequest) UnmarshalVTUnsafe(dAtA []byte) error {
-	l := len(dAtA)
-	iNdEx := 0
-	for iNdEx < l {
-		preIndex := iNdEx
-		var wire uint64
-		for shift := uint(0); ; shift += 7 {
-			if shift >= 64 {
-				return protohelpers.ErrIntOverflow
-			}
-			if iNdEx >= l {
-				return io.ErrUnexpectedEOF
-			}
-			b := dAtA[iNdEx]
-			iNdEx++
-			wire |= uint64(b&0x7F) << shift
-			if b < 0x80 {
-				break
-			}
-		}
-		fieldNum := int32(wire >> 3)
-		wireType := int(wire & 0x7)
-		if wireType == 4 {
-			return fmt.Errorf("proto: DeleteGroupKeyRequest: wiretype end group for non-group")
-		}
-		if fieldNum <= 0 {
-			return fmt.Errorf("proto: DeleteGroupKeyRequest: illegal tag %d (wire type %d)", fieldNum, wire)
-		}
-		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field GroupNumber", wireType)
-			}
-			m.GroupNumber = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.GroupNumber |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

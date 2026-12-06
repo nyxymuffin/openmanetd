@@ -1,14 +1,15 @@
 // =============================================================================
-// SettingsGroups.jsx — MACsec group keys: list, create, share, import
+// SettingsGroups.jsx — this node's MACsec group: status, create, share, join
 // =============================================================================
 //
-// Each group is a MACsec key shared by its members over the mesh; members
-// elect a key leader (the MKA key server) among themselves. Status polls
-// every 5 s while the tab is visible. Showing a key is the only action that
-// fetches key material: it sits behind a confirm, and the response lives in
-// state only until the share panel closes.
+// A node is in at most one group. Its key is shared by the members over the
+// mesh, and its VLAN, ID and subnet derive from the group name. Members elect
+// a key leader (the MKA key server) among themselves. Status polls every 5 s
+// while the tab is visible. Showing a key is the only action that fetches key
+// material: it sits behind a confirm, and the response lives in state only
+// until the share panel closes.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import LatSelect from '../components/LatSelect.jsx';
 import QrScanInput from '../components/QrScanInput.jsx';
@@ -18,14 +19,14 @@ import {
   deleteGroupKey,
   exportGroupKey,
   generateGroupKey,
-  listGroupKeys,
+  getGroupKey,
   setGroupKeyEnabled,
 } from '../services/groupKeyApi.js';
 import {
   cipherLabel,
   decodeGroupKeyText,
-  freeGroupNumbers,
   GROUP_KEY_PREFIX,
+  groupTitle,
   keyLeaderLabel,
   stateInfo,
 } from '../utils/groupKey.js';
@@ -44,10 +45,16 @@ const CIPHER_OPTIONS = [
   { value: MacsecCipherSuite.GCM_AES_256, label: 'GCM-AES-256' },
 ];
 
+const KEY_LEADER_HINT = 'The member elected to hand out data keys. Members re-elect if it leaves.';
+
 // errorText prefers the server's own message over the code prefix.
 function errorText(err) {
   if (err instanceof ConnectError) return err.rawMessage || err.message;
   return err?.message ?? String(err);
+}
+
+function isConflict(err) {
+  return err instanceof ConnectError && err.code === Code.FailedPrecondition;
 }
 
 function Toggle({ on, onClick, disabled, labelOn = 'Enabled', labelOff = 'Disabled', ariaLabel }) {
@@ -66,49 +73,15 @@ function Toggle({ on, onClick, disabled, labelOn = 'Enabled', labelOff = 'Disabl
   );
 }
 
-function GroupRow({ group, busy, onToggle, onAsk }) {
-  const st = stateInfo(group.status?.state);
-  const peers = group.status?.peerCount ?? 0;
-  const detail = group.status?.detail;
-  const toggleLabel = `${group.enabled ? 'Disable' : 'Enable'} group ${group.groupNumber}`;
-
-  return (
-    <tr>
-      <td>{group.groupNumber}</td>
-      <td>{group.name}</td>
-      <td>
-        <span className={`lat-chip ${st.tone}`}><span className="dot"></span>{st.label}</span>
-        {detail && <div className="groups-detail">{detail}</div>}
-      </td>
-      <td>{peers}</td>
-      <td>{keyLeaderLabel(group.status)}</td>
-      <td className="groups-fp">{group.keyFingerprint || '—'}</td>
-      <td>{cipherLabel(group.cipherSuite)}</td>
-      <td>
-        <div className="groups-actions groups-row-actions">
-          <Toggle on={group.enabled} disabled={busy} onClick={() => onToggle(group)} ariaLabel={toggleLabel} />
-          <button type="button" className="lat-btn ghost" disabled={busy} onClick={() => onAsk('share', group)}>
-            Show key
-          </button>
-          <button type="button" className="lat-btn danger" disabled={busy} onClick={() => onAsk('delete', group)}>
-            Delete
-          </button>
-        </div>
-      </td>
-    </tr>
-  );
-}
-
-// ConfirmBar sits above the table, not in it, so its warning stays in view
-// on a phone even when the table is scrolled sideways to reach the buttons.
-function ConfirmBar({ ask, onConfirm, onCancel }) {
-  const sharing = ask.kind === 'share';
-  const name = ask.group.name;
+// ConfirmBar sits at the top of the group panel so its warning is the first
+// thing in view on a phone.
+function ConfirmBar({ ask, group, onConfirm, onCancel }) {
+  const sharing = ask === 'share';
   const text = sharing
-    ? `Show the key for ${name}? Anyone who sees the code can join this group.`
-    : `Delete ${name}? This erases its key from this node and stops the group.`;
+    ? `Show the key for ${group.name}? Anyone who sees the code can join this group.`
+    : `Leave ${group.name}? This erases its key from this node and stops the group.`;
   const buttonClass = sharing ? 'lat-btn primary' : 'lat-btn danger solid';
-  const buttonLabel = sharing ? 'Show key' : 'Delete';
+  const buttonLabel = sharing ? 'Show key' : 'Leave group';
 
   return (
     <div className="lat-alert warn groups-confirm" role="alertdialog" aria-label={text}>
@@ -121,6 +94,57 @@ function ConfirmBar({ ask, onConfirm, onCancel }) {
   );
 }
 
+function CurrentGroupPanel({ group, busy, ask, onRefresh, onToggle, onAsk, onConfirm, onCancel }) {
+  if (!group) {
+    return (
+      <div className="lat-panel">
+        <div className="panel-head">
+          <h3>This Node&apos;s Group</h3>
+          <div className="actions"><button type="button" onClick={onRefresh}>refresh</button></div>
+        </div>
+        <div className="lat-empty">This node is not in a group.</div>
+      </div>
+    );
+  }
+
+  const st = stateInfo(group.status?.state);
+  const detail = group.status?.detail;
+  const toggleLabel = `${group.enabled ? 'Disable' : 'Enable'} group ${group.name}`;
+
+  return (
+    <div className="lat-panel">
+      <div className="panel-head">
+        <h3>This Node&apos;s Group</h3>
+        <div className="actions"><button type="button" onClick={onRefresh}>refresh</button></div>
+      </div>
+      {ask && <ConfirmBar ask={ask} group={group} onConfirm={onConfirm} onCancel={onCancel} />}
+      <div className="kv"><span className="k">Group</span><span className="v accent">{groupTitle(group)}</span></div>
+      <div className="kv">
+        <span className="k">State</span>
+        <span className="v"><span className={`lat-chip ${st.tone}`}><span className="dot"></span>{st.label}</span></span>
+      </div>
+      {detail && <div className="groups-detail">{detail}</div>}
+      <div className="kv"><span className="k">Peers</span><span className="v">{group.status?.peerCount ?? 0}</span></div>
+      <div className="kv" title={KEY_LEADER_HINT}>
+        <span className="k">Key leader</span><span className="v">{keyLeaderLabel(group.status)}</span>
+      </div>
+      <div className="kv"><span className="k">Fingerprint</span><span className="v groups-fp">{group.keyFingerprint || '—'}</span></div>
+      <div className="kv"><span className="k">Cipher</span><span className="v">{cipherLabel(group.cipherSuite)}</span></div>
+      <div className="kv"><span className="k">Subnet</span><span className="v">{group.subnet || '—'}</span></div>
+      <div className="kv"><span className="k">VLAN</span><span className="v">{group.vlanId || '—'}</span></div>
+      <div className="groups-actions groups-current-actions">
+        <Toggle on={group.enabled} disabled={busy} onClick={onToggle} ariaLabel={toggleLabel} />
+        <button type="button" className="lat-btn ghost groups-primary" disabled={busy} onClick={() => onAsk('share')}>
+          Show key
+        </button>
+        <button type="button" className="lat-btn danger groups-primary" disabled={busy} onClick={() => onAsk('leave')}>
+          Leave group
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function SharePanel({ shared, onClose }) {
   const [showText, setShowText] = useState(false);
   const group = shared.payload.group;
@@ -128,7 +152,7 @@ function SharePanel({ shared, onClose }) {
   return (
     <div className="lat-panel groups-share">
       <div className="panel-head">
-        <h3>Share Group {group.groupNumber}</h3>
+        <h3>Share {group.name}</h3>
         <div className="actions"><button type="button" onClick={onClose}>hide</button></div>
       </div>
       <div className="groups-share-grid">
@@ -136,7 +160,6 @@ function SharePanel({ shared, onClose }) {
         <div className="lat-qr" dangerouslySetInnerHTML={{ __html: shared.svg }} />
         <div>
           <div className="kv"><span className="k">Group</span><span className="v accent">{group.name}</span></div>
-          <div className="kv"><span className="k">Number</span><span className="v">{group.groupNumber}</span></div>
           <div className="kv"><span className="k">Cipher</span><span className="v">{cipherLabel(group.cipherSuite)}</span></div>
           <div className="kv"><span className="k">Source</span><span className="v">{shared.payload.sourceHostname || '—'}</span></div>
           <div className="lat-alert warn">This code is the group key. Close this panel when the other radio has scanned it; it closes by itself after 2 minutes.</div>
@@ -155,72 +178,74 @@ function SharePanel({ shared, onClose }) {
   );
 }
 
-function NewGroupPanel({ free, onCreated }) {
+// ReplaceButton appears after the node refused a change because it is
+// already in a group; pressing it repeats the change with replace set.
+function ReplaceButton({ current, busy, onClick }) {
+  return (
+    <button type="button" className="lat-btn danger solid groups-primary" onClick={onClick} disabled={busy}>
+      {current ? `Replace ${current}` : 'Replace current group'}
+    </button>
+  );
+}
+
+function NewGroupPanel({ current, onCreated }) {
   const [name, setName] = useState('');
-  const [number, setNumber] = useState(null);
   const [cipher, setCipher] = useState(MacsecCipherSuite.UNSPECIFIED);
   const [enable, setEnable] = useState(true);
-  const [status, setStatus] = useState({ busy: false, error: null });
+  const [status, setStatus] = useState({ busy: false, error: null, conflict: false });
 
-  const chosen = number ?? free[0] ?? null;
-  const numberOptions = useMemo(() => free.map(n => ({ value: n, label: String(n) })), [free]);
   const trimmed = name.trim();
-  const canCreate = trimmed !== '' && chosen !== null && !status.busy;
+  const canCreate = trimmed !== '' && !status.busy;
 
-  const create = async () => {
-    setStatus({ busy: true, error: null });
+  const create = async (replaceExisting) => {
+    setStatus({ busy: true, error: null, conflict: false });
     try {
-      await generateGroupKey({ name: trimmed, groupNumber: chosen, cipherSuite: cipher, enable });
+      const { group } = await generateGroupKey({ name: trimmed, cipherSuite: cipher, enable, replaceExisting });
       setName('');
-      setNumber(null);
-      setStatus({ busy: false, error: null });
-      onCreated(`Created ${trimmed} as group ${chosen}.`);
+      setStatus({ busy: false, error: null, conflict: false });
+      onCreated(`Created ${groupTitle(group)}.`);
     } catch (err) {
-      setStatus({ busy: false, error: errorText(err) });
+      setStatus({ busy: false, error: errorText(err), conflict: isConflict(err) });
     }
   };
 
   return (
     <div className="lat-panel">
       <div className="panel-head"><h3>New Group</h3></div>
-      {free.length === 0 ? (
-        <div className="lat-empty">All 8 group numbers are in use.</div>
-      ) : (
-        <div className="groups-form">
-          <div className="lat-field">
-            <label htmlFor="group-name">Name</label>
-            <input
-              id="group-name"
-              className="lat-input"
-              value={name}
-              maxLength={32}
-              onChange={e => setName(e.target.value)}
-              autoComplete="off"
-            />
-          </div>
-          <div className="lat-field">
-            <label>Group number</label>
-            <LatSelect ariaLabel="Group number" value={chosen} onChange={setNumber} options={numberOptions} />
-          </div>
-          <div className="lat-field">
-            <label>Cipher</label>
-            <LatSelect ariaLabel="Cipher" value={cipher} onChange={setCipher} options={CIPHER_OPTIONS} />
-          </div>
-          <div className="lat-field">
-            <label>Start now</label>
-            <Toggle on={enable} onClick={() => setEnable(e => !e)} labelOn="Yes" labelOff="No" ariaLabel="Start now" />
-          </div>
-          <button type="button" className="lat-btn primary groups-primary" onClick={create} disabled={!canCreate}>
-            {status.busy ? 'Creating…' : 'Create group'}
-          </button>
-          {status.error && <div className="lat-alert crit">{status.error}</div>}
+      <div className="groups-help">
+        Every radio that joins uses this name, so pick one your team will recognise. The group&apos;s ID comes from the name. While a radio is in a group it reaches only the group&apos;s members.
+      </div>
+      <div className="groups-form">
+        <div className="lat-field">
+          <label htmlFor="group-name">Name</label>
+          <input
+            id="group-name"
+            className="lat-input"
+            value={name}
+            maxLength={32}
+            onChange={e => setName(e.target.value)}
+            autoComplete="off"
+          />
         </div>
-      )}
+        <div className="lat-field">
+          <label>Cipher</label>
+          <LatSelect ariaLabel="Cipher" value={cipher} onChange={setCipher} options={CIPHER_OPTIONS} />
+        </div>
+        <div className="lat-field">
+          <label>Start now</label>
+          <Toggle on={enable} onClick={() => setEnable(e => !e)} labelOn="Yes" labelOff="No" ariaLabel="Start now" />
+        </div>
+        <button type="button" className="lat-btn primary groups-primary" onClick={() => create(false)} disabled={!canCreate}>
+          {status.busy ? 'Creating…' : 'Create group'}
+        </button>
+        {status.error && <div className="lat-alert crit" role="alert">{status.error}</div>}
+        {status.conflict && <ReplaceButton current={current} busy={status.busy} onClick={() => create(true)} />}
+      </div>
     </div>
   );
 }
 
-function ImportPanel({ onApplied }) {
+function ImportPanel({ current, onApplied }) {
   const [pending, setPending] = useState(null);
   const [enable, setEnable] = useState(true);
   const [status, setStatus] = useState({ busy: false, error: null, conflict: false });
@@ -231,10 +256,9 @@ function ImportPanel({ onApplied }) {
       const { group } = await applyGroupKey({ payload: pending, enable, replaceExisting });
       setPending(null);
       setStatus({ busy: false, error: null, conflict: false });
-      onApplied(`Joined ${group.name} as group ${group.groupNumber}.`);
+      onApplied(`Joined ${groupTitle(group)}.`);
     } catch (err) {
-      const conflict = err instanceof ConnectError && err.code === Code.FailedPrecondition;
-      setStatus({ busy: false, error: errorText(err), conflict });
+      setStatus({ busy: false, error: errorText(err), conflict: isConflict(err) });
     }
   };
 
@@ -255,7 +279,6 @@ function ImportPanel({ onApplied }) {
       {group && (
         <div className="groups-form">
           <div className="kv"><span className="k">Group</span><span className="v accent">{group.name}</span></div>
-          <div className="kv"><span className="k">Number</span><span className="v">{group.groupNumber}</span></div>
           <div className="kv"><span className="k">Cipher</span><span className="v">{cipherLabel(group.cipherSuite)}</span></div>
           <div className="kv"><span className="k">From</span><span className="v">{pending.sourceHostname || '—'}</span></div>
           <div className="lat-field">
@@ -268,33 +291,29 @@ function ImportPanel({ onApplied }) {
         </div>
       )}
       {status.error && <div className="lat-alert crit" role="alert">{status.error}</div>}
-      {status.conflict && (
-        <button type="button" className="lat-btn danger solid groups-primary" onClick={() => apply(true)} disabled={status.busy}>
-          Replace stored group
-        </button>
-      )}
+      {status.conflict && <ReplaceButton current={current} busy={status.busy} onClick={() => apply(true)} />}
     </div>
   );
 }
 
 export default function SettingsGroups({ shareTimeoutMs = SHARE_TIMEOUT_MS }) {
-  const [groups, setGroups] = useState([]);
+  const [group, setGroup] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [unavailable, setUnavailable] = useState(false);
   const [notice, setNotice] = useState(null);
-  const [busy, setBusy] = useState(null);
+  const [busy, setBusy] = useState(false);
   const [shared, setShared] = useState(null);
   const [ask, setAsk] = useState(null);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await listGroupKeys();
-      setGroups(res.groups);
+      const res = await getGroupKey();
+      setGroup(res.group ?? null);
       setError(null);
       setUnavailable(false);
     } catch (err) {
-      if (err instanceof ConnectError && err.code === Code.FailedPrecondition) {
+      if (isConflict(err)) {
         setUnavailable(true);
       } else {
         setError(errorText(err));
@@ -306,10 +325,8 @@ export default function SettingsGroups({ shareTimeoutMs = SHARE_TIMEOUT_MS }) {
 
   useVisibleInterval(refresh, POLL_MS);
 
-  const free = useMemo(() => freeGroupNumbers(groups), [groups]);
-
-  const run = useCallback(async (groupNumber, action, message) => {
-    setBusy(groupNumber);
+  const run = useCallback(async (action, message) => {
+    setBusy(true);
     setNotice(null);
     try {
       await action();
@@ -318,35 +335,28 @@ export default function SettingsGroups({ shareTimeoutMs = SHARE_TIMEOUT_MS }) {
     } catch (err) {
       setError(errorText(err));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }, [refresh]);
 
   const onToggle = useCallback(
-    (g) => run(g.groupNumber, () => setGroupKeyEnabled(g.groupNumber, !g.enabled)),
-    [run],
+    () => run(() => setGroupKeyEnabled(!group.enabled)),
+    [run, group],
   );
-
-  const onDelete = useCallback((g) => {
-    if (shared?.payload?.group?.groupNumber === g.groupNumber) setShared(null);
-    return run(g.groupNumber, () => deleteGroupKey(g.groupNumber), `Deleted ${g.name}.`);
-  }, [run, shared]);
-
-  const onShare = useCallback(
-    (g) => run(g.groupNumber, async () => setShared(await exportGroupKey(g.groupNumber))),
-    [run],
-  );
-
-  const onAsk = useCallback((kind, group) => setAsk({ kind, group }), []);
 
   const onConfirm = useCallback(() => {
-    const { kind, group } = ask;
+    const kind = ask;
     setAsk(null);
-    if (kind === 'share') onShare(group);
-    else onDelete(group);
-  }, [ask, onShare, onDelete]);
+    if (kind === 'share') {
+      run(async () => setShared(await exportGroupKey()));
+      return;
+    }
+    setShared(null);
+    run(() => deleteGroupKey(), `Left ${group.name}.`);
+  }, [ask, run, group]);
 
   const onChanged = useCallback((message) => {
+    setShared(null);
     setNotice(message);
     refresh();
   }, [refresh]);
@@ -360,65 +370,42 @@ export default function SettingsGroups({ shareTimeoutMs = SHARE_TIMEOUT_MS }) {
   }, [shared, shareTimeoutMs]);
 
   if (loading) {
-    return <div className="settings-loading"><div className="spinner"></div>Loading groups…</div>;
+    return <div className="settings-loading"><div className="spinner"></div>Loading group…</div>;
   }
 
   if (unavailable) {
     return (
       <div className="settings-groups">
-        <h2 className="settings-h2">◇ MACsec Groups</h2>
+        <h2 className="settings-h2">◇ MACsec Group</h2>
         <div className="lat-panel"><div className="lat-empty">Group keying is not available on this node.</div></div>
       </div>
     );
   }
 
+  const current = group?.name ?? null;
+
   return (
     <div className="settings-groups">
-      <h2 className="settings-h2">◇ MACsec Groups</h2>
+      <h2 className="settings-h2">◇ MACsec Group</h2>
       {error && <div className="settings-banner crit">{error}</div>}
       {notice && <div className="settings-banner ok">{notice}</div>}
 
-      <div className="lat-panel">
-        <div className="panel-head">
-          <h3>Groups</h3>
-          <div className="actions"><button type="button" onClick={refresh}>refresh</button></div>
-        </div>
-        {ask && <ConfirmBar ask={ask} onConfirm={onConfirm} onCancel={() => setAsk(null)} />}
-        {groups.length === 0 ? (
-          <div className="lat-empty">No groups on this node.</div>
-        ) : (
-          <div className="table-scroll">
-            <table className="lat-table">
-              <thead>
-                <tr>
-                  <th>#</th><th>Name</th><th>State</th><th>Peers</th>
-                  <th title="The member elected to hand out data keys. Members re-elect if it leaves.">
-                    Key leader
-                  </th>
-                  <th>Fingerprint</th><th>Cipher</th><th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {groups.map(g => (
-                  <GroupRow
-                    key={g.groupNumber}
-                    group={g}
-                    busy={busy !== null}
-                    onToggle={onToggle}
-                    onAsk={onAsk}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <CurrentGroupPanel
+        group={group}
+        busy={busy}
+        ask={ask}
+        onRefresh={refresh}
+        onToggle={onToggle}
+        onAsk={setAsk}
+        onConfirm={onConfirm}
+        onCancel={() => setAsk(null)}
+      />
 
       {shared && <SharePanel shared={shared} onClose={() => setShared(null)} />}
 
       <div className="groups-grid">
-        <NewGroupPanel free={free} onCreated={onChanged} />
-        <ImportPanel onApplied={onChanged} />
+        <NewGroupPanel current={current} onCreated={onChanged} />
+        <ImportPanel current={current} onApplied={onChanged} />
       </div>
     </div>
   );

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/digineo/go-uci/v2"
@@ -15,11 +16,13 @@ import (
 type fakeSystem struct {
 	mu        sync.Mutex
 	links     map[string]macsecgroup.Cipher
-	configs   map[int][]byte
+	configs   map[string][]byte
 	iface     string
-	status    map[int]string
+	status    map[string]string
 	macsec    map[string]string
+	mtus      map[string]int
 	statusErr error
+	setMTUErr error
 	createErr error
 	calls     []string
 }
@@ -27,9 +30,10 @@ type fakeSystem struct {
 func newFakeSystem() *fakeSystem {
 	return &fakeSystem{
 		links:   map[string]macsecgroup.Cipher{},
-		configs: map[int][]byte{},
-		status:  map[int]string{},
+		configs: map[string][]byte{},
+		status:  map[string]string{},
 		macsec:  map[string]string{},
+		mtus:    map[string]int{"bat0": 1500},
 	}
 }
 
@@ -41,6 +45,7 @@ func (f *fakeSystem) CreateVLAN(_ context.Context, parent, name string, vid int)
 
 	if _, ok := f.links[name]; !ok {
 		f.links[name] = -1 // not a MACsec link; no cipher
+		f.mtus[name] = f.mtus[parent]
 	}
 
 	return nil
@@ -58,6 +63,7 @@ func (f *fakeSystem) CreateLink(_ context.Context, parent, name string, port int
 
 	if _, ok := f.links[name]; !ok {
 		f.links[name] = c
+		f.mtus[name] = f.mtus[parent] - 32
 	}
 
 	return nil
@@ -73,28 +79,28 @@ func (f *fakeSystem) DeleteLink(_ context.Context, name string) error {
 	return nil
 }
 
-func (f *fakeSystem) WriteSupplicantConfig(n int, iface string, data []byte) error {
+func (f *fakeSystem) WriteSupplicantConfig(name, iface string, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, fmt.Sprintf("write conf %d", n))
-	f.configs[n] = data
+	f.calls = append(f.calls, "write conf "+name)
+	f.configs[name] = data
 	f.iface = iface
 
 	return nil
 }
 
-func (f *fakeSystem) RemoveSupplicantConfig(n int) error {
+func (f *fakeSystem) RemoveSupplicantConfig(name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, fmt.Sprintf("remove conf %d", n))
-	delete(f.configs, n)
+	f.calls = append(f.calls, "remove conf "+name)
+	delete(f.configs, name)
 
 	return nil
 }
 
-func (f *fakeSystem) SupplicantStatus(_ context.Context, n int, _ string) (string, error) {
+func (f *fakeSystem) SupplicantStatus(_ context.Context, name, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -102,7 +108,7 @@ func (f *fakeSystem) SupplicantStatus(_ context.Context, n int, _ string) (strin
 		return "", f.statusErr
 	}
 
-	out, ok := f.status[n]
+	out, ok := f.status[name]
 	if !ok {
 		return "", errors.New("no supplicant")
 	}
@@ -119,11 +125,32 @@ func (f *fakeSystem) hasLink(name string) bool {
 	return ok
 }
 
-func (f *fakeSystem) config(n int) []byte {
+func (f *fakeSystem) config(name string) []byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.configs[n]
+	return f.configs[name]
+}
+
+// addLink pretends a net device exists, as a leftover from earlier runs.
+func (f *fakeSystem) addLink(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.links[name] = -1
+}
+
+// callsWith returns the logged calls that start with prefix.
+func (f *fakeSystem) callsWith(prefix string) []string {
+	var out []string
+
+	for _, c := range f.callLog() {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+
+	return out
 }
 
 func (f *fakeSystem) callLog() []string {
@@ -283,6 +310,22 @@ func (f *fakeUCI) has(config, section string) bool {
 	return ok
 }
 
+// addMeshBridge writes the br-ahwlan device section the setup wizard
+// creates: ethernet ports, then bat0.
+func (f *fakeUCI) addMeshBridge() {
+	_ = f.AddSection("network", "ahwlan_dev", "device") // a fresh fake has no such section
+	_ = f.SetType("network", "ahwlan_dev", "type", uci.TypeOption, "bridge")
+	_ = f.SetType("network", "ahwlan_dev", "name", uci.TypeOption, "br-ahwlan")
+	_ = f.SetType("network", "ahwlan_dev", "ports", uci.TypeList, "eth0", "eth1", "bat0")
+}
+
+// meshPorts returns br-ahwlan's ports.
+func (f *fakeUCI) meshPorts() []string {
+	ports, _ := f.Get("network", "ahwlan_dev", "ports")
+
+	return ports
+}
+
 func (f *fakeUCI) sectionCount(config, secType string) int {
 	s, _ := f.GetSections(config, secType)
 
@@ -291,6 +334,40 @@ func (f *fakeUCI) sectionCount(config, secType string) int {
 
 func (f *fakeSystem) LinkExists(name string) bool {
 	return f.hasLink(name)
+}
+
+func (f *fakeSystem) LinkMTU(name string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	mtu, ok := f.mtus[name]
+	if !ok {
+		return 0, errors.New("no such link")
+	}
+
+	return mtu, nil
+}
+
+func (f *fakeSystem) SetMTU(_ context.Context, name string, mtu int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, fmt.Sprintf("mtu %s %d", name, mtu))
+
+	if f.setMTUErr != nil {
+		return f.setMTUErr
+	}
+
+	f.mtus[name] = mtu
+
+	return nil
+}
+
+func (f *fakeSystem) mtu(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.mtus[name]
 }
 
 func (f *fakeSystem) MACsecShow(_ context.Context, link string) (string, error) {
@@ -312,9 +389,9 @@ func (f *fakeSystem) setMACsec(link, out string) {
 	f.macsec[link] = out
 }
 
-func (f *fakeSystem) setStatus(n int, out string) {
+func (f *fakeSystem) setStatus(out string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.status[n] = out
+	f.status[macsecgroup.NetworkName] = out
 }

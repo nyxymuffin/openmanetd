@@ -38,28 +38,24 @@ var (
 	// ErrStartFailed: the group is stored but could not start, so it was
 	// torn down and stored disabled.
 	ErrStartFailed = errors.New("macsecgroup: group stored but could not start; it is disabled")
-	// ErrGroupInUse: Generate on a group number already stored.
-	ErrGroupInUse = errors.New("macsecgroup: group number already in use")
-	// ErrCKNElsewhere: Apply check 1, the CKN is stored under another number.
-	ErrCKNElsewhere = errors.New("macsecgroup: key already stored under another group number")
-	// ErrKeyMismatch: Apply check 2, same CKN but different CAK or cipher.
-	ErrKeyMismatch = errors.New("macsecgroup: payload reuses a stored key name with different key material")
+	// ErrKeyMismatch: Apply check 1, same CKN but a different name, CAK
+	// or cipher.
+	ErrKeyMismatch = errors.New("macsecgroup: payload reuses the stored key name with different key material")
 )
 
-// ConflictError is Apply check 4: another key is stored at the group
-// number and replace was not requested. It names the stored group by
-// name and fingerprint, never by key bytes.
+// ConflictError is returned when the node already holds another group
+// and replace was not requested (Generate, or Apply check 3). It names
+// the stored group by name and fingerprint, never by key bytes.
 type ConflictError struct {
 	Name        string
 	Fingerprint string
-	GroupNumber int
 }
 
 func (e *ConflictError) Error() string {
-	return fmt.Sprintf("macsecgroup: group %d already holds %q (fingerprint %s)", e.GroupNumber, e.Name, e.Fingerprint)
+	return fmt.Sprintf("macsecgroup: this node is already in group %q (fingerprint %s)", e.Name, e.Fingerprint)
 }
 
-// State is the coarse runtime state of one group.
+// State is the coarse runtime state of the group.
 type State int
 
 const (
@@ -70,7 +66,7 @@ const (
 	StateFailed
 )
 
-// Status is the live view of one group.
+// Status is the live view of the group.
 type Status struct {
 	KeyServerMAC string
 	Interface    string
@@ -81,20 +77,23 @@ type Status struct {
 	IsKeyServer  bool
 }
 
-// Group is a stored record without its CAK, plus fingerprint and status.
+// Group is the stored record without its CAK, plus its identity,
+// fingerprint and status.
 type Group struct {
 	CreatedAt   time.Time
 	Name        string
 	Fingerprint string
+	Subnet      string
+	ID          string
 	CKN         []byte
 	Status      Status
-	GroupNumber int
+	VLAN        int
 	Cipher      Cipher
 	Enabled     bool
 }
 
-// Manager owns every group on the node. Its exported methods are safe
-// for concurrent use; mutations run one at a time.
+// Manager owns the node's group. Its exported methods are safe for
+// concurrent use; mutations run one at a time.
 type Manager struct {
 	// Rand defaults to crypto/rand.Reader.
 	Rand io.Reader
@@ -104,16 +103,23 @@ type Manager struct {
 	Sys      System
 	// Now defaults to time.Now.
 	Now func() time.Time
-	// Parent returns the batman-adv interface (bat0); each group runs on
-	// a VLAN of it (see VLANName).
+	// Parent returns the batman-adv interface (bat0); the group runs on a
+	// VLAN of it (see VLANName).
 	Parent func() string
-	// MeshIP returns the node's mesh IPv4, used for group addresses.
-	MeshIP func() (net.IP, error)
-	Store  *Store
+	// MeshBridge returns the mesh bridge (br-ahwlan). While the group
+	// runs, its link replaces Parent among the bridge's ports.
+	MeshBridge func() string
+	// MeshNet returns the mesh bridge's IPv4 network, reported as the
+	// group's subnet. Nil, or an error, reports none.
+	MeshNet func() (*net.IPNet, error)
+	// Warn receives degraded-but-working conditions (a group MTU below
+	// 1500). Nil drops them.
+	Warn  func(msg string)
+	Store *Store
 	// sem serializes whole operations, which span UCI writes, exec
 	// calls and reloads; a channel lets waiters honor ctx.
 	sem     chan struct{}
-	started startTimes
+	started startTime
 	// Priority defaults to DefaultMKAPriority.
 	Priority int
 	// DefaultCipher is used when Generate is not given one.
@@ -121,38 +127,28 @@ type Manager struct {
 	initOnce      sync.Once
 }
 
-// startTimes records when each group was last started, for the STARTING
+// startTime records when the group was last started, for the STARTING
 // grace period.
-type startTimes struct { //nolint:govet // fieldalignment: mu must sit directly above the map it guards (.claude/rules/concurrency.md).
-	mu sync.Mutex // protects the field below
-	at map[int]time.Time
+type startTime struct {
+	at time.Time
+
+	mu sync.Mutex // protects at
 }
 
-func (s *startTimes) set(n int, t time.Time) {
+func (s *startTime) set(t time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.at == nil {
-		s.at = make(map[int]time.Time, MaxGroup)
-	}
-
-	s.at[n] = t
+	s.at = t
 }
 
-func (s *startTimes) clear(n int) {
+func (s *startTime) clear() { s.set(time.Time{}) }
+
+func (s *startTime) get() (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.at, n)
-}
-
-func (s *startTimes) get(n int) (time.Time, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	t, ok := s.at[n]
-
-	return t, ok
+	return s.at, !s.at.IsZero()
 }
 
 func (m *Manager) init() {
@@ -213,10 +209,8 @@ func (m *Manager) random(n int) ([]byte, error) {
 // a record from any caller is safe to store and render into a config.
 func validate(rec Record) error {
 	switch {
-	case rec.GroupNumber < MinGroup || rec.GroupNumber > MaxGroup:
-		return fmt.Errorf("%w: group number %d out of range", ErrInvalid, rec.GroupNumber)
-	case rec.Name == "" || len(rec.Name) > maxNameLen:
-		return fmt.Errorf("%w: name must be 1-%d characters", ErrInvalid, maxNameLen)
+	case rec.Name == "" || len(rec.Name) > maxNameLen || !printableASCII(rec.Name):
+		return fmt.Errorf("%w: name must be 1-%d printable ASCII characters", ErrInvalid, maxNameLen)
 	case len(rec.CKN) != cknLen:
 		return fmt.Errorf("%w: key name must be %d bytes", ErrInvalid, cknLen)
 	case len(rec.CAK) != cakLen:
@@ -228,18 +222,53 @@ func validate(rec Record) error {
 	return nil
 }
 
-// Generate creates group n with fresh key material and stores it.
-func (m *Manager) Generate(ctx context.Context, name string, n int, cipher *Cipher, enable bool) (Group, error) {
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
+}
+
+// load returns the stored record; ok is false when none is stored.
+func (m *Manager) load() (Record, bool, error) {
+	rec, err := m.Store.Load()
+	if errors.Is(err, ErrNotFound) {
+		return Record{}, false, nil
+	}
+
+	if err != nil {
+		return Record{}, false, err
+	}
+
+	return rec, true, nil
+}
+
+func conflict(stored Record) *ConflictError {
+	fp, _ := groupkey.Fingerprint(stored.CAK) // stored CAKs are never empty
+
+	return &ConflictError{Name: stored.Name, Fingerprint: fp}
+}
+
+// Generate creates a group with fresh key material and stores it. When
+// the node already holds a group it returns a ConflictError unless
+// replace is set; the old group is then stopped and erased.
+func (m *Manager) Generate(ctx context.Context, name string, cipher *Cipher, enable, replace bool) (Group, error) {
 	ctx, done, err := m.begin(ctx)
 	if err != nil {
 		return Group{}, err
 	}
 	defer done()
 
-	if _, getErr := m.Store.Get(n); getErr == nil {
-		return Group{}, ErrGroupInUse
-	} else if !errors.Is(getErr, ErrNotFound) {
-		return Group{}, getErr
+	stored, ok, err := m.load()
+	if err != nil {
+		return Group{}, err
+	}
+
+	if ok && !replace {
+		return Group{}, conflict(stored)
 	}
 
 	ckn, err := m.random(cknLen)
@@ -253,39 +282,37 @@ func (m *Manager) Generate(ctx context.Context, name string, n int, cipher *Ciph
 	}
 
 	rec := Record{
-		Name:        name,
-		GroupNumber: n,
-		CKN:         ckn,
-		CAK:         cak,
-		Cipher:      m.DefaultCipher,
-		CreatedAt:   m.now().UTC(),
+		Name:      name,
+		CKN:       ckn,
+		CAK:       cak,
+		Cipher:    m.DefaultCipher,
+		CreatedAt: m.now().UTC(),
 	}
 	if cipher != nil {
 		rec.Cipher = *cipher
 	}
 
-	return m.storeAndMaybeStart(ctx, rec, enable)
+	if err := validate(rec); err != nil {
+		return Group{}, err
+	}
+
+	return m.replaceWith(ctx, stored, ok, rec, enable)
 }
 
-// List returns every group with live status, sorted by group number.
-func (m *Manager) List(ctx context.Context) ([]Group, error) {
-	recs, err := m.Store.List()
+// Get returns the stored group with live status, or ErrNotFound.
+func (m *Manager) Get(ctx context.Context) (Group, error) {
+	rec, err := m.Store.Load()
 	if err != nil {
-		return nil, err
+		return Group{}, err
 	}
 
-	groups := make([]Group, 0, len(recs))
-	for _, rec := range recs {
-		groups = append(groups, m.describe(ctx, rec))
-	}
-
-	return groups, nil
+	return m.describe(ctx, rec), nil
 }
 
-// Export returns group n's full record, CAK included. It is the only
-// method that hands out key material.
-func (m *Manager) Export(n int) (Record, error) {
-	return m.Store.Get(n)
+// Export returns the full record, CAK included. It is the only method
+// that hands out key material.
+func (m *Manager) Export() (Record, error) {
+	return m.Store.Load()
 }
 
 // Apply stores rec from a scanned payload. Checks run in order and the
@@ -301,60 +328,51 @@ func (m *Manager) Apply(ctx context.Context, rec Record, enable, replace bool) (
 	}
 	defer done()
 
-	recs, err := m.Store.List()
+	stored, ok, err := m.load()
 	if err != nil {
 		return Group{}, err
 	}
 
-	var stored *Record
-
-	for i := range recs {
-		r := &recs[i]
-		// Check 1: the CKN lives under another group number.
-		if bytes.Equal(r.CKN, rec.CKN) && r.GroupNumber != rec.GroupNumber {
-			return Group{}, ErrCKNElsewhere
-		}
-
-		if r.GroupNumber == rec.GroupNumber {
-			stored = r
-		}
-	}
-
-	if stored == nil {
-		// Check 6: nothing at this number.
+	if !ok {
+		// Check 5: nothing stored.
 		return m.storeAndMaybeStart(ctx, rec, enable)
 	}
 
 	if bytes.Equal(stored.CKN, rec.CKN) {
-		// Check 2: same name, different material.
-		if !bytes.Equal(stored.CAK, rec.CAK) || stored.Cipher != rec.Cipher {
+		// Check 1: same key name, different material or name.
+		if stored.Name != rec.Name || !bytes.Equal(stored.CAK, rec.CAK) || stored.Cipher != rec.Cipher {
 			return Group{}, ErrKeyMismatch
 		}
 
-		// Check 3: idempotent re-scan. enable can start, never stop.
+		// Check 2: idempotent re-scan. enable can start, never stop.
 		if enable && !stored.Enabled {
-			return m.storeAndMaybeStart(ctx, *stored, true)
+			return m.storeAndMaybeStart(ctx, stored, true)
 		}
 
-		return m.describe(ctx, *stored), nil
+		return m.describe(ctx, stored), nil
 	}
 
-	// Check 4: another key at this number, no replace.
+	// Check 3: another group stored, no replace.
 	if !replace {
-		fp, _ := groupkey.Fingerprint(stored.CAK) // stored CAKs are never empty
-
-		return Group{}, &ConflictError{GroupNumber: stored.GroupNumber, Name: stored.Name, Fingerprint: fp}
+		return Group{}, conflict(stored)
 	}
 
-	// Check 5: rotation. Tear the old group down fully (its link may use
-	// a different cipher), then store and start the new one. Teardown is
-	// best effort: start rebuilds everything it needs.
+	// Check 4: switch groups. The new one runs if asked to or if the old
+	// one was running.
+	return m.replaceWith(ctx, stored, true, rec, enable || stored.Enabled)
+}
+
+// replaceWith stops the stored group (when there is one), then stores and
+// maybe starts rec. The old group is torn down fully because its VLAN,
+// port and cipher may all differ from the new one's. Teardown is best
+// effort: start rebuilds everything it needs.
+func (m *Manager) replaceWith(ctx context.Context, stored Record, haveStored bool, rec Record, enable bool) (Group, error) {
 	var stopErr error
-	if stored.Enabled {
-		stopErr = m.stop(ctx, stored.GroupNumber)
+	if haveStored && (stored.Enabled || m.present(stored)) {
+		stopErr = m.stop(ctx, stored)
 	}
 
-	g, err := m.storeAndMaybeStart(ctx, rec, enable || stored.Enabled)
+	g, err := m.storeAndMaybeStart(ctx, rec, enable)
 	if err != nil {
 		return Group{}, errors.Join(err, stopErr)
 	}
@@ -371,7 +389,7 @@ func (m *Manager) storeAndMaybeStart(ctx context.Context, rec Record, enable boo
 	}
 
 	rec.Enabled = enable
-	if err := m.Store.Put(rec); err != nil {
+	if err := m.Store.Save(rec); err != nil {
 		return Group{}, err
 	}
 
@@ -390,23 +408,23 @@ func (m *Manager) startOrDisable(ctx context.Context, rec *Record) error {
 		return nil
 	}
 
-	stopErr := m.stop(ctx, rec.GroupNumber)
+	stopErr := m.stop(ctx, *rec)
 
 	rec.Enabled = false
-	putErr := m.Store.Put(*rec)
+	saveErr := m.Store.Save(*rec)
 
-	return errors.Join(fmt.Errorf("%w: %w", ErrStartFailed, startErr), stopErr, putErr)
+	return errors.Join(fmt.Errorf("%w: %w", ErrStartFailed, startErr), stopErr, saveErr)
 }
 
-// SetEnabled starts or stops group n.
-func (m *Manager) SetEnabled(ctx context.Context, n int, enabled bool) (Group, error) {
+// SetEnabled starts or stops the group.
+func (m *Manager) SetEnabled(ctx context.Context, enabled bool) (Group, error) {
 	ctx, done, err := m.begin(ctx)
 	if err != nil {
 		return Group{}, err
 	}
 	defer done()
 
-	rec, err := m.Store.Get(n)
+	rec, err := m.Store.Load()
 	if err != nil {
 		return Group{}, err
 	}
@@ -416,48 +434,49 @@ func (m *Manager) SetEnabled(ctx context.Context, n int, enabled bool) (Group, e
 	}
 
 	rec.Enabled = false
-	if err := m.Store.Put(rec); err != nil {
+	if err := m.Store.Save(rec); err != nil {
 		return Group{}, err
 	}
 
-	if err := m.stop(ctx, n); err != nil {
+	if err := m.stop(ctx, rec); err != nil {
 		return Group{}, err
 	}
 
 	return m.describe(ctx, rec), nil
 }
 
-// Delete stops group n and erases its key. The key is erased even when
+// Delete stops the group and erases its key. The key is erased even when
 // teardown fails; the error then reports what was left behind.
-func (m *Manager) Delete(ctx context.Context, n int) error {
+func (m *Manager) Delete(ctx context.Context) error {
 	ctx, done, err := m.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer done()
 
-	if _, err := m.Store.Get(n); err != nil {
+	rec, err := m.Store.Load()
+	if err != nil {
 		return err
 	}
 
-	stopErr := m.stop(ctx, n)
+	stopErr := m.stop(ctx, rec)
 
-	if err := m.Store.Delete(n); err != nil {
+	if err := m.Store.Delete(); err != nil {
 		return errors.Join(err, stopErr)
 	}
 
 	if stopErr != nil {
-		return fmt.Errorf("group %d key erased, cleanup incomplete: %w", n, stopErr)
+		return fmt.Errorf("group key erased, cleanup incomplete: %w", stopErr)
 	}
 
 	return nil
 }
 
 // Reconcile brings the node in line with the store after a daemon start
-// (supplicant configs live on tmpfs). Enabled groups are started and stay
-// enabled on failure, so a retry can bring them up once the mesh has its
-// address. Disabled groups are only torn down if something of theirs is
-// actually present.
+// (supplicant configs live on tmpfs). An enabled group is started and
+// stays enabled on failure, so a retry can bring it up once the mesh has
+// its address. A disabled group is only torn down if something of it is
+// actually present. Leftovers of numbered groups are removed first.
 func (m *Manager) Reconcile(ctx context.Context) error {
 	ctx, done, err := m.begin(ctx)
 	if err != nil {
@@ -465,103 +484,198 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	}
 	defer done()
 
-	recs, err := m.Store.List()
+	legacyErr := m.removeLegacy(ctx)
+
+	rec, ok, err := m.load()
 	if err != nil {
-		return err
+		return errors.Join(err, legacyErr)
 	}
 
-	var errs []error
+	switch {
+	case !ok:
+	case rec.Enabled:
+		err = m.start(ctx, rec)
+	case m.present(rec):
+		err = m.stop(ctx, rec)
+	}
 
-	for _, rec := range recs {
-		switch {
-		case rec.Enabled:
-			if startErr := m.start(ctx, rec); startErr != nil {
-				errs = append(errs, fmt.Errorf("group %d: %w", rec.GroupNumber, startErr))
-			}
-		case m.present(rec.GroupNumber):
-			if stopErr := m.stop(ctx, rec.GroupNumber); stopErr != nil {
-				errs = append(errs, fmt.Errorf("group %d: %w", rec.GroupNumber, stopErr))
-			}
+	return errors.Join(legacyErr, err)
+}
+
+// removeLegacy tears down what earlier group layouts left on the node:
+// numbered groups 1-8 (supplicant configs, links, VLANs, UCI sections) and
+// the separate group bridge's UCI sections (grp, br_grp). It does nothing, and
+// reloads nothing, when none of it is present.
+func (m *Manager) removeLegacy(ctx context.Context) error {
+	var (
+		errs        []error
+		legacyLinks bool
+	)
+
+	for n := 1; n <= LegacyMaxGroup; n++ {
+		name := LegacyNetworkName(n)
+		if m.Sys.LinkExists(LegacyLinkName(n)) || m.Sys.LinkExists(LegacyVLANName(m.Parent(), n)) {
+			legacyLinks = true
 		}
+
+		if err := m.Sys.RemoveSupplicantConfig(name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if legacyLinks {
+		if err := m.Reloader.Reload(ctx, SupplicantService); err != nil {
+			errs = append(errs, fmt.Errorf("reload %s: %w", SupplicantService, err))
+		}
+
+		for n := 1; n <= LegacyMaxGroup; n++ {
+			errs = append(errs,
+				m.Sys.DeleteLink(ctx, LegacyLinkName(n)),
+				m.Sys.DeleteLink(ctx, LegacyVLANName(m.Parent(), n)))
+		}
+	}
+
+	removed, err := RemoveLegacyGroupNetworks(m.UCI())
+	errs = append(errs, err)
+
+	if removed || legacyLinks {
+		errs = append(errs, m.reloadNetwork(ctx))
 	}
 
 	return errors.Join(errs...)
 }
 
-// present reports whether any piece of group n exists on the node.
-func (m *Manager) present(n int) bool {
-	return m.Sys.LinkExists(LinkName(n)) ||
-		m.Sys.LinkExists(VLANName(m.Parent(), n)) ||
-		GroupNetworkPresent(m.UCI(), n)
+// present reports whether any piece of rec's group exists on the node.
+func (m *Manager) present(rec Record) bool {
+	return m.Sys.LinkExists(LinkName) ||
+		m.Sys.LinkExists(VLANName(m.Parent(), rec.Identity())) ||
+		MeshBridgeHasGroup(m.UCI(), m.MeshBridge())
 }
 
-// start creates the VLAN, the MACsec link, bridge, address and zone,
-// then the supplicant. The link must exist before the supplicant so
-// hostap adopts it.
+const (
+	// groupMTU is what the group link should carry: a full Ethernet
+	// payload, so devices behind the radio need no MTU change.
+	groupMTU = 1500
+
+	// macsecOverhead is the SecTAG with SCI (16 bytes) plus the ICV (16).
+	// The VLAN tag adds nothing: bat0 carries it outside its MTU.
+	macsecOverhead = 32
+)
+
+// raiseMTU tries to give the group link a 1500-byte MTU by raising the
+// batman-adv interface and the VLAN to 1532 (batman-adv fragments over
+// the radio links as needed). A kernel that refuses leaves the group on
+// a smaller MTU; that is reported through Warn, not as a failure, since
+// the group still works for traffic that fits.
+func (m *Manager) raiseMTU(ctx context.Context, parent, vlan string) {
+	want := groupMTU + macsecOverhead
+
+	for _, dev := range []string{parent, vlan} {
+		cur, err := m.Sys.LinkMTU(dev)
+		if err != nil || cur >= want {
+			continue
+		}
+
+		if err := m.Sys.SetMTU(ctx, dev, want); err != nil {
+			m.warn(fmt.Sprintf("could not raise %s MTU to %d (%v); the group carries %d-byte packets",
+				dev, want, err, cur-macsecOverhead))
+
+			return
+		}
+	}
+
+	if cur, err := m.Sys.LinkMTU(LinkName); err == nil && cur < groupMTU {
+		if err := m.Sys.SetMTU(ctx, LinkName, groupMTU); err != nil {
+			m.warn(fmt.Sprintf("could not raise %s MTU to %d (%v); the group carries %d-byte packets",
+				LinkName, groupMTU, err, cur))
+		}
+	}
+}
+
+func (m *Manager) warn(msg string) {
+	if m.Warn != nil {
+		m.Warn(msg)
+	}
+}
+
+// start creates the VLAN and the MACsec link, writes the supplicant
+// config, then swaps the link into the mesh bridge in place of bat0. The
+// link must exist before the supplicant so hostap adopts it.
 func (m *Manager) start(ctx context.Context, rec Record) error {
-	n := rec.GroupNumber
-	vlan := VLANName(m.Parent(), n)
+	id := rec.Identity()
+	parent := m.Parent()
+	vlan := VLANName(parent, id)
 
-	if err := m.Sys.CreateVLAN(ctx, m.Parent(), vlan, VLANID(n)); err != nil {
-		return fmt.Errorf("create vlan for group %d: %w", n, err)
+	if err := m.Sys.CreateVLAN(ctx, parent, vlan, id.VLAN); err != nil {
+		return fmt.Errorf("create group vlan: %w", err)
 	}
 
-	if err := m.Sys.CreateLink(ctx, vlan, LinkName(n), n, rec.Cipher); err != nil {
-		return fmt.Errorf("create link for group %d: %w", n, err)
+	if err := m.Sys.CreateLink(ctx, vlan, LinkName, id.Port, rec.Cipher); err != nil {
+		return fmt.Errorf("create group link: %w", err)
 	}
 
-	meshIP, err := m.MeshIP()
-	if err != nil {
-		return fmt.Errorf("mesh address: %w", err)
-	}
+	m.raiseMTU(ctx, parent, vlan)
 
-	addr, err := GroupAddress(meshIP, n)
-	if err != nil {
-		return err
+	if err := m.Sys.WriteSupplicantConfig(NetworkName, vlan, RenderConfig(rec, m.priority())); err != nil {
+		return fmt.Errorf("group supplicant config: %w", err)
 	}
 
 	// A fresh reader per operation: the UCI library caches whole
 	// configs, and a long-lived copy would write back stale state over
 	// changes made since by the wizard, other handlers or LuCI.
-	if err := ApplyGroupNetwork(m.UCI(), n, addr); err != nil {
-		return fmt.Errorf("group %d network: %w", n, err)
-	}
-
-	if err := m.Sys.WriteSupplicantConfig(n, vlan, RenderConfig(rec, m.priority())); err != nil {
-		return fmt.Errorf("group %d supplicant config: %w", n, err)
+	if _, err := AttachToMeshBridge(m.UCI(), m.MeshBridge(), parent); err != nil {
+		return fmt.Errorf("attach group to mesh bridge: %w", err)
 	}
 
 	if err := m.reload(ctx); err != nil {
 		return err
 	}
 
-	m.started.set(n, m.now())
+	m.started.set(m.now())
 
 	return nil
 }
 
 // stop removes the supplicant first (so it cannot keep using the link),
-// then the link, VLAN, bridge, address and zone. Every step runs even if
-// an earlier one fails; the errors are joined.
-func (m *Manager) stop(ctx context.Context, n int) error {
+// puts bat0 back in the mesh bridge, then deletes the link and VLAN.
+// Every step runs even if an earlier one fails; the errors are joined.
+func (m *Manager) stop(ctx context.Context, rec Record) error {
 	var errs []error
 
 	add := func(what string, err error) {
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s for group %d: %w", what, n, err))
+			errs = append(errs, fmt.Errorf("%s: %w", what, err))
 		}
 	}
 
-	add("remove supplicant config", m.Sys.RemoveSupplicantConfig(n))
-	add("reload "+SupplicantService, m.Reloader.Reload(ctx, SupplicantService))
-	add("delete link", m.Sys.DeleteLink(ctx, LinkName(n)))
-	add("delete vlan", m.Sys.DeleteLink(ctx, VLANName(m.Parent(), n)))
-	add("remove network", RemoveGroupNetwork(m.UCI(), n))
-	add("reload network", m.reloadNetwork(ctx))
+	parent := m.Parent()
 
-	m.started.clear(n)
+	add("remove supplicant config", m.Sys.RemoveSupplicantConfig(NetworkName))
+	add("reload "+SupplicantService, m.Reloader.Reload(ctx, SupplicantService))
+
+	_, detachErr := DetachFromMeshBridge(m.UCI(), m.MeshBridge(), parent)
+	add("return bat0 to mesh bridge", detachErr)
+	add("reload network", m.reloadNetwork(ctx))
+	add("delete link", m.Sys.DeleteLink(ctx, LinkName))
+	add("delete vlan", m.Sys.DeleteLink(ctx, VLANName(parent, rec.Identity())))
+
+	m.started.clear()
 
 	return errors.Join(errs...)
+}
+
+// meshSubnet is the mesh bridge's IPv4 network in CIDR form, or "".
+func (m *Manager) meshSubnet() string {
+	if m.MeshNet == nil {
+		return ""
+	}
+
+	n, err := m.MeshNet()
+	if err != nil || n == nil {
+		return ""
+	}
+
+	return n.String()
 }
 
 func (m *Manager) reload(ctx context.Context) error {
@@ -589,10 +703,13 @@ func (m *Manager) reloadNetwork(ctx context.Context) error {
 // describe builds the public view of rec with its live status.
 func (m *Manager) describe(ctx context.Context, rec Record) Group {
 	fp, _ := groupkey.Fingerprint(rec.CAK) // an empty CAK gives "", shown as unknown
+	id := rec.Identity()
 
 	return Group{
 		Name:        rec.Name,
-		GroupNumber: rec.GroupNumber,
+		ID:          id.ID,
+		VLAN:        id.VLAN,
+		Subnet:      m.meshSubnet(),
 		CKN:         rec.CKN,
 		Fingerprint: fp,
 		Cipher:      rec.Cipher,
@@ -603,8 +720,7 @@ func (m *Manager) describe(ctx context.Context, rec Record) Group {
 }
 
 func (m *Manager) status(ctx context.Context, rec Record) Status {
-	n := rec.GroupNumber
-	st := Status{Interface: LinkName(n), Bridge: BridgeName(n)}
+	st := Status{Interface: LinkName, Bridge: BridgeName}
 
 	if !rec.Enabled {
 		st.State = StateDisabled
@@ -612,9 +728,9 @@ func (m *Manager) status(ctx context.Context, rec Record) Status {
 		return st
 	}
 
-	out, err := m.Sys.SupplicantStatus(ctx, n, VLANName(m.Parent(), n))
+	out, err := m.Sys.SupplicantStatus(ctx, NetworkName, VLANName(m.Parent(), rec.Identity()))
 	if err != nil {
-		at, ok := m.started.get(n)
+		at, ok := m.started.get()
 
 		if ok && m.now().Sub(at) < startGrace {
 			st.State = StateStarting

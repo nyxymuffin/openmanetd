@@ -36,7 +36,6 @@ func samplePayload(t *testing.T) *groupkeyv1.GroupKeyPayload {
 		SourceHostname: "alpha",
 		Group: &groupkeyv1.GroupKeyMaterial{
 			Name:        "Team Blue",
-			GroupNumber: 1,
 			Ckn:         randomBytes(t, 16),
 			Cak:         randomBytes(t, 32),
 			CipherSuite: groupkeyv1.MacsecCipherSuite_MACSEC_CIPHER_SUITE_GCM_AES_128,
@@ -53,7 +52,6 @@ func worstCasePayload(t *testing.T) *groupkeyv1.GroupKeyPayload {
 	p := samplePayload(t)
 	p.SourceHostname = strings.Repeat("h", 63)
 	p.Group.Name = strings.Repeat("n", 32)
-	p.Group.GroupNumber = 8
 
 	return p
 }
@@ -88,11 +86,12 @@ func TestDecode_errors(t *testing.T) {
 		{name: "wifi string", text: "WIFI:S:foo;P:bar;;", want: groupkey.ErrNotGroupKey},
 		{name: "empty", text: "", want: groupkey.ErrNotGroupKey},
 		{name: "mesh join code", text: "OPENMANET1:AAAA", want: groupkey.ErrNotGroupKey},
-		{name: "newer version", text: "OPENMANETGK2:AAAA", want: groupkey.ErrUnsupportedVersion},
+		{name: "newer version", text: "OPENMANETGK3:AAAA", want: groupkey.ErrUnsupportedVersion},
+		{name: "numbered-group code", text: "OPENMANETGK1:AAAA", want: groupkey.ErrUnsupportedVersion},
 		{name: "family without version", text: "OPENMANETGKX:AAAA", want: groupkey.ErrNotGroupKey},
-		{name: "family without colon", text: "OPENMANETGK1", want: groupkey.ErrNotGroupKey},
-		{name: "bad base64", text: "OPENMANETGK1:%%%not-base64%%%", want: groupkey.ErrCorrupt},
-		{name: "bad protobuf", text: "OPENMANETGK1:_____w", want: groupkey.ErrCorrupt},
+		{name: "family without colon", text: "OPENMANETGK2", want: groupkey.ErrNotGroupKey},
+		{name: "bad base64", text: "OPENMANETGK2:%%%not-base64%%%", want: groupkey.ErrCorrupt},
+		{name: "bad protobuf", text: "OPENMANETGK2:_____w", want: groupkey.ErrCorrupt},
 	}
 
 	for _, tc := range tests {

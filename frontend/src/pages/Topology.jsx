@@ -8,8 +8,10 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { buildTopologyView, formatAge } from '../components/topologyGraph.js';
 import TopologyMap from '../components/TopologyMap.jsx';
+import { useGroupKey } from '../hooks/useGroupKey.js';
 import { useMeshStatus } from '../hooks/useMeshStatus.js';
 import { useMeshTopology } from '../hooks/useMeshTopology.js';
+import { groupTitle, isOutsideGroup } from '../utils/groupKey.js';
 import './Topology.css';
 
 // Aligned with the backend BatctlSnapshotter / DeltaTracker 5s cadence —
@@ -70,6 +72,7 @@ function roleLabelForHost(host, meshData) {
 export default function TopologyPage() {
   const meshData = useMeshStatus(POLL_INTERVAL);
   const meshTopology = useMeshTopology(POLL_INTERVAL);
+  const group = useGroupKey(POLL_INTERVAL);
   const topology = meshTopology?.topology ?? null;
   const delta = meshTopology?.delta ?? null;
 
@@ -122,6 +125,15 @@ export default function TopologyPage() {
     return host ? { kind: 'host', host } : null;
   }, [selectedId, hostById]);
 
+  // With the group running, alfred only reaches members, so hosts without
+  // any record are radios on the shared mesh outside this group.
+  const groupView = Boolean(group?.enabled);
+  const outsideCount = useMemo(
+    () => (groupView ? hosts.filter(isOutsideGroup).length : 0),
+    [groupView, hosts],
+  );
+  const insideCount = hosts.length - outsideCount;
+
   const handleFit = useCallback(() => setFitSignal((n) => n + 1), []);
   const handleToggleMyPaths = useCallback(() => setMyPathsOn((v) => !v), []);
 
@@ -153,6 +165,9 @@ export default function TopologyPage() {
           )}
           {algorithm && (
             <span className="lat-chip"><span className="dot" /> {algorithm}</span>
+          )}
+          {groupView && (
+            <span className="lat-chip ok"><span className="dot" /> GROUP {groupTitle(group)}</span>
           )}
         </div>
       </div>
@@ -186,6 +201,7 @@ export default function TopologyPage() {
           selectedId={selectedId}
           fitSignal={fitSignal}
           myPathsOverlay={myPathsOn}
+          groupView={groupView}
         />
         <div className="topology-side">
           <div className="lat-panel">
@@ -198,6 +214,18 @@ export default function TopologyPage() {
               <span className="k"><span className="dot-i" style={{ background: 'var(--accent)' }} />Mesh host</span>
               <span className="v accent">{hostCount} host{hostCount === 1 ? '' : 's'}</span>
             </div>
+            {groupView && (
+              <>
+                <div className="kv">
+                  <span className="k"><span className="dot-i ok" />In group</span>
+                  <span className="v ok">{insideCount}</span>
+                </div>
+                <div className="kv" title="Radios on the shared mesh that are not in this node's group">
+                  <span className="k"><span className="dot-i hollow" />Not in group</span>
+                  <span className="v muted">{outsideCount}</span>
+                </div>
+              </>
+            )}
             <div className="kv">
               <span className="k"><span className="dot-i warn" />Remote mesh</span>
               <span className={`v${remoteSegmentCount > 0 ? ' warn' : ''}`}>{remoteSegmentCount}</span>
@@ -251,6 +279,7 @@ export default function TopologyPage() {
                 hostById={hostById}
                 edges={edgesByHost.get(selected.host.id) || []}
                 algorithm={algorithm}
+                group={groupView ? group : null}
               />
             )}
           </div>
@@ -332,8 +361,9 @@ function GossipCoverageBadge({ coverage }) {
   );
 }
 
-function HostInspector({ host, meshData, ipByHostname, hostById, edges, algorithm }) {
+function HostInspector({ host, meshData, ipByHostname, hostById, edges, algorithm, group }) {
   const role = roleLabelForHost(host, meshData);
+  const outside = group ? isOutsideGroup(host) : false;
   const ip = ipByHostname.get((host.baseHostname || '').toLowerCase()) || '—';
   const isRemote = isRemoteSegmentId(host.segmentId);
   const segmentLabel = isRemote ? 'REMOTE' : 'LOCAL';
@@ -361,6 +391,12 @@ function HostInspector({ host, meshData, ipByHostname, hostById, edges, algorith
         <span className="k">Segment</span>
         <span className="v">{segmentLabel}</span>
       </div>
+      {group && (
+        <div className="kv">
+          <span className="k">Group</span>
+          <span className={outside ? 'v muted' : 'v ok'}>{outside ? 'NOT IN GROUP' : group.name}</span>
+        </div>
+      )}
       <div className="kv">
         <span className="k">Hops</span>
         <span className="v">{host.hops < 99 ? host.hops : '—'}</span>

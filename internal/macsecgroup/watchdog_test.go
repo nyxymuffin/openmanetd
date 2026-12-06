@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// macsecStuck is `ip macsec show macsec-grp1` on key server a after the
+// macsecStuck is `ip macsec show` on key leader a after the
 // failed T5 merge in the MKA namespace emulation: the rejoined member's
 // channel (…030001) has no receive SA. Key identifiers are elided.
 const macsecStuck = `5: macsec-grp1: protect on validate strict sc on sa on encrypt on send_sci on end_station off scb off replay on window 0
@@ -55,72 +55,74 @@ func newWatchEnv(t *testing.T) *testEnv {
 	t.Helper()
 
 	env := newTestManager(t)
-	_, err := env.mgr.Generate(context.Background(), "Blue", 1, nil, true)
+	_, err := env.mgr.Generate(context.Background(), "Blue", nil, true, false)
 	require.NoError(t, err)
 
 	return env
 }
 
-// pass advances the clock by d and runs one watchdog pass.
-func pass(env *testEnv, states map[int]*macsecgroup.WatchState, d time.Duration, restarts *[]int) {
+// pass advances the clock by d and runs one watchdog pass, counting
+// successful restarts.
+func pass(env *testEnv, st *macsecgroup.WatchState, d time.Duration, restarts *int) {
 	env.clock.advance(d)
-	env.mgr.CheckStuck(context.Background(), states, func(n int, err error) {
+	env.mgr.CheckStuck(context.Background(), st, func(err error) {
 		if err == nil {
-			*restarts = append(*restarts, n)
+			*restarts++
 		}
 	})
 }
 
 func TestCheckStuck_restartsKeyServerAfterGrace(t *testing.T) {
 	env := newWatchEnv(t)
-	env.sys.setStatus(1, statusKeyServer)
-	env.sys.setMACsec("macsec-grp1", macsecStuck)
+	env.sys.setStatus(statusKeyServer)
+	env.sys.setMACsec("macsec-grp", macsecStuck)
 
-	states := map[int]*macsecgroup.WatchState{}
+	var st macsecgroup.WatchState
 
-	var restarts []int
+	var restarts int
 
-	pass(env, states, 0, &restarts)
-	pass(env, states, 15*time.Second, &restarts)
-	assert.Empty(t, restarts, "not before 20 s")
+	pass(env, &st, 0, &restarts)
+	pass(env, &st, 15*time.Second, &restarts)
+	assert.Zero(t, restarts, "not before 20 s")
 
 	before := len(env.reload.list())
-	pass(env, states, 10*time.Second, &restarts)
-	assert.Equal(t, []int{1}, restarts)
+	pass(env, &st, 10*time.Second, &restarts)
+	assert.Equal(t, 1, restarts)
 
 	calls := env.sys.callLog()
-	assert.Equal(t, "remove conf 1", calls[len(calls)-2])
-	assert.Equal(t, "write conf 1", calls[len(calls)-1])
+	assert.Equal(t, "remove conf grp", calls[len(calls)-2])
+	assert.Equal(t, "write conf grp", calls[len(calls)-1])
+	assert.Equal(t, blueVLAN, env.sys.iface, "restarted on the group VLAN")
 	assert.Equal(t, []string{"openmanet-macsec", "openmanet-macsec"}, env.reload.list()[before:],
 		"only the supplicant restarts, not network or firewall")
-	assert.True(t, env.sys.hasLink("macsec-grp1"), "the link stays")
+	assert.True(t, env.sys.hasLink("macsec-grp"), "the link stays")
 }
 
 func TestCheckStuck_backoffBetweenRestarts(t *testing.T) {
 	env := newWatchEnv(t)
-	env.sys.setStatus(1, statusKeyServer)
-	env.sys.setMACsec("macsec-grp1", macsecStuck)
+	env.sys.setStatus(statusKeyServer)
+	env.sys.setMACsec("macsec-grp", macsecStuck)
 
-	states := map[int]*macsecgroup.WatchState{}
+	var st macsecgroup.WatchState
 
-	var restarts []int
+	var restarts int
 
-	pass(env, states, 0, &restarts)
-	pass(env, states, 25*time.Second, &restarts)
-	require.Len(t, restarts, 1)
+	pass(env, &st, 0, &restarts)
+	pass(env, &st, 25*time.Second, &restarts)
+	require.Equal(t, 1, restarts)
 
 	// Still stuck: the next restart waits for the 30 s backoff.
 	for range 5 {
-		pass(env, states, 5*time.Second, &restarts)
+		pass(env, &st, 5*time.Second, &restarts)
 	}
 
-	assert.Len(t, restarts, 1, "within backoff")
+	assert.Equal(t, 1, restarts, "within backoff")
 
 	for range 2 {
-		pass(env, states, 5*time.Second, &restarts)
+		pass(env, &st, 5*time.Second, &restarts)
 	}
 
-	assert.Len(t, restarts, 2, "after backoff")
+	assert.Equal(t, 2, restarts, "after backoff")
 }
 
 func TestCheckStuck_leavesHealthyAndNonKeyServersAlone(t *testing.T) {
@@ -138,61 +140,61 @@ func TestCheckStuck_leavesHealthyAndNonKeyServersAlone(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newWatchEnv(t)
-			env.sys.setStatus(1, tc.status)
-			env.sys.setMACsec("macsec-grp1", tc.macsec)
+			env.sys.setStatus(tc.status)
+			env.sys.setMACsec("macsec-grp", tc.macsec)
 
-			states := map[int]*macsecgroup.WatchState{}
+			var st macsecgroup.WatchState
 
-			var restarts []int
+			var restarts int
 
 			for range 10 {
-				pass(env, states, 10*time.Second, &restarts)
+				pass(env, &st, 10*time.Second, &restarts)
 			}
 
-			assert.Empty(t, restarts)
+			assert.Zero(t, restarts)
 		})
 	}
 }
 
 func TestCheckStuck_recoveryResetsTimer(t *testing.T) {
 	env := newWatchEnv(t)
-	env.sys.setStatus(1, statusKeyServer)
-	env.sys.setMACsec("macsec-grp1", macsecStuck)
+	env.sys.setStatus(statusKeyServer)
+	env.sys.setMACsec("macsec-grp", macsecStuck)
 
-	states := map[int]*macsecgroup.WatchState{}
+	var st macsecgroup.WatchState
 
-	var restarts []int
+	var restarts int
 
-	pass(env, states, 0, &restarts)
-	pass(env, states, 15*time.Second, &restarts)
+	pass(env, &st, 0, &restarts)
+	pass(env, &st, 15*time.Second, &restarts)
 
 	// A normal key change finishes in time.
-	env.sys.setMACsec("macsec-grp1", macsecHealthy)
-	pass(env, states, 5*time.Second, &restarts)
+	env.sys.setMACsec("macsec-grp", macsecHealthy)
+	pass(env, &st, 5*time.Second, &restarts)
 
-	env.sys.setMACsec("macsec-grp1", macsecStuck)
-	pass(env, states, 5*time.Second, &restarts)
-	pass(env, states, 15*time.Second, &restarts)
-	assert.Empty(t, restarts, "the 20 s window restarted when keys came back")
+	env.sys.setMACsec("macsec-grp", macsecStuck)
+	pass(env, &st, 5*time.Second, &restarts)
+	pass(env, &st, 15*time.Second, &restarts)
+	assert.Zero(t, restarts, "the 20 s window restarted when keys came back")
 }
 
-func TestCheckStuck_skipsDisabledGroups(t *testing.T) {
+func TestCheckStuck_skipsDisabledGroup(t *testing.T) {
 	env := newWatchEnv(t)
-	env.sys.setStatus(1, statusKeyServer)
-	env.sys.setMACsec("macsec-grp1", macsecStuck)
+	env.sys.setStatus(statusKeyServer)
+	env.sys.setMACsec("macsec-grp", macsecStuck)
 
-	_, err := env.mgr.SetEnabled(context.Background(), 1, false)
+	_, err := env.mgr.SetEnabled(context.Background(), false)
 	require.NoError(t, err)
 
-	states := map[int]*macsecgroup.WatchState{}
+	var st macsecgroup.WatchState
 
-	var restarts []int
+	var restarts int
 
 	for range 10 {
-		pass(env, states, 10*time.Second, &restarts)
+		pass(env, &st, 10*time.Second, &restarts)
 	}
 
-	assert.Empty(t, restarts)
+	assert.Zero(t, restarts)
 }
 
 // statusMemberPotential is member b in the second merge failure seen in
@@ -207,16 +209,32 @@ potential_peers=6
 
 func TestCheckStuck_restartsMemberWithPotentialPeers(t *testing.T) {
 	env := newWatchEnv(t)
-	env.sys.setStatus(1, statusMemberPotential)
-	env.sys.setMACsec("macsec-grp1", macsecHealthy)
+	env.sys.setStatus(statusMemberPotential)
+	env.sys.setMACsec("macsec-grp", macsecHealthy)
 
-	states := map[int]*macsecgroup.WatchState{}
+	var st macsecgroup.WatchState
 
-	var restarts []int
+	var restarts int
 
-	pass(env, states, 0, &restarts)
-	pass(env, states, 25*time.Second, &restarts)
-	assert.Equal(t, []int{1}, restarts)
+	pass(env, &st, 0, &restarts)
+	pass(env, &st, 25*time.Second, &restarts)
+	assert.Equal(t, 1, restarts)
+}
+
+func TestCheckStuck_noGroup(t *testing.T) {
+	env := newTestManager(t)
+
+	var (
+		st       macsecgroup.WatchState
+		restarts int
+	)
+
+	for range 10 {
+		pass(env, &st, 10*time.Second, &restarts)
+	}
+
+	assert.Zero(t, restarts)
+	assert.Empty(t, env.reload.list())
 }
 
 func TestParseStatus_potentialPeers(t *testing.T) {

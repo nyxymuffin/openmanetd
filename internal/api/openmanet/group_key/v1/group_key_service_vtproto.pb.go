@@ -30,34 +30,33 @@ const _ = grpc.SupportPackageIsVersion7
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type GroupKeyServiceClient interface {
 	// GenerateGroupKey creates a new group from the kernel RNG and stores
-	// it. CodeAlreadyExists when group_number is in use on this node.
+	// it. CodeFailedPrecondition when a group is stored and
+	// replace_existing is not set.
 	GenerateGroupKey(ctx context.Context, in *GenerateGroupKeyRequest, opts ...grpc.CallOption) (*GenerateGroupKeyResponse, error)
-	// ListGroupKeys returns every stored group with live status and no
-	// secrets.
-	ListGroupKeys(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListGroupKeysResponse, error)
-	// ExportGroupKey renders one group as a QR code and text.
-	// CodeNotFound when group_number is not stored.
-	ExportGroupKey(ctx context.Context, in *ExportGroupKeyRequest, opts ...grpc.CallOption) (*ExportGroupKeyResponse, error)
+	// GetGroupKey returns the stored group with live status and no secret.
+	GetGroupKey(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*GetGroupKeyResponse, error)
+	// ExportGroupKey renders the stored group as a QR code and text.
+	// CodeNotFound when no group is stored.
+	ExportGroupKey(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ExportGroupKeyResponse, error)
 	// ApplyGroupKey stores the group in a scanned payload. Checks run in
 	// order, first match wins:
-	//  1. CKN stored under another group_number: CodeAlreadyExists.
-	//  2. Same CKN at group_number, different CAK or cipher_suite:
+	//  1. Same CKN stored, different name, CAK or cipher_suite:
 	//     CodeInvalidArgument, whatever replace_existing says.
-	//  3. Same CKN, CAK and cipher_suite: no key change; starts the group
-	//     when enable is set.
-	//  4. Different CKN at group_number without replace_existing:
+	//  2. Same CKN, name, CAK and cipher_suite: no key change; starts the
+	//     group when enable is set.
+	//  3. Another group stored, replace_existing not set:
 	//     CodeFailedPrecondition.
-	//  5. Different CKN with replace_existing: the old group is stopped
-	//     and erased; the new one starts if enable is set or the old one
-	//     was running.
-	//  6. Nothing at group_number: stored, started if enable is set.
+	//  4. Another group stored, replace_existing set: the old group is
+	//     stopped and erased; the new one starts if enable is set or the
+	//     old one was running.
+	//  5. Nothing stored: stored, started if enable is set.
 	ApplyGroupKey(ctx context.Context, in *ApplyGroupKeyRequest, opts ...grpc.CallOption) (*ApplyGroupKeyResponse, error)
 	// SetGroupKeyEnabled starts or stops the group on this node.
-	// CodeNotFound when group_number is not stored.
+	// CodeNotFound when no group is stored.
 	SetGroupKeyEnabled(ctx context.Context, in *SetGroupKeyEnabledRequest, opts ...grpc.CallOption) (*SetGroupKeyEnabledResponse, error)
 	// DeleteGroupKey stops the group and erases its key from this node.
-	// CodeNotFound when group_number is not stored.
-	DeleteGroupKey(ctx context.Context, in *DeleteGroupKeyRequest, opts ...grpc.CallOption) (*DeleteGroupKeyResponse, error)
+	// CodeNotFound when no group is stored.
+	DeleteGroupKey(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*DeleteGroupKeyResponse, error)
 }
 
 type groupKeyServiceClient struct {
@@ -77,16 +76,16 @@ func (c *groupKeyServiceClient) GenerateGroupKey(ctx context.Context, in *Genera
 	return out, nil
 }
 
-func (c *groupKeyServiceClient) ListGroupKeys(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListGroupKeysResponse, error) {
-	out := new(ListGroupKeysResponse)
-	err := c.cc.Invoke(ctx, "/openmanet.group_key.v1.GroupKeyService/ListGroupKeys", in, out, opts...)
+func (c *groupKeyServiceClient) GetGroupKey(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*GetGroupKeyResponse, error) {
+	out := new(GetGroupKeyResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.group_key.v1.GroupKeyService/GetGroupKey", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *groupKeyServiceClient) ExportGroupKey(ctx context.Context, in *ExportGroupKeyRequest, opts ...grpc.CallOption) (*ExportGroupKeyResponse, error) {
+func (c *groupKeyServiceClient) ExportGroupKey(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ExportGroupKeyResponse, error) {
 	out := new(ExportGroupKeyResponse)
 	err := c.cc.Invoke(ctx, "/openmanet.group_key.v1.GroupKeyService/ExportGroupKey", in, out, opts...)
 	if err != nil {
@@ -113,7 +112,7 @@ func (c *groupKeyServiceClient) SetGroupKeyEnabled(ctx context.Context, in *SetG
 	return out, nil
 }
 
-func (c *groupKeyServiceClient) DeleteGroupKey(ctx context.Context, in *DeleteGroupKeyRequest, opts ...grpc.CallOption) (*DeleteGroupKeyResponse, error) {
+func (c *groupKeyServiceClient) DeleteGroupKey(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*DeleteGroupKeyResponse, error) {
 	out := new(DeleteGroupKeyResponse)
 	err := c.cc.Invoke(ctx, "/openmanet.group_key.v1.GroupKeyService/DeleteGroupKey", in, out, opts...)
 	if err != nil {
@@ -127,34 +126,33 @@ func (c *groupKeyServiceClient) DeleteGroupKey(ctx context.Context, in *DeleteGr
 // for forward compatibility
 type GroupKeyServiceServer interface {
 	// GenerateGroupKey creates a new group from the kernel RNG and stores
-	// it. CodeAlreadyExists when group_number is in use on this node.
+	// it. CodeFailedPrecondition when a group is stored and
+	// replace_existing is not set.
 	GenerateGroupKey(context.Context, *GenerateGroupKeyRequest) (*GenerateGroupKeyResponse, error)
-	// ListGroupKeys returns every stored group with live status and no
-	// secrets.
-	ListGroupKeys(context.Context, *emptypb.Empty) (*ListGroupKeysResponse, error)
-	// ExportGroupKey renders one group as a QR code and text.
-	// CodeNotFound when group_number is not stored.
-	ExportGroupKey(context.Context, *ExportGroupKeyRequest) (*ExportGroupKeyResponse, error)
+	// GetGroupKey returns the stored group with live status and no secret.
+	GetGroupKey(context.Context, *emptypb.Empty) (*GetGroupKeyResponse, error)
+	// ExportGroupKey renders the stored group as a QR code and text.
+	// CodeNotFound when no group is stored.
+	ExportGroupKey(context.Context, *emptypb.Empty) (*ExportGroupKeyResponse, error)
 	// ApplyGroupKey stores the group in a scanned payload. Checks run in
 	// order, first match wins:
-	//  1. CKN stored under another group_number: CodeAlreadyExists.
-	//  2. Same CKN at group_number, different CAK or cipher_suite:
+	//  1. Same CKN stored, different name, CAK or cipher_suite:
 	//     CodeInvalidArgument, whatever replace_existing says.
-	//  3. Same CKN, CAK and cipher_suite: no key change; starts the group
-	//     when enable is set.
-	//  4. Different CKN at group_number without replace_existing:
+	//  2. Same CKN, name, CAK and cipher_suite: no key change; starts the
+	//     group when enable is set.
+	//  3. Another group stored, replace_existing not set:
 	//     CodeFailedPrecondition.
-	//  5. Different CKN with replace_existing: the old group is stopped
-	//     and erased; the new one starts if enable is set or the old one
-	//     was running.
-	//  6. Nothing at group_number: stored, started if enable is set.
+	//  4. Another group stored, replace_existing set: the old group is
+	//     stopped and erased; the new one starts if enable is set or the
+	//     old one was running.
+	//  5. Nothing stored: stored, started if enable is set.
 	ApplyGroupKey(context.Context, *ApplyGroupKeyRequest) (*ApplyGroupKeyResponse, error)
 	// SetGroupKeyEnabled starts or stops the group on this node.
-	// CodeNotFound when group_number is not stored.
+	// CodeNotFound when no group is stored.
 	SetGroupKeyEnabled(context.Context, *SetGroupKeyEnabledRequest) (*SetGroupKeyEnabledResponse, error)
 	// DeleteGroupKey stops the group and erases its key from this node.
-	// CodeNotFound when group_number is not stored.
-	DeleteGroupKey(context.Context, *DeleteGroupKeyRequest) (*DeleteGroupKeyResponse, error)
+	// CodeNotFound when no group is stored.
+	DeleteGroupKey(context.Context, *emptypb.Empty) (*DeleteGroupKeyResponse, error)
 	mustEmbedUnimplementedGroupKeyServiceServer()
 }
 
@@ -165,10 +163,10 @@ type UnimplementedGroupKeyServiceServer struct {
 func (UnimplementedGroupKeyServiceServer) GenerateGroupKey(context.Context, *GenerateGroupKeyRequest) (*GenerateGroupKeyResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GenerateGroupKey not implemented")
 }
-func (UnimplementedGroupKeyServiceServer) ListGroupKeys(context.Context, *emptypb.Empty) (*ListGroupKeysResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListGroupKeys not implemented")
+func (UnimplementedGroupKeyServiceServer) GetGroupKey(context.Context, *emptypb.Empty) (*GetGroupKeyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetGroupKey not implemented")
 }
-func (UnimplementedGroupKeyServiceServer) ExportGroupKey(context.Context, *ExportGroupKeyRequest) (*ExportGroupKeyResponse, error) {
+func (UnimplementedGroupKeyServiceServer) ExportGroupKey(context.Context, *emptypb.Empty) (*ExportGroupKeyResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExportGroupKey not implemented")
 }
 func (UnimplementedGroupKeyServiceServer) ApplyGroupKey(context.Context, *ApplyGroupKeyRequest) (*ApplyGroupKeyResponse, error) {
@@ -177,7 +175,7 @@ func (UnimplementedGroupKeyServiceServer) ApplyGroupKey(context.Context, *ApplyG
 func (UnimplementedGroupKeyServiceServer) SetGroupKeyEnabled(context.Context, *SetGroupKeyEnabledRequest) (*SetGroupKeyEnabledResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetGroupKeyEnabled not implemented")
 }
-func (UnimplementedGroupKeyServiceServer) DeleteGroupKey(context.Context, *DeleteGroupKeyRequest) (*DeleteGroupKeyResponse, error) {
+func (UnimplementedGroupKeyServiceServer) DeleteGroupKey(context.Context, *emptypb.Empty) (*DeleteGroupKeyResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DeleteGroupKey not implemented")
 }
 func (UnimplementedGroupKeyServiceServer) mustEmbedUnimplementedGroupKeyServiceServer() {}
@@ -211,26 +209,26 @@ func _GroupKeyService_GenerateGroupKey_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
-func _GroupKeyService_ListGroupKeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+func _GroupKeyService_GetGroupKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(GroupKeyServiceServer).ListGroupKeys(ctx, in)
+		return srv.(GroupKeyServiceServer).GetGroupKey(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: "/openmanet.group_key.v1.GroupKeyService/ListGroupKeys",
+		FullMethod: "/openmanet.group_key.v1.GroupKeyService/GetGroupKey",
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(GroupKeyServiceServer).ListGroupKeys(ctx, req.(*emptypb.Empty))
+		return srv.(GroupKeyServiceServer).GetGroupKey(ctx, req.(*emptypb.Empty))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _GroupKeyService_ExportGroupKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ExportGroupKeyRequest)
+	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -242,7 +240,7 @@ func _GroupKeyService_ExportGroupKey_Handler(srv interface{}, ctx context.Contex
 		FullMethod: "/openmanet.group_key.v1.GroupKeyService/ExportGroupKey",
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(GroupKeyServiceServer).ExportGroupKey(ctx, req.(*ExportGroupKeyRequest))
+		return srv.(GroupKeyServiceServer).ExportGroupKey(ctx, req.(*emptypb.Empty))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -284,7 +282,7 @@ func _GroupKeyService_SetGroupKeyEnabled_Handler(srv interface{}, ctx context.Co
 }
 
 func _GroupKeyService_DeleteGroupKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DeleteGroupKeyRequest)
+	in := new(emptypb.Empty)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -296,7 +294,7 @@ func _GroupKeyService_DeleteGroupKey_Handler(srv interface{}, ctx context.Contex
 		FullMethod: "/openmanet.group_key.v1.GroupKeyService/DeleteGroupKey",
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(GroupKeyServiceServer).DeleteGroupKey(ctx, req.(*DeleteGroupKeyRequest))
+		return srv.(GroupKeyServiceServer).DeleteGroupKey(ctx, req.(*emptypb.Empty))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -313,8 +311,8 @@ var GroupKeyService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _GroupKeyService_GenerateGroupKey_Handler,
 		},
 		{
-			MethodName: "ListGroupKeys",
-			Handler:    _GroupKeyService_ListGroupKeys_Handler,
+			MethodName: "GetGroupKey",
+			Handler:    _GroupKeyService_GetGroupKey_Handler,
 		},
 		{
 			MethodName: "ExportGroupKey",

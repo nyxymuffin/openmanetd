@@ -144,11 +144,10 @@ func (GroupKeyState) EnumDescriptor() ([]byte, []int) {
 // member must agree on. It is the only message that carries the CAK.
 type GroupKeyMaterial struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Display name shown in the UI. Printable ASCII.
+	// Group name, printable ASCII, compared byte for byte. Every member
+	// derives the group ID, VLAN, MACsec port and subnet from it (see
+	// GroupKey), so it travels in the payload and cannot be edited.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// 1-based group number, shared by every member. It is used as
-	// macsec_port, in the bridge name br-grpN and to pick the subnet.
-	GroupNumber uint32 `protobuf:"varint,2,opt,name=group_number,json=groupNumber,proto3" json:"group_number,omitempty"`
 	// CAK name: 16 bytes from the kernel RNG. Not secret; MKA sends it in
 	// the clear in every MKPDU.
 	Ckn []byte `protobuf:"bytes,3,opt,name=ckn,proto3" json:"ckn,omitempty"`
@@ -201,13 +200,6 @@ func (x *GroupKeyMaterial) GetName() string {
 	return ""
 }
 
-func (x *GroupKeyMaterial) GetGroupNumber() uint32 {
-	if x != nil {
-		return x.GroupNumber
-	}
-	return 0
-}
-
 func (x *GroupKeyMaterial) GetCkn() []byte {
 	if x != nil {
 		return x.Ckn
@@ -238,7 +230,8 @@ func (x *GroupKeyMaterial) GetCreatedAt() *timestamppb.Timestamp {
 
 // GroupKeyPayload is the content of a "share group key" QR code:
 // serialized as binary protobuf, base64url-encoded without padding and
-// prefixed with "OPENMANETGK1:". The prefix is the format version. It is
+// prefixed with "OPENMANETGK2:". The prefix is the format version;
+// GK1 codes (with group numbers) are rejected. It is
 // never embedded in MeshJoinPayload.
 type GroupKeyPayload struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -307,7 +300,7 @@ type GroupKeyStatus struct {
 	KeyServerMac string `protobuf:"bytes,4,opt,name=key_server_mac,json=keyServerMac,proto3" json:"key_server_mac,omitempty"`
 	// MACsec net device name.
 	InterfaceName string `protobuf:"bytes,5,opt,name=interface_name,json=interfaceName,proto3" json:"interface_name,omitempty"`
-	// Group bridge, br-grpN.
+	// Group bridge.
 	BridgeName string `protobuf:"bytes,6,opt,name=bridge_name,json=bridgeName,proto3" json:"bridge_name,omitempty"`
 	// Human-readable reason, set when state is FAILED.
 	Detail        string `protobuf:"bytes,7,opt,name=detail,proto3" json:"detail,omitempty"`
@@ -394,12 +387,11 @@ func (x *GroupKeyStatus) GetDetail() string {
 	return ""
 }
 
-// GroupKey describes one stored group without its secret.
+// GroupKey describes the stored group without its secret.
 type GroupKey struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Name        string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	GroupNumber uint32                 `protobuf:"varint,2,opt,name=group_number,json=groupNumber,proto3" json:"group_number,omitempty"`
-	Ckn         []byte                 `protobuf:"bytes,3,opt,name=ckn,proto3" json:"ckn,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Ckn   []byte                 `protobuf:"bytes,3,opt,name=ckn,proto3" json:"ckn,omitempty"`
 	// First 8 lowercase hex characters of
 	// SHA-256("openmanet-gk-fp:" || CAK). Two operators compare it to
 	// confirm they hold the same key without showing the key.
@@ -408,8 +400,16 @@ type GroupKey struct {
 	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	Enabled        bool                   `protobuf:"varint,7,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Status         *GroupKeyStatus        `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Short group ID shown next to the name: the first 4 uppercase hex
+	// characters of SHA-256("openmanet-group-id:" || name). Two groups
+	// with the same name share it; their keys still keep them apart.
+	GroupId string `protobuf:"bytes,9,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	// 802.1Q VLAN on bat0 that carries the group, derived from name.
+	VlanId uint32 `protobuf:"varint,10,opt,name=vlan_id,json=vlanId,proto3" json:"vlan_id,omitempty"`
+	// The group's IPv4 subnet in CIDR form, derived from name.
+	Subnet        string `protobuf:"bytes,11,opt,name=subnet,proto3" json:"subnet,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GroupKey) Reset() {
@@ -447,13 +447,6 @@ func (x *GroupKey) GetName() string {
 		return x.Name
 	}
 	return ""
-}
-
-func (x *GroupKey) GetGroupNumber() uint32 {
-	if x != nil {
-		return x.GroupNumber
-	}
-	return 0
 }
 
 func (x *GroupKey) GetCkn() []byte {
@@ -498,17 +491,40 @@ func (x *GroupKey) GetStatus() *GroupKeyStatus {
 	return nil
 }
 
+func (x *GroupKey) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *GroupKey) GetVlanId() uint32 {
+	if x != nil {
+		return x.VlanId
+	}
+	return 0
+}
+
+func (x *GroupKey) GetSubnet() string {
+	if x != nil {
+		return x.Subnet
+	}
+	return ""
+}
+
 // GenerateGroupKeyRequest creates a new group on this node.
 type GenerateGroupKeyRequest struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Name        string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	GroupNumber uint32                 `protobuf:"varint,2,opt,name=group_number,json=groupNumber,proto3" json:"group_number,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// UNSPECIFIED selects the node's default suite.
 	CipherSuite MacsecCipherSuite `protobuf:"varint,3,opt,name=cipher_suite,json=cipherSuite,proto3,enum=openmanet.group_key.v1.MacsecCipherSuite" json:"cipher_suite,omitempty"`
 	// Start the group immediately after storing it.
-	Enable        bool `protobuf:"varint,4,opt,name=enable,proto3" json:"enable,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Enable bool `protobuf:"varint,4,opt,name=enable,proto3" json:"enable,omitempty"`
+	// Replace the group this node already holds. Without it, generating
+	// while a group is stored is CodeFailedPrecondition.
+	ReplaceExisting bool `protobuf:"varint,5,opt,name=replace_existing,json=replaceExisting,proto3" json:"replace_existing,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GenerateGroupKeyRequest) Reset() {
@@ -548,13 +564,6 @@ func (x *GenerateGroupKeyRequest) GetName() string {
 	return ""
 }
 
-func (x *GenerateGroupKeyRequest) GetGroupNumber() uint32 {
-	if x != nil {
-		return x.GroupNumber
-	}
-	return 0
-}
-
 func (x *GenerateGroupKeyRequest) GetCipherSuite() MacsecCipherSuite {
 	if x != nil {
 		return x.CipherSuite
@@ -565,6 +574,13 @@ func (x *GenerateGroupKeyRequest) GetCipherSuite() MacsecCipherSuite {
 func (x *GenerateGroupKeyRequest) GetEnable() bool {
 	if x != nil {
 		return x.Enable
+	}
+	return false
+}
+
+func (x *GenerateGroupKeyRequest) GetReplaceExisting() bool {
+	if x != nil {
+		return x.ReplaceExisting
 	}
 	return false
 }
@@ -613,28 +629,28 @@ func (x *GenerateGroupKeyResponse) GetGroup() *GroupKey {
 	return nil
 }
 
-type ListGroupKeysResponse struct {
+type GetGroupKeyResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Sorted by group_number.
-	Groups        []*GroupKey `protobuf:"bytes,1,rep,name=groups,proto3" json:"groups,omitempty"`
+	// Unset when this node holds no group.
+	Group         *GroupKey `protobuf:"bytes,1,opt,name=group,proto3" json:"group,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ListGroupKeysResponse) Reset() {
-	*x = ListGroupKeysResponse{}
+func (x *GetGroupKeyResponse) Reset() {
+	*x = GetGroupKeyResponse{}
 	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ListGroupKeysResponse) String() string {
+func (x *GetGroupKeyResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ListGroupKeysResponse) ProtoMessage() {}
+func (*GetGroupKeyResponse) ProtoMessage() {}
 
-func (x *ListGroupKeysResponse) ProtoReflect() protoreflect.Message {
+func (x *GetGroupKeyResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -646,60 +662,16 @@ func (x *ListGroupKeysResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ListGroupKeysResponse.ProtoReflect.Descriptor instead.
-func (*ListGroupKeysResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use GetGroupKeyResponse.ProtoReflect.Descriptor instead.
+func (*GetGroupKeyResponse) Descriptor() ([]byte, []int) {
 	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *ListGroupKeysResponse) GetGroups() []*GroupKey {
+func (x *GetGroupKeyResponse) GetGroup() *GroupKey {
 	if x != nil {
-		return x.Groups
+		return x.Group
 	}
 	return nil
-}
-
-type ExportGroupKeyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	GroupNumber   uint32                 `protobuf:"varint,1,opt,name=group_number,json=groupNumber,proto3" json:"group_number,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ExportGroupKeyRequest) Reset() {
-	*x = ExportGroupKeyRequest{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExportGroupKeyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExportGroupKeyRequest) ProtoMessage() {}
-
-func (x *ExportGroupKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExportGroupKeyRequest.ProtoReflect.Descriptor instead.
-func (*ExportGroupKeyRequest) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *ExportGroupKeyRequest) GetGroupNumber() uint32 {
-	if x != nil {
-		return x.GroupNumber
-	}
-	return 0
 }
 
 // ExportGroupKeyResponse carries the payload three ways, like
@@ -707,7 +679,7 @@ func (x *ExportGroupKeyRequest) GetGroupNumber() uint32 {
 type ExportGroupKeyResponse struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Payload *GroupKeyPayload       `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
-	// Exact QR content: "OPENMANETGK1:" + base64url(payload).
+	// Exact QR content: "OPENMANETGK2:" + base64url(payload).
 	PayloadText string `protobuf:"bytes,2,opt,name=payload_text,json=payloadText,proto3" json:"payload_text,omitempty"`
 	// The QR code as an SVG document: viewBox only (CSS sizes it),
 	// fill="currentColor", 4-module quiet zone included.
@@ -718,7 +690,7 @@ type ExportGroupKeyResponse struct {
 
 func (x *ExportGroupKeyResponse) Reset() {
 	*x = ExportGroupKeyResponse{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[8]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -730,7 +702,7 @@ func (x *ExportGroupKeyResponse) String() string {
 func (*ExportGroupKeyResponse) ProtoMessage() {}
 
 func (x *ExportGroupKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[8]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -743,7 +715,7 @@ func (x *ExportGroupKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportGroupKeyResponse.ProtoReflect.Descriptor instead.
 func (*ExportGroupKeyResponse) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{8}
+	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ExportGroupKeyResponse) GetPayload() *GroupKeyPayload {
@@ -773,8 +745,8 @@ type ApplyGroupKeyRequest struct {
 	Payload *GroupKeyPayload       `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
 	// Start the group after storing it. False never stops a running group.
 	Enable bool `protobuf:"varint,2,opt,name=enable,proto3" json:"enable,omitempty"`
-	// Replace a stored group with the same group_number but a different
-	// CKN (rotation). Without it that case is CodeFailedPrecondition.
+	// Replace the group this node holds when the payload is a different
+	// group (another CKN). Without it that case is CodeFailedPrecondition.
 	ReplaceExisting bool `protobuf:"varint,3,opt,name=replace_existing,json=replaceExisting,proto3" json:"replace_existing,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -782,7 +754,7 @@ type ApplyGroupKeyRequest struct {
 
 func (x *ApplyGroupKeyRequest) Reset() {
 	*x = ApplyGroupKeyRequest{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[9]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -794,7 +766,7 @@ func (x *ApplyGroupKeyRequest) String() string {
 func (*ApplyGroupKeyRequest) ProtoMessage() {}
 
 func (x *ApplyGroupKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[9]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -807,7 +779,7 @@ func (x *ApplyGroupKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyGroupKeyRequest.ProtoReflect.Descriptor instead.
 func (*ApplyGroupKeyRequest) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{9}
+	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ApplyGroupKeyRequest) GetPayload() *GroupKeyPayload {
@@ -840,7 +812,7 @@ type ApplyGroupKeyResponse struct {
 
 func (x *ApplyGroupKeyResponse) Reset() {
 	*x = ApplyGroupKeyResponse{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[10]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -852,7 +824,7 @@ func (x *ApplyGroupKeyResponse) String() string {
 func (*ApplyGroupKeyResponse) ProtoMessage() {}
 
 func (x *ApplyGroupKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[10]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -865,7 +837,7 @@ func (x *ApplyGroupKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyGroupKeyResponse.ProtoReflect.Descriptor instead.
 func (*ApplyGroupKeyResponse) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{10}
+	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ApplyGroupKeyResponse) GetGroup() *GroupKey {
@@ -877,7 +849,6 @@ func (x *ApplyGroupKeyResponse) GetGroup() *GroupKey {
 
 type SetGroupKeyEnabledRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	GroupNumber   uint32                 `protobuf:"varint,1,opt,name=group_number,json=groupNumber,proto3" json:"group_number,omitempty"`
 	Enabled       bool                   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -885,7 +856,7 @@ type SetGroupKeyEnabledRequest struct {
 
 func (x *SetGroupKeyEnabledRequest) Reset() {
 	*x = SetGroupKeyEnabledRequest{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[11]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -897,7 +868,7 @@ func (x *SetGroupKeyEnabledRequest) String() string {
 func (*SetGroupKeyEnabledRequest) ProtoMessage() {}
 
 func (x *SetGroupKeyEnabledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[11]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -910,14 +881,7 @@ func (x *SetGroupKeyEnabledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGroupKeyEnabledRequest.ProtoReflect.Descriptor instead.
 func (*SetGroupKeyEnabledRequest) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{11}
-}
-
-func (x *SetGroupKeyEnabledRequest) GetGroupNumber() uint32 {
-	if x != nil {
-		return x.GroupNumber
-	}
-	return 0
+	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SetGroupKeyEnabledRequest) GetEnabled() bool {
@@ -936,7 +900,7 @@ type SetGroupKeyEnabledResponse struct {
 
 func (x *SetGroupKeyEnabledResponse) Reset() {
 	*x = SetGroupKeyEnabledResponse{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[12]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -948,7 +912,7 @@ func (x *SetGroupKeyEnabledResponse) String() string {
 func (*SetGroupKeyEnabledResponse) ProtoMessage() {}
 
 func (x *SetGroupKeyEnabledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[12]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -961,7 +925,7 @@ func (x *SetGroupKeyEnabledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGroupKeyEnabledResponse.ProtoReflect.Descriptor instead.
 func (*SetGroupKeyEnabledResponse) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{12}
+	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SetGroupKeyEnabledResponse) GetGroup() *GroupKey {
@@ -969,50 +933,6 @@ func (x *SetGroupKeyEnabledResponse) GetGroup() *GroupKey {
 		return x.Group
 	}
 	return nil
-}
-
-type DeleteGroupKeyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	GroupNumber   uint32                 `protobuf:"varint,1,opt,name=group_number,json=groupNumber,proto3" json:"group_number,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DeleteGroupKeyRequest) Reset() {
-	*x = DeleteGroupKeyRequest{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DeleteGroupKeyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DeleteGroupKeyRequest) ProtoMessage() {}
-
-func (x *DeleteGroupKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DeleteGroupKeyRequest.ProtoReflect.Descriptor instead.
-func (*DeleteGroupKeyRequest) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *DeleteGroupKeyRequest) GetGroupNumber() uint32 {
-	if x != nil {
-		return x.GroupNumber
-	}
-	return 0
 }
 
 type DeleteGroupKeyResponse struct {
@@ -1023,7 +943,7 @@ type DeleteGroupKeyResponse struct {
 
 func (x *DeleteGroupKeyResponse) Reset() {
 	*x = DeleteGroupKeyResponse{}
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[14]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1035,7 +955,7 @@ func (x *DeleteGroupKeyResponse) String() string {
 func (*DeleteGroupKeyResponse) ProtoMessage() {}
 
 func (x *DeleteGroupKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[14]
+	mi := &file_openmanet_group_key_v1_group_key_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1048,23 +968,22 @@ func (x *DeleteGroupKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteGroupKeyResponse.ProtoReflect.Descriptor instead.
 func (*DeleteGroupKeyResponse) Descriptor() ([]byte, []int) {
-	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{14}
+	return file_openmanet_group_key_v1_group_key_proto_rawDescGZIP(), []int{12}
 }
 
 var File_openmanet_group_key_v1_group_key_proto protoreflect.FileDescriptor
 
 const file_openmanet_group_key_v1_group_key_proto_rawDesc = "" +
 	"\n" +
-	"&openmanet/group_key/v1/group_key.proto\x12\x16openmanet.group_key.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xba\x02\n" +
+	"&openmanet/group_key/v1/group_key.proto\x12\x16openmanet.group_key.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa0\x02\n" +
 	"\x10GroupKeyMaterial\x12-\n" +
-	"\x04name\x18\x01 \x01(\tB\x19\xbaH\x16r\x14\x10\x01\x18 2\x0e^[\\x20-\\x7e]+$R\x04name\x12,\n" +
-	"\fgroup_number\x18\x02 \x01(\rB\t\xbaH\x06*\x04\x18\b(\x01R\vgroupNumber\x12\x19\n" +
+	"\x04name\x18\x01 \x01(\tB\x19\xbaH\x16r\x14\x10\x01\x18 2\x0e^[\\x20-\\x7e]+$R\x04name\x12\x19\n" +
 	"\x03ckn\x18\x03 \x01(\fB\a\xbaH\x04z\x02h\x10R\x03ckn\x12\x19\n" +
 	"\x03cak\x18\x04 \x01(\fB\a\xbaH\x04z\x02h R\x03cak\x12X\n" +
 	"\fcipher_suite\x18\x05 \x01(\x0e2).openmanet.group_key.v1.MacsecCipherSuiteB\n" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\vcipherSuite\x129\n" +
 	"\n" +
-	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\x8b\x01\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAtJ\x04\b\x02\x10\x03R\fgroup_number\"\x8b\x01\n" +
 	"\x0fGroupKeyPayload\x120\n" +
 	"\x0fsource_hostname\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18?R\x0esourceHostname\x12F\n" +
 	"\x05group\x18\x02 \x01(\v2(.openmanet.group_key.v1.GroupKeyMaterialB\x06\xbaH\x03\xc8\x01\x01R\x05group\"\x96\x02\n" +
@@ -1077,28 +996,29 @@ const file_openmanet_group_key_v1_group_key_proto_rawDesc = "" +
 	"\x0einterface_name\x18\x05 \x01(\tR\rinterfaceName\x12\x1f\n" +
 	"\vbridge_name\x18\x06 \x01(\tR\n" +
 	"bridgeName\x12\x16\n" +
-	"\x06detail\x18\a \x01(\tR\x06detail\"\xdf\x02\n" +
+	"\x06detail\x18\a \x01(\tR\x06detail\"\x9c\x03\n" +
 	"\bGroupKey\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
-	"\fgroup_number\x18\x02 \x01(\rR\vgroupNumber\x12\x10\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03ckn\x18\x03 \x01(\fR\x03ckn\x12'\n" +
 	"\x0fkey_fingerprint\x18\x04 \x01(\tR\x0ekeyFingerprint\x12L\n" +
 	"\fcipher_suite\x18\x05 \x01(\x0e2).openmanet.group_key.v1.MacsecCipherSuiteR\vcipherSuite\x129\n" +
 	"\n" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x18\n" +
 	"\aenabled\x18\a \x01(\bR\aenabled\x12>\n" +
-	"\x06status\x18\b \x01(\v2&.openmanet.group_key.v1.GroupKeyStatusR\x06status\"\xe6\x01\n" +
+	"\x06status\x18\b \x01(\v2&.openmanet.group_key.v1.GroupKeyStatusR\x06status\x12\x19\n" +
+	"\bgroup_id\x18\t \x01(\tR\agroupId\x12\x17\n" +
+	"\avlan_id\x18\n" +
+	" \x01(\rR\x06vlanId\x12\x16\n" +
+	"\x06subnet\x18\v \x01(\tR\x06subnetJ\x04\b\x02\x10\x03R\fgroup_number\"\xf7\x01\n" +
 	"\x17GenerateGroupKeyRequest\x12-\n" +
-	"\x04name\x18\x01 \x01(\tB\x19\xbaH\x16r\x14\x10\x01\x18 2\x0e^[\\x20-\\x7e]+$R\x04name\x12,\n" +
-	"\fgroup_number\x18\x02 \x01(\rB\t\xbaH\x06*\x04\x18\b(\x01R\vgroupNumber\x12V\n" +
+	"\x04name\x18\x01 \x01(\tB\x19\xbaH\x16r\x14\x10\x01\x18 2\x0e^[\\x20-\\x7e]+$R\x04name\x12V\n" +
 	"\fcipher_suite\x18\x03 \x01(\x0e2).openmanet.group_key.v1.MacsecCipherSuiteB\b\xbaH\x05\x82\x01\x02\x10\x01R\vcipherSuite\x12\x16\n" +
-	"\x06enable\x18\x04 \x01(\bR\x06enable\"R\n" +
+	"\x06enable\x18\x04 \x01(\bR\x06enable\x12)\n" +
+	"\x10replace_existing\x18\x05 \x01(\bR\x0freplaceExistingJ\x04\b\x02\x10\x03R\fgroup_number\"R\n" +
 	"\x18GenerateGroupKeyResponse\x126\n" +
-	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"Q\n" +
-	"\x15ListGroupKeysResponse\x128\n" +
-	"\x06groups\x18\x01 \x03(\v2 .openmanet.group_key.v1.GroupKeyR\x06groups\"E\n" +
-	"\x15ExportGroupKeyRequest\x12,\n" +
-	"\fgroup_number\x18\x01 \x01(\rB\t\xbaH\x06*\x04\x18\b(\x01R\vgroupNumber\"\x90\x01\n" +
+	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"M\n" +
+	"\x13GetGroupKeyResponse\x126\n" +
+	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"\x90\x01\n" +
 	"\x16ExportGroupKeyResponse\x12A\n" +
 	"\apayload\x18\x01 \x01(\v2'.openmanet.group_key.v1.GroupKeyPayloadR\apayload\x12!\n" +
 	"\fpayload_text\x18\x02 \x01(\tR\vpayloadText\x12\x10\n" +
@@ -1108,14 +1028,11 @@ const file_openmanet_group_key_v1_group_key_proto_rawDesc = "" +
 	"\x06enable\x18\x02 \x01(\bR\x06enable\x12)\n" +
 	"\x10replace_existing\x18\x03 \x01(\bR\x0freplaceExisting\"O\n" +
 	"\x15ApplyGroupKeyResponse\x126\n" +
-	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"c\n" +
-	"\x19SetGroupKeyEnabledRequest\x12,\n" +
-	"\fgroup_number\x18\x01 \x01(\rB\t\xbaH\x06*\x04\x18\b(\x01R\vgroupNumber\x12\x18\n" +
-	"\aenabled\x18\x02 \x01(\bR\aenabled\"T\n" +
+	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"I\n" +
+	"\x19SetGroupKeyEnabledRequest\x12\x18\n" +
+	"\aenabled\x18\x02 \x01(\bR\aenabledJ\x04\b\x01\x10\x02R\fgroup_number\"T\n" +
 	"\x1aSetGroupKeyEnabledResponse\x126\n" +
-	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"E\n" +
-	"\x15DeleteGroupKeyRequest\x12,\n" +
-	"\fgroup_number\x18\x01 \x01(\rB\t\xbaH\x06*\x04\x18\b(\x01R\vgroupNumber\"\x18\n" +
+	"\x05group\x18\x01 \x01(\v2 .openmanet.group_key.v1.GroupKeyR\x05group\"\x18\n" +
 	"\x16DeleteGroupKeyResponse*\x82\x01\n" +
 	"\x11MacsecCipherSuite\x12#\n" +
 	"\x1fMACSEC_CIPHER_SUITE_UNSPECIFIED\x10\x00\x12#\n" +
@@ -1143,7 +1060,7 @@ func file_openmanet_group_key_v1_group_key_proto_rawDescGZIP() []byte {
 }
 
 var file_openmanet_group_key_v1_group_key_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_openmanet_group_key_v1_group_key_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_openmanet_group_key_v1_group_key_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_openmanet_group_key_v1_group_key_proto_goTypes = []any{
 	(MacsecCipherSuite)(0),             // 0: openmanet.group_key.v1.MacsecCipherSuite
 	(GroupKeyState)(0),                 // 1: openmanet.group_key.v1.GroupKeyState
@@ -1153,28 +1070,26 @@ var file_openmanet_group_key_v1_group_key_proto_goTypes = []any{
 	(*GroupKey)(nil),                   // 5: openmanet.group_key.v1.GroupKey
 	(*GenerateGroupKeyRequest)(nil),    // 6: openmanet.group_key.v1.GenerateGroupKeyRequest
 	(*GenerateGroupKeyResponse)(nil),   // 7: openmanet.group_key.v1.GenerateGroupKeyResponse
-	(*ListGroupKeysResponse)(nil),      // 8: openmanet.group_key.v1.ListGroupKeysResponse
-	(*ExportGroupKeyRequest)(nil),      // 9: openmanet.group_key.v1.ExportGroupKeyRequest
-	(*ExportGroupKeyResponse)(nil),     // 10: openmanet.group_key.v1.ExportGroupKeyResponse
-	(*ApplyGroupKeyRequest)(nil),       // 11: openmanet.group_key.v1.ApplyGroupKeyRequest
-	(*ApplyGroupKeyResponse)(nil),      // 12: openmanet.group_key.v1.ApplyGroupKeyResponse
-	(*SetGroupKeyEnabledRequest)(nil),  // 13: openmanet.group_key.v1.SetGroupKeyEnabledRequest
-	(*SetGroupKeyEnabledResponse)(nil), // 14: openmanet.group_key.v1.SetGroupKeyEnabledResponse
-	(*DeleteGroupKeyRequest)(nil),      // 15: openmanet.group_key.v1.DeleteGroupKeyRequest
-	(*DeleteGroupKeyResponse)(nil),     // 16: openmanet.group_key.v1.DeleteGroupKeyResponse
-	(*timestamppb.Timestamp)(nil),      // 17: google.protobuf.Timestamp
+	(*GetGroupKeyResponse)(nil),        // 8: openmanet.group_key.v1.GetGroupKeyResponse
+	(*ExportGroupKeyResponse)(nil),     // 9: openmanet.group_key.v1.ExportGroupKeyResponse
+	(*ApplyGroupKeyRequest)(nil),       // 10: openmanet.group_key.v1.ApplyGroupKeyRequest
+	(*ApplyGroupKeyResponse)(nil),      // 11: openmanet.group_key.v1.ApplyGroupKeyResponse
+	(*SetGroupKeyEnabledRequest)(nil),  // 12: openmanet.group_key.v1.SetGroupKeyEnabledRequest
+	(*SetGroupKeyEnabledResponse)(nil), // 13: openmanet.group_key.v1.SetGroupKeyEnabledResponse
+	(*DeleteGroupKeyResponse)(nil),     // 14: openmanet.group_key.v1.DeleteGroupKeyResponse
+	(*timestamppb.Timestamp)(nil),      // 15: google.protobuf.Timestamp
 }
 var file_openmanet_group_key_v1_group_key_proto_depIdxs = []int32{
 	0,  // 0: openmanet.group_key.v1.GroupKeyMaterial.cipher_suite:type_name -> openmanet.group_key.v1.MacsecCipherSuite
-	17, // 1: openmanet.group_key.v1.GroupKeyMaterial.created_at:type_name -> google.protobuf.Timestamp
+	15, // 1: openmanet.group_key.v1.GroupKeyMaterial.created_at:type_name -> google.protobuf.Timestamp
 	2,  // 2: openmanet.group_key.v1.GroupKeyPayload.group:type_name -> openmanet.group_key.v1.GroupKeyMaterial
 	1,  // 3: openmanet.group_key.v1.GroupKeyStatus.state:type_name -> openmanet.group_key.v1.GroupKeyState
 	0,  // 4: openmanet.group_key.v1.GroupKey.cipher_suite:type_name -> openmanet.group_key.v1.MacsecCipherSuite
-	17, // 5: openmanet.group_key.v1.GroupKey.created_at:type_name -> google.protobuf.Timestamp
+	15, // 5: openmanet.group_key.v1.GroupKey.created_at:type_name -> google.protobuf.Timestamp
 	4,  // 6: openmanet.group_key.v1.GroupKey.status:type_name -> openmanet.group_key.v1.GroupKeyStatus
 	0,  // 7: openmanet.group_key.v1.GenerateGroupKeyRequest.cipher_suite:type_name -> openmanet.group_key.v1.MacsecCipherSuite
 	5,  // 8: openmanet.group_key.v1.GenerateGroupKeyResponse.group:type_name -> openmanet.group_key.v1.GroupKey
-	5,  // 9: openmanet.group_key.v1.ListGroupKeysResponse.groups:type_name -> openmanet.group_key.v1.GroupKey
+	5,  // 9: openmanet.group_key.v1.GetGroupKeyResponse.group:type_name -> openmanet.group_key.v1.GroupKey
 	3,  // 10: openmanet.group_key.v1.ExportGroupKeyResponse.payload:type_name -> openmanet.group_key.v1.GroupKeyPayload
 	3,  // 11: openmanet.group_key.v1.ApplyGroupKeyRequest.payload:type_name -> openmanet.group_key.v1.GroupKeyPayload
 	5,  // 12: openmanet.group_key.v1.ApplyGroupKeyResponse.group:type_name -> openmanet.group_key.v1.GroupKey
@@ -1197,7 +1112,7 @@ func file_openmanet_group_key_v1_group_key_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_group_key_v1_group_key_proto_rawDesc), len(file_openmanet_group_key_v1_group_key_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   15,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

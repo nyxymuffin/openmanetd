@@ -848,6 +848,9 @@ input[type="range"].lat-slider:disabled {
 .dot-i.ok { background: var(--ok); box-shadow: 0 0 4px var(--ok); }
 .dot-i.warn { background: var(--warn); box-shadow: 0 0 4px var(--warn); }
 .dot-i.crit { background: var(--crit); box-shadow: 0 0 4px var(--crit); }
+/* Hollow, dashed dot for "present but not part of this set" (topology:
+   radios outside the node's group). */
+.dot-i.hollow { background: transparent; border: 1px dashed var(--dim); }
 
 /* ------------------------------------------------------------------ PTT */
 

@@ -177,9 +177,11 @@ func Start(staticFS fs.FS) {
 
 	// MACsec group keys: restore stored groups in the background, since
 	// UCI reloads and link creation must not delay the API coming up.
-	groupKeys := newGroupKeyManager(cfg)
-	go reconcileGroupKeys(ctx, groupKeys, logger.GetLogger("groupkeys"))
-	go watchGroupKeys(ctx, groupKeys, logger.GetLogger("groupkeys"))
+	groupKeyLog := logger.GetLogger("groupkeys")
+	groupKeys := newGroupKeyManager(cfg, groupKeyLog)
+
+	go reconcileGroupKeys(ctx, groupKeys, groupKeyLog)
+	go watchGroupKeys(ctx, groupKeys, groupKeyLog)
 
 	// One TTL-bounded wireless cache serves both the API handlers and
 	// the instrumentation snapshotter, so the snapshot adds no netlink
