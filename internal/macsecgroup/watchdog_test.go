@@ -241,3 +241,81 @@ func TestParseStatus_potentialPeers(t *testing.T) {
 	assert.Equal(t, 6, macsecgroup.ParseStatus(statusMemberPotential).PotentialPeers)
 	assert.Equal(t, 0, macsecgroup.ParseStatus(statusMember).PotentialPeers)
 }
+
+// passLinks advances the clock by d and runs one link pass, counting
+// successful rebuilds. It returns what CheckLinks returned.
+func passLinks(env *testEnv, st *macsecgroup.WatchState, d time.Duration, rebuilds *int) bool {
+	env.clock.advance(d)
+
+	return env.mgr.CheckLinks(context.Background(), st, func(err error) {
+		if err == nil {
+			*rebuilds++
+		}
+	})
+}
+
+func TestCheckLinks_rebuildsMissingLinks(t *testing.T) {
+	env := newWatchEnv(t)
+	env.sys.dropLink("macsec-grp")
+	env.sys.dropLink(blueVLAN)
+
+	var (
+		st       macsecgroup.WatchState
+		rebuilds int
+	)
+
+	assert.True(t, passLinks(env, &st, 0, &rebuilds))
+	assert.Zero(t, rebuilds, "not on the first pass")
+
+	before := len(env.reload.list())
+	assert.True(t, passLinks(env, &st, macsecgroup.WatchInterval, &rebuilds))
+	assert.Equal(t, 1, rebuilds)
+
+	assert.True(t, env.sys.hasLink(blueVLAN))
+	assert.True(t, env.sys.hasLink("macsec-grp"))
+	assert.Equal(t, blueVLAN, env.sys.iface, "supplicant config on the group VLAN")
+	assert.Equal(t, "openmanet-macsec", env.reload.list()[before], "the dead supplicant is stopped first")
+
+	assert.False(t, passLinks(env, &st, macsecgroup.WatchInterval, &rebuilds), "healthy again")
+}
+
+func TestCheckLinks_backoffBetweenRebuilds(t *testing.T) {
+	env := newWatchEnv(t)
+
+	var (
+		st       macsecgroup.WatchState
+		rebuilds int
+	)
+
+	env.sys.dropLink("macsec-grp")
+	passLinks(env, &st, 0, &rebuilds)
+	passLinks(env, &st, macsecgroup.WatchInterval, &rebuilds)
+	require.Equal(t, 1, rebuilds)
+
+	env.sys.dropLink("macsec-grp")
+	passLinks(env, &st, macsecgroup.WatchInterval, &rebuilds)
+	passLinks(env, &st, macsecgroup.WatchInterval, &rebuilds)
+	assert.Equal(t, 1, rebuilds, "no second rebuild within the backoff")
+
+	passLinks(env, &st, 30*time.Second, &rebuilds)
+	assert.Equal(t, 2, rebuilds)
+}
+
+func TestCheckLinks_leavesHealthyAndDisabledGroupsAlone(t *testing.T) {
+	env := newWatchEnv(t)
+
+	var (
+		st       macsecgroup.WatchState
+		rebuilds int
+	)
+
+	assert.False(t, passLinks(env, &st, 0, &rebuilds), "links present")
+
+	_, err := env.mgr.SetEnabled(context.Background(), false)
+	require.NoError(t, err)
+
+	assert.False(t, passLinks(env, &st, 0, &rebuilds))
+	assert.False(t, passLinks(env, &st, time.Minute, &rebuilds))
+	assert.Zero(t, rebuilds)
+	assert.False(t, env.sys.hasLink("macsec-grp"), "a disabled group is not rebuilt")
+}

@@ -165,15 +165,21 @@ type fakeReloader struct {
 	mu      sync.Mutex
 	reloads []string
 	err     error
+	// onReload, when set, sees every reload (called without mu held).
+	onReload func(service string)
 }
 
 func (f *fakeReloader) Reload(_ context.Context, service string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
 	f.reloads = append(f.reloads, service)
+	err, hook := f.err, f.onReload
+	f.mu.Unlock()
 
-	return f.err
+	if hook != nil {
+		hook(service)
+	}
+
+	return err
 }
 
 func (f *fakeReloader) Restart(_ context.Context, service string) error {
@@ -361,6 +367,33 @@ func (f *fakeSystem) SetMTU(_ context.Context, name string, mtu int) error {
 	f.mtus[name] = mtu
 
 	return nil
+}
+
+func (f *fakeSystem) SetUp(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, "up "+name)
+
+	return nil
+}
+
+// note appends an outside event (a service reload) to the call log, so
+// tests can check its order against system calls.
+func (f *fakeSystem) note(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, s)
+}
+
+// dropLink deletes a link without logging a call, as something outside
+// the manager (netifd) would.
+func (f *fakeSystem) dropLink(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.links, name)
 }
 
 func (f *fakeSystem) mtu(name string) int {

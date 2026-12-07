@@ -94,7 +94,8 @@ func migrateGroupKeys(store *macsecgroup.Store, log zerolog.Logger) {
 }
 
 // watchGroupKeys runs the MKA merge watchdog (see macsecgroup.Watch) for
-// the daemon's lifetime and logs every supplicant restart it makes.
+// the daemon's lifetime and logs every supplicant restart and group
+// rebuild it makes.
 func watchGroupKeys(ctx context.Context, mgr *macsecgroup.Manager, log zerolog.Logger) {
 	mgr.Watch(ctx, func(err error) {
 		if err != nil {
@@ -104,6 +105,14 @@ func watchGroupKeys(ctx context.Context, mgr *macsecgroup.Manager, log zerolog.L
 		}
 
 		log.Warn().Msg("MACsec groups: key leader missed a member's key after a merge; restarted its supplicant")
+	}, func(err error) {
+		if err != nil {
+			log.Error().Err(err).Msg("MACsec group watchdog could not rebuild the group's missing links")
+
+			return
+		}
+
+		log.Warn().Msg("MACsec groups: the group's links had disappeared; rebuilt them")
 	})
 }
 

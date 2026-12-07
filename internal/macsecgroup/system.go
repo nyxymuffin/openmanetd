@@ -46,6 +46,8 @@ type System interface {
 	LinkMTU(name string) (int, error)
 	// SetMTU sets a net device's MTU.
 	SetMTU(ctx context.Context, name string, mtu int) error
+	// SetUp sets a net device administratively up.
+	SetUp(ctx context.Context, name string) error
 	// MACsecShow returns `ip macsec show <link>`.
 	MACsecShow(ctx context.Context, link string) (string, error)
 	// WriteSupplicantConfig writes the config named name and the name of
@@ -153,6 +155,11 @@ func (s *OSSystem) LinkMTU(name string) (int, error) {
 // SetMTU implements System.
 func (s *OSSystem) SetMTU(ctx context.Context, name string, mtu int) error {
 	return s.run(ctx, s.ipPath(), "link", "set", name, "mtu", strconv.Itoa(mtu))
+}
+
+// SetUp implements System.
+func (s *OSSystem) SetUp(ctx context.Context, name string) error {
+	return s.run(ctx, s.ipPath(), "link", "set", name, "up")
 }
 
 // MACsecShow implements System.

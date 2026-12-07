@@ -134,13 +134,14 @@ func TestGenerate_storesAndStarts(t *testing.T) {
 	assert.Equal(t, 1532, env.sys.mtu("bat0"))
 	assert.Empty(t, env.warnings.list())
 
-	calls := env.sys.callLog()
-	require.GreaterOrEqual(t, len(calls), 6)
-	assert.Equal(t, "vlan "+blueVLAN+" on bat0 id 2237", calls[0], "VLAN first: bat0 is a bridge port until the swap")
-	assert.Equal(t, "create macsec-grp on "+blueVLAN+" port 43514", calls[1], "MACsec link before the supplicant config")
-	assert.Equal(t,
-		[]string{"mtu bat0 1532", "mtu " + blueVLAN + " 1532", "mtu macsec-grp 1500", "write conf grp"},
-		calls[2:6], "MTU raised before the supplicant starts")
+	assert.Equal(t, []string{
+		"up bat0",
+		"vlan " + blueVLAN + " on bat0 id 2237",
+		"create macsec-grp on " + blueVLAN + " port 43514",
+		"mtu bat0 1532", "mtu " + blueVLAN + " 1532", "mtu macsec-grp 1500",
+		"up macsec-grp",
+		"write conf grp",
+	}, env.sys.callLog(), "bat0 up, then VLAN, link and MTU, all before the supplicant config")
 }
 
 func TestGenerate_disabledTouchesNothing(t *testing.T) {
@@ -719,4 +720,89 @@ func TestReconcile_detachesDisabledGroupLeftInBridge(t *testing.T) {
 
 	require.NoError(t, env.mgr.Reconcile(context.Background()))
 	assert.Equal(t, plainPorts(), env.uci.meshPorts(), "a crash mid-disable must not strand the radio off the mesh")
+}
+
+// indexOf returns the position of the first call equal to want, or -1.
+func indexOf(calls []string, want string) int {
+	for i, c := range calls {
+		if c == want {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// On the radio, a network reload that swapped bat0 out of br-ahwlan
+// deleted the VLAN and MACsec link created just before it and took bat0
+// down, so the supplicant crash-looped. start must reload first, bring
+// bat0 back up, then create the links and start the supplicant.
+func TestStart_reloadsNetworkBeforeCreatingLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		vlan    string
+		vlanArg string
+		linkArg string
+	}{
+		{name: "first group", vlan: blueVLAN,
+			vlanArg: "vlan bat0.2237 on bat0 id 2237", linkArg: "create macsec-grp on bat0.2237 port 43514"},
+		{name: "switch groups", replace: true, vlan: ctVLAN,
+			vlanArg: "vlan bat0.3566 on bat0 id 3566", linkArg: "create macsec-grp on bat0.3566 port 4594"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestManager(t)
+			ctx := context.Background()
+
+			if tc.replace {
+				_, err := env.mgr.Generate(ctx, "Blue", nil, true, false)
+				require.NoError(t, err)
+			}
+
+			env.reload.onReload = func(svc string) { env.sys.note("reload " + svc) }
+			env.sys.note("--- start")
+
+			name := "Blue"
+			if tc.replace {
+				name = "CT"
+			}
+
+			_, err := env.mgr.Generate(ctx, name, nil, true, tc.replace)
+			require.NoError(t, err)
+
+			calls := env.sys.callLog()
+			calls = calls[indexOf(calls, "--- start"):]
+
+			vlanAt := indexOf(calls, tc.vlanArg)
+			require.Positive(t, vlanAt, calls)
+
+			// start's own network reload is the last one before the VLAN.
+			reloadAt := -1
+
+			for i, c := range calls[:vlanAt] {
+				if c == "reload network" {
+					reloadAt = i
+				}
+			}
+
+			upAt := indexOf(calls, "up bat0")
+			linkAt := indexOf(calls, tc.linkArg)
+			supAt := -1
+
+			for i, c := range calls {
+				if c == "reload openmanet-macsec" {
+					supAt = i
+				}
+			}
+
+			assert.Positive(t, reloadAt, "network reloaded before the VLAN exists")
+			assert.Less(t, reloadAt, upAt, "bat0 brought up after the network reload")
+			assert.Less(t, upAt, vlanAt, "VLAN created after bat0 is up")
+			assert.Less(t, vlanAt, linkAt, "link after VLAN")
+			assert.Less(t, linkAt, supAt, "supplicant after the link")
+			assert.True(t, env.sys.hasLink("macsec-grp"))
+			assert.True(t, env.sys.hasLink(tc.vlan))
+			assert.Equal(t, groupPorts(), env.uci.meshPorts())
+		})
+	}
 }

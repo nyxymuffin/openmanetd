@@ -64,8 +64,10 @@ func ParseKeyedRXSCs(out string) int {
 // WatchState is the watchdog's memory of the group; only one goroutine
 // (Watch, or a test calling CheckStuck) touches it.
 type WatchState struct {
-	stuckSince  time.Time
-	lastRestart time.Time
+	stuckSince   time.Time
+	lastRestart  time.Time
+	missingSince time.Time
+	lastRebuild  time.Time
 }
 
 // Watch checks the running group each WatchInterval until ctx ends.
@@ -81,7 +83,10 @@ type WatchState struct {
 // node's supplicant once it has lasted stuckAfter. Comparing keyed
 // channels against live peers keeps a long split, where a departed
 // peer's channel has no key, from triggering restarts.
-func (m *Manager) Watch(ctx context.Context, onRestart func(err error)) {
+//
+// Each pass first checks that the group's VLAN and link still exist (see
+// CheckLinks) and rebuilds them if not, reporting through onRebuild.
+func (m *Manager) Watch(ctx context.Context, onRestart, onRebuild func(err error)) {
 	ticker := time.NewTicker(WatchInterval)
 	defer ticker.Stop()
 
@@ -92,7 +97,9 @@ func (m *Manager) Watch(ctx context.Context, onRestart func(err error)) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.CheckStuck(ctx, &st, onRestart)
+			if !m.CheckLinks(ctx, &st, onRebuild) {
+				m.CheckStuck(ctx, &st, onRestart)
+			}
 		}
 	}
 }
@@ -125,6 +132,76 @@ func (m *Manager) CheckStuck(ctx context.Context, st *WatchState, onRestart func
 	if onRestart != nil {
 		onRestart(err)
 	}
+}
+
+// CheckLinks runs one link pass: an enabled group whose VLAN or MACsec
+// link is gone (deleted by netifd or by hand) has its supplicant
+// crash-looping on a missing interface and never recovers alone. A link
+// missing on two passes in a row is rebuilt, at most once per
+// restartBackoff. It reports whether the links were missing, so the caller
+// skips the MKA checks on that pass.
+func (m *Manager) CheckLinks(ctx context.Context, st *WatchState, onRebuild func(err error)) bool {
+	rec, err := m.Store.Load()
+	if err != nil || !rec.Enabled || !m.linksMissing(rec) {
+		st.missingSince = time.Time{}
+
+		return false
+	}
+
+	now := m.now()
+
+	if st.missingSince.IsZero() {
+		st.missingSince = now
+
+		return true
+	}
+
+	if now.Sub(st.lastRebuild) < restartBackoff {
+		return true
+	}
+
+	err = m.rebuild(ctx, rec)
+	st.lastRebuild, st.missingSince = now, time.Time{}
+
+	if onRebuild != nil {
+		onRebuild(err)
+	}
+
+	return true
+}
+
+func (m *Manager) linksMissing(rec Record) bool {
+	return !m.Sys.LinkExists(LinkName) || !m.Sys.LinkExists(VLANName(m.Parent(), rec.Identity()))
+}
+
+// rebuild stops the group's supplicant (procd may have given up on it
+// after its crash loop) and starts the group again. It takes the operation
+// slot and re-checks, so an API call that changed the group wins.
+func (m *Manager) rebuild(ctx context.Context, rec Record) error {
+	ctx, done, err := m.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	cur, err := m.Store.Load()
+	if err != nil || !cur.Enabled || !bytes.Equal(cur.CKN, rec.CKN) {
+		return errors.Join(err, errNotRunning)
+	}
+
+	if !m.linksMissing(cur) {
+		return nil
+	}
+
+	if err := m.Sys.RemoveSupplicantConfig(NetworkName); err != nil {
+		return err
+	}
+
+	if err := m.Reloader.Reload(ctx, SupplicantService); err != nil {
+		return fmt.Errorf("stop group supplicant: %w", err)
+	}
+
+	return m.start(ctx, cur)
 }
 
 // stuck reports whether the group shows one of the two merge failures

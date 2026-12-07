@@ -598,13 +598,35 @@ func (m *Manager) warn(msg string) {
 	}
 }
 
-// start creates the VLAN and the MACsec link, writes the supplicant
-// config, then swaps the link into the mesh bridge in place of bat0. The
-// link must exist before the supplicant so hostap adopts it.
+// start swaps the group link into the mesh bridge in place of bat0, then
+// creates the VLAN and the MACsec link and starts the supplicant on them.
+//
+// The bridge change is reloaded before the links exist: when netifd
+// reloads a bridge whose ports changed, it releases bat0 (taking it down)
+// and removed a VLAN and MACsec link created just before, which left the
+// supplicant crash-looping on a missing interface. netifd adds
+// macsec-grp to the bridge when the link appears, as it does at boot.
+// The link must exist before the supplicant so hostap adopts it.
 func (m *Manager) start(ctx context.Context, rec Record) error {
 	id := rec.Identity()
 	parent := m.Parent()
 	vlan := VLANName(parent, id)
+
+	// A fresh reader per operation: the UCI library caches whole
+	// configs, and a long-lived copy would write back stale state over
+	// changes made since by the wizard, other handlers or LuCI.
+	if _, err := AttachToMeshBridge(m.UCI(), m.MeshBridge(), parent); err != nil {
+		return fmt.Errorf("attach group to mesh bridge: %w", err)
+	}
+
+	if err := m.reloadNetwork(ctx); err != nil {
+		return err
+	}
+
+	// netifd takes bat0 down when it leaves the bridge; the group rides on it.
+	if err := m.Sys.SetUp(ctx, parent); err != nil {
+		return fmt.Errorf("bring up %s: %w", parent, err)
+	}
 
 	if err := m.Sys.CreateVLAN(ctx, parent, vlan, id.VLAN); err != nil {
 		return fmt.Errorf("create group vlan: %w", err)
@@ -616,19 +638,16 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 
 	m.raiseMTU(ctx, parent, vlan)
 
+	if err := m.Sys.SetUp(ctx, LinkName); err != nil {
+		return fmt.Errorf("bring up %s: %w", LinkName, err)
+	}
+
 	if err := m.Sys.WriteSupplicantConfig(NetworkName, vlan, RenderConfig(rec, m.priority())); err != nil {
 		return fmt.Errorf("group supplicant config: %w", err)
 	}
 
-	// A fresh reader per operation: the UCI library caches whole
-	// configs, and a long-lived copy would write back stale state over
-	// changes made since by the wizard, other handlers or LuCI.
-	if _, err := AttachToMeshBridge(m.UCI(), m.MeshBridge(), parent); err != nil {
-		return fmt.Errorf("attach group to mesh bridge: %w", err)
-	}
-
-	if err := m.reload(ctx); err != nil {
-		return err
+	if err := m.Reloader.Reload(ctx, SupplicantService); err != nil {
+		return fmt.Errorf("reload %s: %w", SupplicantService, err)
 	}
 
 	m.started.set(m.now())
@@ -676,18 +695,6 @@ func (m *Manager) meshSubnet() string {
 	}
 
 	return n.String()
-}
-
-func (m *Manager) reload(ctx context.Context) error {
-	if err := m.reloadNetwork(ctx); err != nil {
-		return err
-	}
-
-	if err := m.Reloader.Reload(ctx, SupplicantService); err != nil {
-		return fmt.Errorf("reload %s: %w", SupplicantService, err)
-	}
-
-	return nil
 }
 
 func (m *Manager) reloadNetwork(ctx context.Context) error {
