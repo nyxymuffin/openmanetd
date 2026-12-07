@@ -1,0 +1,90 @@
+/* =============================================================================
+ * SettingsGroups.css — MACsec groups page layout
+ * ============================================================================= */
+
+.settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.groups-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.groups-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.groups-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.groups-current-actions {
+  margin-top: 12px;
+}
+
+.groups-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.groups-fp {
+  letter-spacing: 0.08em;
+}
+
+.groups-detail,
+.groups-help {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.groups-help {
+  margin-bottom: 12px;
+}
+
+/* Primary actions reach 44px for field use without changing .lat-btn
+   (two classes so the bump wins whatever order the CSS loads in). */
+.settings-groups .groups-primary {
+  min-height: 44px;
+}
+
+.groups-share-grid {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.groups-share-grid > div:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .groups-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .groups-share-grid {
+    grid-template-columns: 1fr;
+  }
+  .groups-share-grid .lat-qr {
+    margin: 0 auto;
+  }
+}
