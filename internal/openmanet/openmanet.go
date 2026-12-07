@@ -174,6 +174,14 @@ func Start(staticFS fs.FS) {
 		PersistentLogDir:    "/etc/openmanetd/sysupgrade",
 	})
 
+	// MACsec group keys: restore stored groups in the background, since
+	// UCI reloads and link creation must not delay the API coming up.
+	groupKeyLog := logger.GetLogger("groupkeys")
+	groupKeys := newGroupKeyManager(cfg, groupKeyLog)
+
+	go reconcileGroupKeys(ctx, groupKeys, groupKeyLog)
+	go watchGroupKeys(ctx, groupKeys, groupKeyLog)
+
 	// One TTL-bounded wireless cache serves both the API handlers and
 	// the instrumentation snapshotter, so the snapshot adds no netlink
 	// polling of its own. manager is nil when alfred is disabled.
@@ -295,6 +303,7 @@ func Start(staticFS fs.FS) {
 		SetupHostnameSetter: &handlers.DefaultHostnameSetter{Reader: setupReader},
 		SetupReloader:       &system.InitDReloader{},
 		SetupRNG:            setupRNG,
+		GroupKeys:           groupKeys,
 	}
 
 	// buildWifiProvider returns nil when the manager is absent or its

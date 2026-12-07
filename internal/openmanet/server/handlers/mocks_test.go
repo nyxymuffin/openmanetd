@@ -20,6 +20,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/database/models"
 	"github.com/openmanet/openmanetd/internal/gpsd"
+	"github.com/openmanet/openmanetd/internal/macsecgroup"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 )
@@ -526,4 +527,91 @@ func (f *fakeBluetoothManager) BluetoothCalls() []string {
 	defer f.mu.Unlock()
 
 	return append([]string(nil), f.calls...)
+}
+
+// fakeGroupKeyManager is a handlers.GroupKeyManager with canned results.
+type fakeGroupKeyManager struct {
+	mu          sync.Mutex
+	group       *macsecgroup.Group
+	record      macsecgroup.Record
+	err         error
+	applied     macsecgroup.Record
+	applyEnable bool
+	applyRepl   bool
+	genCipher   *macsecgroup.Cipher
+	genReplace  bool
+	calls       []string
+}
+
+func (f *fakeGroupKeyManager) track(call string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, call)
+
+	return f.err
+}
+
+func (f *fakeGroupKeyManager) Generate(_ context.Context, name string, cipher *macsecgroup.Cipher, enable, replace bool) (macsecgroup.Group, error) {
+	if err := f.track("generate"); err != nil {
+		return macsecgroup.Group{}, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.genCipher, f.genReplace = cipher, replace
+
+	return macsecgroup.Group{Name: name, ID: macsecgroup.DeriveIdentity(name).ID, Enabled: enable}, nil
+}
+
+func (f *fakeGroupKeyManager) Get(_ context.Context) (macsecgroup.Group, error) {
+	if err := f.track("get"); err != nil {
+		return macsecgroup.Group{}, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.group == nil {
+		return macsecgroup.Group{}, macsecgroup.ErrNotFound
+	}
+
+	return *f.group, nil
+}
+
+func (f *fakeGroupKeyManager) Export() (macsecgroup.Record, error) {
+	if err := f.track("export"); err != nil {
+		return macsecgroup.Record{}, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.record, nil
+}
+
+func (f *fakeGroupKeyManager) Apply(_ context.Context, rec macsecgroup.Record, enable, replace bool) (macsecgroup.Group, error) {
+	if err := f.track("apply"); err != nil {
+		return macsecgroup.Group{}, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.applied, f.applyEnable, f.applyRepl = rec, enable, replace
+
+	return macsecgroup.Group{Name: rec.Name, Enabled: enable}, nil
+}
+
+func (f *fakeGroupKeyManager) SetEnabled(_ context.Context, enabled bool) (macsecgroup.Group, error) {
+	if err := f.track("set enabled"); err != nil {
+		return macsecgroup.Group{}, err
+	}
+
+	return macsecgroup.Group{Enabled: enabled}, nil
+}
+
+func (f *fakeGroupKeyManager) Delete(_ context.Context) error {
+	return f.track("delete")
 }
