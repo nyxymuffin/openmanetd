@@ -173,10 +173,9 @@ func (c *CommsService) GetCommsStatus(_ context.Context, _ *emptypb.Empty) (*com
 	)
 
 	if c.Cfg.GetCommsEnable() {
-		codec = fmt.Sprintf("OPUS %dK", comms.TargetBitrate/1000)
-		// Opus frame duration in ms. Sourced from the fixed audiopool frame
-		// size (960 samples at 48 kHz = 20 ms); if the encoder ever exposes
-		// a variable frame size, read it from a snapshot instead.
+		// P25 IMBE: 88 voice bits per 20 ms frame = 4.4 kbps, one frame per
+		// packet.
+		codec = "IMBE 4.4K"
 		ptimeMs = 20
 	}
 

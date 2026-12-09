@@ -51,11 +51,12 @@ type Player struct {
 	drops    atomic.Int64
 }
 
-// New decodes the embedded clips and returns a ready Player. enqueue
-// hands one 960-sample frame to the playback path and reports whether
-// it was accepted; it must not block.
-func New(log zerolog.Logger, enqueue func([]int16) bool) (*Player, error) {
-	clips, err := decodeClips(log)
+// New decodes the embedded clips with the imbe-vocoder helper at
+// helperPath and returns a ready Player. enqueue hands one 960-sample
+// frame to the playback path and reports whether it was accepted; it must
+// not block.
+func New(log zerolog.Logger, helperPath string, enqueue func([]int16) bool) (*Player, error) {
+	clips, err := decodeClips(log, helperPath)
 	if err != nil {
 		return nil, err
 	}

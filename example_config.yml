@@ -42,7 +42,7 @@ comms:
   # audible underrun. Default 60.
   # playbackLatencyMs: 60
   # Capture ring headroom in ms. The capture period is fixed at 20 ms
-  # (one Opus frame); this value only sets the ring depth in periods
+  # (one 20 ms codec frame); this value only sets the ring depth in periods
   # (ceil(value/20), clamped to 3..16), so 60 and below are all
   # equivalent to the 3-period floor. Raise above 60 only if a slow
   # device drops capture samples. Default 60.

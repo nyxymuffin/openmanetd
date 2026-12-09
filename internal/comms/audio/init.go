@@ -174,7 +174,7 @@ func (in *Init) BuildAudio(slots []PortSlot) (*BroadcastEncoder, device.AudioDev
 	return broadcast, inDev, nil
 }
 
-// OpenBroadcastStream creates a malgo capture device that feeds the Opus
+// OpenBroadcastStream creates a malgo capture device that feeds the IMBE
 // encoder and RTP send pipeline via BroadcastEncoder. The actual encode
 // and RTP send run on a dedicated goroutine inside BroadcastEncoder, NOT
 // on the miniaudio audio callback thread, so encoder spikes / GC pauses
@@ -247,7 +247,7 @@ func (in *Init) OpenBroadcastStream(inDev device.AudioDeviceInfo) (*BroadcastEnc
 // YAML configs working unchanged):
 //
 //   - framesPerBuffer == 0 → audiopool.FrameSize (960 = 20 ms @ 48 kHz).
-//     A small period is required so ALSA wakes the callback every Opus
+//     A small period is required so ALSA wakes the callback every codec
 //     frame instead of bursting multiple frames at once — the encoder's
 //     per-frame deadline check assumes one frame arrives every 20 ms.
 //     latencyMs is honored separately by the periods-count knob in

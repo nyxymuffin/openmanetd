@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/openmanet/openmanetd/internal/comms/codec/codectest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -13,7 +15,7 @@ import (
 )
 
 func TestNew_DecodesEmbeddedClips(t *testing.T) {
-	p, err := New(zerolog.Nop(), func([]int16) bool { return true })
+	p, err := New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), func([]int16) bool { return true })
 	require.NoError(t, err)
 
 	for ch := 1; ch <= 5; ch++ {
@@ -29,7 +31,7 @@ func TestNew_DecodesEmbeddedClips(t *testing.T) {
 
 func TestPlayer_PlaysClipThroughEnqueue(t *testing.T) {
 	frames := make(chan []int16, 512)
-	p, err := New(zerolog.Nop(), func(f []int16) bool {
+	p, err := New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), func(f []int16) bool {
 		frames <- f
 
 		return true
@@ -63,7 +65,7 @@ func TestPlayer_PlaysClipThroughEnqueue(t *testing.T) {
 }
 
 func TestPlayer_LatestWins(t *testing.T) {
-	p, err := New(zerolog.Nop(), func([]int16) bool { return true })
+	p, err := New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), func([]int16) bool { return true })
 	require.NoError(t, err)
 
 	// Run not started: both requests hit the depth-1 slot.
@@ -80,7 +82,7 @@ func TestPlayer_LatestWins(t *testing.T) {
 
 func TestPlayer_MissingClipSkips(t *testing.T) {
 	frames := make(chan []int16, 8)
-	p, err := New(zerolog.Nop(), func(f []int16) bool {
+	p, err := New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), func(f []int16) bool {
 		frames <- f
 
 		return true
@@ -121,8 +123,10 @@ func TestPlayer_SnapshotNilSafe(t *testing.T) {
 func BenchmarkClipDecodeStart(b *testing.B) {
 	b.ReportAllocs()
 
+	path := codectest.HelperPath(b, codectest.ModeWorking)
+
 	for range b.N {
-		if _, err := New(zerolog.Nop(), func([]int16) bool { return true }); err != nil {
+		if _, err := New(zerolog.Nop(), path, func([]int16) bool { return true }); err != nil {
 			b.Fatal(err)
 		}
 	}

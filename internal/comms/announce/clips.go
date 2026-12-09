@@ -12,21 +12,23 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/codec"
 )
 
-//go:embed clips/*.opus
+// Each clip is raw concatenated 11-byte IMBE codewords, one per 20 ms.
+//
+//go:embed clips/*.imbe
 var clipFS embed.FS
 
 // maxClipChannel bounds the clip scan; matches the 32 reserved channels.
 const maxClipChannel = 32
 
-// decodeClips decodes every embedded tg_NN.opus into FrameSize int16
+// decodeClips decodes every embedded tg_NN.imbe into FrameSize int16
 // frames. Runs once at comms start. A fresh decoder per clip keeps
-// libopus prediction state from bleeding between clips. Missing files
-// simply end that channel's entry (log and skip at Announce time).
-func decodeClips(log zerolog.Logger) (map[int][][]int16, error) {
+// vocoder state from bleeding between clips. Missing files simply end
+// that channel's entry (log and skip at Announce time).
+func decodeClips(log zerolog.Logger, helperPath string) (map[int][][]int16, error) {
 	clips := make(map[int][][]int16, 5)
 
 	for ch := 1; ch <= maxClipChannel; ch++ {
-		data, err := clipFS.ReadFile(fmt.Sprintf("clips/tg_%02d.opus", ch))
+		data, err := clipFS.ReadFile(fmt.Sprintf("clips/tg_%02d.imbe", ch))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -35,35 +37,14 @@ func decodeClips(log zerolog.Logger) (map[int][][]int16, error) {
 			return nil, fmt.Errorf("announce: read clip %d: %w", ch, err)
 		}
 
-		pkts, err := oggPackets(data)
+		if len(data) == 0 || len(data)%codec.IMBEFrameBytes != 0 {
+			return nil, fmt.Errorf("announce: clip %d: %d bytes is not whole IMBE frames", ch, len(data))
+		}
+
+		frames, err := decodeClip(data, helperPath)
 		if err != nil {
 			return nil, fmt.Errorf("announce: clip %d: %w", ch, err)
 		}
-
-		dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
-		if err != nil {
-			return nil, fmt.Errorf("announce: decoder: %w", err)
-		}
-
-		frames := make([][]int16, 0, len(pkts))
-
-		for i, p := range pkts {
-			buf := make([]int16, audiopool.FrameSize)
-
-			n, err := dec.DecodeS16(p, buf)
-			if err != nil {
-				return nil, fmt.Errorf("announce: clip %d packet %d: %w", ch, i, err)
-			}
-
-			if n != audiopool.FrameSize {
-				return nil, fmt.Errorf("announce: clip %d packet %d: %d samples, want %d (re-encode with --framesize 20)",
-					ch, i, n, audiopool.FrameSize)
-			}
-
-			frames = append(frames, buf)
-		}
-
-		_ = dec.Close()
 
 		clips[ch] = frames
 
@@ -75,4 +56,27 @@ func decodeClips(log zerolog.Logger) (map[int][][]int16, error) {
 	}
 
 	return clips, nil
+}
+
+func decodeClip(data []byte, helperPath string) ([][]int16, error) {
+	dec, err := codec.NewIMBEDecoder(helperPath, "")
+	if err != nil {
+		return nil, fmt.Errorf("decoder: %w", err)
+	}
+
+	defer func() { _ = dec.Close() }()
+
+	frames := make([][]int16, 0, len(data)/codec.IMBEFrameBytes)
+
+	for off := 0; off < len(data); off += codec.IMBEFrameBytes {
+		buf := make([]int16, audiopool.FrameSize)
+
+		if _, err := dec.DecodeS16(data[off:off+codec.IMBEFrameBytes], buf); err != nil {
+			return nil, fmt.Errorf("frame %d: %w", off/codec.IMBEFrameBytes, err)
+		}
+
+		frames = append(frames, buf)
+	}
+
+	return frames, nil
 }

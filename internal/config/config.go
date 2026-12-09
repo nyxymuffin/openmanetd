@@ -133,23 +133,9 @@ const (
 	// DefaultRuntimeGOMAXPROCS of 0 means "auto": defer to the board's
 	// ExecutionProfile recommendation, and if the board has none, to Go's
 	// runtime default (runtime.NumCPU()).
-	DefaultRuntimeGOMAXPROCS      int    = 0
-	DefaultDebugPprof             bool   = false
-	DefaultDebugPprofAddress      string = "127.0.0.1:6060"
-	DefaultCommsEncoderComplexity int    = 5
-	// DefaultCommsPacketLossPerc is the Opus encoder's initial
-	// packet-loss-percentage hint, controlling how much LBRR (in-band
-	// FEC) the encoder allocates bits to. Operators can pin this via
-	// comms.packetLossPerc; the FEC adapter is free to raise above
-	// the configured floor in response to observed RX loss but will
-	// never drop below it. Valid range is [10, 40].
-	DefaultCommsPacketLossPerc int = 30
-	// CommsPacketLossPercMin is the lower clamp for comms.packetLossPerc.
-	// Below 10, LBRR is too small to meaningfully recover a lost frame.
-	CommsPacketLossPercMin int = 10
-	// CommsPacketLossPercMax is the upper clamp for comms.packetLossPerc.
-	// Above 40, primary-frame quality degrades noticeably.
-	CommsPacketLossPercMax int = 40
+	DefaultRuntimeGOMAXPROCS int    = 0
+	DefaultDebugPprof        bool   = false
+	DefaultDebugPprofAddress string = "127.0.0.1:6060"
 	// DefaultCommsDSCP is the DSCP applied to outgoing RTP/RTCP voice
 	// sockets (comms.dscp). 46 (EF, RFC 4594 telephony) maps to skb
 	// priority 261 → WMM AC_VI on every mesh hop under Linux's
@@ -173,7 +159,7 @@ const (
 	DefaultCommsPlaybackLatencyMs int = 60
 	// DefaultCommsCaptureLatencyMs is the capture-side ALSA ring headroom
 	// in milliseconds. Unlike playback, the capture period is pinned at
-	// one Opus frame (960 frames = 20 ms) so the callback fires once per
+	// one codec frame (960 frames = 20 ms) so the callback fires once per
 	// frame; this value only selects the ring depth in periods via
 	// buildCapturePeriods (ceil(ms/20), clamped into [3, 16]). Values of
 	// 60 or below all hit the 3-period floor and are equivalent. A
@@ -184,10 +170,10 @@ const (
 	// DefaultCommsCaptureFramesPerBuffer is the per-callback frame count
 	// handed to malgo (DeviceConfig.PeriodSizeInFrames). 0 means
 	// audiopool.FrameSize (960 = 20 ms @ 48 kHz), keeping one callback
-	// per Opus frame; a negative value lets miniaudio pick a period
+	// per codec frame; a negative value lets miniaudio pick a period
 	// aligned with the native ALSA period; a positive value is passed
 	// through verbatim. The captureChunker re-aligns whatever ALSA
-	// actually delivers onto 960-sample (20 ms) Opus frames, so the
+	// actually delivers onto 960-sample (20 ms) codec frames, so the
 	// encoder pipeline never sees the discrepancy.
 	DefaultCommsCaptureFramesPerBuffer int  = 0
 	DefaultAuthEnable                  bool = true
@@ -255,6 +241,8 @@ type Config struct {
 	CommsAudioMicControl                      string
 	CommsAudioAGCControl                      string
 	CommsInterface                            string
+	CommsVocoderPath                          string
+	CommsExternalVocoder                      string
 	onChangeCallbacks                         []func(*Config)
 	AlfredNodeExpiry                          time.Duration
 	BLOSStatusWorkerInterval                  int
@@ -262,8 +250,6 @@ type Config struct {
 	MeshTopologyMaxDeltaSamples               int
 	InstrumentationIntervalSecs               int
 	OpenMANETWebsocketPort                    int
-	CommsEncoderComplexity                    int
-	CommsPacketLossPerc                       int
 	CommsDSCP                                 int
 	CommsPlaybackLatencyMs                    int
 	CommsCaptureLatencyMs                     int
@@ -487,6 +473,8 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	// Stored raw: the meshNetInterface fallback is resolved in
 	// GetCommsInterface so it tracks hot reloads of meshNetInterface.
 	c.CommsInterface = c.v.GetString("comms.interface")
+	c.CommsVocoderPath = c.v.GetString("comms.vocoderPath")
+	c.CommsExternalVocoder = c.v.GetString("comms.externalVocoder")
 
 	if c.v.IsSet("comms.debug") {
 		c.CommsDebug = c.v.GetBool("comms.debug")
@@ -684,30 +672,6 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 		c.DebugPprofAddress = DefaultDebugPprofAddress
 	}
 
-	// Load comms encoder complexity
-	if c.v.IsSet("comms.encoderComplexity") {
-		c.CommsEncoderComplexity = c.v.GetInt("comms.encoderComplexity")
-	} else {
-		c.CommsEncoderComplexity = DefaultCommsEncoderComplexity
-	}
-
-	// Load comms packet-loss-perc floor for the Opus encoder / FEC adapter.
-	// Clamp to [CommsPacketLossPercMin, CommsPacketLossPercMax]. A value of
-	// 0 (or unset) is treated as "use the default". The FEC adapter uses
-	// this as its floor and is free to raise above it under observed loss.
-	if val := c.v.GetInt("comms.packetLossPerc"); val > 0 {
-		switch {
-		case val < CommsPacketLossPercMin:
-			c.CommsPacketLossPerc = CommsPacketLossPercMin
-		case val > CommsPacketLossPercMax:
-			c.CommsPacketLossPerc = CommsPacketLossPercMax
-		default:
-			c.CommsPacketLossPerc = val
-		}
-	} else {
-		c.CommsPacketLossPerc = DefaultCommsPacketLossPerc
-	}
-
 	// Load comms DSCP marking for RTP/RTCP voice egress. IsSet-guarded so
 	// an explicit `dscp: 0` (marking off) is distinguishable from an
 	// absent key (default EF): the zero value is meaningful here, unlike
@@ -738,7 +702,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	}
 
 	// Load comms capture latency. Sets the capture-side ALSA ring depth:
-	// the period is pinned at one Opus frame (960 frames = 20 ms) and this
+	// the period is pinned at one codec frame (960 frames = 20 ms) and this
 	// value picks how many periods deep the ring is (ceil(ms/20), clamped
 	// into [3, 16]), so values of 60 or below all hit the 3-period floor.
 	// The headroom protects the capture audio thread against OS preemption
@@ -756,7 +720,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	// callback frame count handed to malgo as
 	// DeviceConfig.PeriodSizeInFrames. 0 — also the fallback when the key
 	// is absent — means audiopool.FrameSize (960 = 20 ms @ 48 kHz) so ALSA
-	// wakes the callback once per Opus frame; a negative value lets
+	// wakes the callback once per codec frame; a negative value lets
 	// miniaudio pick a period aligned with the native ALSA period; a
 	// positive value is passed through verbatim. The IsSet guard predates
 	// the malgo migration (0 and absent now behave identically) and is
@@ -1404,24 +1368,23 @@ func (c *Config) GetDebugPprofAddress() string {
 	return c.DebugPprofAddress
 }
 
-// GetCommsEncoderComplexity returns the Opus encoder complexity (0-10).
-func (c *Config) GetCommsEncoderComplexity() int {
+// GetCommsVocoderPath returns comms.vocoderPath, the imbe-vocoder helper
+// program. Empty means the comms package's default install path.
+func (c *Config) GetCommsVocoderPath() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.CommsEncoderComplexity
+	return c.CommsVocoderPath
 }
 
-// GetCommsPacketLossPerc returns the configured Opus packet-loss-perc
-// floor for the FEC adapter. The adapter is free to raise above this
-// value in response to observed RX loss but will never drop below it.
-// Value is clamped to [CommsPacketLossPercMin, CommsPacketLossPercMax]
-// by the loader.
-func (c *Config) GetCommsPacketLossPerc() int {
+// GetCommsExternalVocoder returns comms.externalVocoder, the path of an
+// operator-supplied vocoder library for the imbe-vocoder helper. Empty
+// means the helper's built-in vocoder.
+func (c *Config) GetCommsExternalVocoder() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.CommsPacketLossPerc
+	return c.CommsExternalVocoder
 }
 
 // GetCommsDSCP returns the DSCP for outgoing RTP/RTCP voice sockets,
@@ -1448,7 +1411,7 @@ func (c *Config) GetCommsPlaybackLatencyMs() int {
 }
 
 // GetCommsCaptureLatencyMs returns the capture-side ALSA ring headroom in
-// milliseconds. The capture period is fixed at one Opus frame (20 ms);
+// milliseconds. The capture period is fixed at one codec frame (20 ms);
 // this value only selects the ring depth in periods (ceil(ms/20), clamped
 // into [3, 16]), so values of 60 or below are equivalent. The broadcast
 // stream-open log records the derived period and ring depth.
@@ -1461,7 +1424,7 @@ func (c *Config) GetCommsCaptureLatencyMs() int {
 
 // GetCommsCaptureFramesPerBuffer returns the frame count per capture
 // callback handed to malgo. A value of 0 means audiopool.FrameSize
-// (960 = 20 ms @ 48 kHz mono), matching the Opus encoder frame so each
+// (960 = 20 ms @ 48 kHz mono), matching the IMBE encoder frame so each
 // callback produces exactly one RTP packet; a negative value lets
 // miniaudio pick a period aligned with the native ALSA period; any
 // positive value is passed through verbatim.

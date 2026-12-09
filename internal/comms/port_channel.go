@@ -64,13 +64,13 @@ type McastPortState struct {
 // drains it before falling through to playoutOneFrame so beeps preempt one
 // frame of jitter-buffered audio.
 type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit directly above the playback fields it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
-	// Decoder is this port's private Opus decoder, allocated by
+	// Decoder is this port's private IMBE decoder, allocated by
 	// buildPortDecoders for every receive-capable port. It MUST NOT be
 	// shared between ports: each port's malgo playback callback runs on its
 	// own audio thread and any number of ports can be receive-enabled
-	// concurrently, so a shared decoder would be a C-level data race inside
-	// libopus — and even serialized, interleaving two RTP streams through
-	// one stateful decoder corrupts the prediction state of both. Per-port
+	// concurrently, so a shared decoder would interleave requests on one
+	// helper process — and even serialized, interleaving two RTP streams
+	// through one stateful decoder corrupts the vocoder state of both. Per-port
 	// state also keeps PLC continuity correct per stream.
 	Decoder codec.AudioDecoder
 	RTPSess rtp.Sender
@@ -294,6 +294,26 @@ func (pc *PortChannel) closePartial() {
 
 	if pc.RTCPSend != nil {
 		_ = pc.RTCPSend.Close()
+	}
+
+	if pc.Decoder != nil {
+		_ = pc.Decoder.Close()
+	}
+}
+
+// closeReceiveSide releases what Start's teardown owns for one port: the
+// receive socket, the RTP session, and the decoder's helper process.
+func (pc *PortChannel) closeReceiveSide() {
+	if pc.Receiver != nil {
+		_ = pc.Receiver.Close()
+	}
+
+	if s, ok := pc.RTPSess.(*rtp.Session); ok && s != nil {
+		_ = s.Close()
+	}
+
+	if pc.Decoder != nil {
+		_ = pc.Decoder.Close()
 	}
 }
 

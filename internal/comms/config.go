@@ -26,7 +26,7 @@ import (
 // exposes to the TX path. It extends device.AudioStream (lifecycle
 // Start/Stop/Close, called once per StartHardware cycle) with a per-PTT
 // SetTxEnabled gate. Captured frames always flow to the optional VOX tap;
-// they only flow to the Opus encoder + RTP send when SetTxEnabled(true)
+// they only flow to the IMBE encoder + RTP send when SetTxEnabled(true)
 // is the most recent call. The stream is opened once at StartHardware
 // and stays open for the lifetime of the comms run.
 type BroadcastCapture interface {
@@ -45,7 +45,6 @@ type BroadcastCapture interface {
 // ticker once every gate's window has expired.
 type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directly above the broadcastStream field it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
 	Encoder         codec.AudioEncoder
-	FECAdapter      *FECAdapter
 	WebBridge       *webaudio.Bridge
 	WebEvtSrc       *control.WebEventSource
 	LocalIP         atomic.Pointer[string]
@@ -199,16 +198,20 @@ type CommsConfig struct {
 	ControlSource            string
 	NanoPTTDeviceName        string
 	RtpID                    string
-	McastPorts               []McastPortConfig
-	HalfDuplexThreshold      time.Duration
-	audioInitRetryDelay      time.Duration
-	ROIPMaxTXDuration        time.Duration
-	ROIPVOXHoldTime          time.Duration
-	EncoderComplexity        int
-	PttStartDelayMs          int
-	CaptureFramesPerBuffer   int
-	CaptureLatencyMs         int
-	PacketLossPerc           int
+	// VocoderPath is the imbe-vocoder helper program; empty means
+	// codec.DefaultHelperPath.
+	VocoderPath string
+	// ExternalVocoder is an operator-supplied vocoder library the helper
+	// uses instead of its built-in one; empty means built-in.
+	ExternalVocoder        string
+	McastPorts             []McastPortConfig
+	HalfDuplexThreshold    time.Duration
+	audioInitRetryDelay    time.Duration
+	ROIPMaxTXDuration      time.Duration
+	ROIPVOXHoldTime        time.Duration
+	PttStartDelayMs        int
+	CaptureFramesPerBuffer int
+	CaptureLatencyMs       int
 	// DSCP is applied to both sender sockets of every Send-enabled port
 	// at build time (IP_TOS = DSCP<<2, SO_PRIORITY = 256 + DSCP>>3). The
 	// config layer resolves absent-vs-zero before this struct is built:
@@ -271,8 +274,8 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		ROIPVOXHoldTime:          cfg.ROIPVOXHoldTime,
 		ROIPMaxTXDuration:        cfg.ROIPMaxTXDuration,
 		HalfDuplexThreshold:      cfg.HalfDuplexThreshold,
-		EncoderComplexity:        cfg.EncoderComplexity,
-		PacketLossPerc:           cfg.PacketLossPerc,
+		VocoderPath:              cfg.VocoderPath,
+		ExternalVocoder:          cfg.ExternalVocoder,
 		DSCP:                     cfg.DSCP,
 		PlaybackLatencyMs:        cfg.PlaybackLatencyMs,
 		CaptureLatencyMs:         cfg.CaptureLatencyMs,

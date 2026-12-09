@@ -28,7 +28,6 @@ type CommsSnapshot struct {
 
 	BroadcastEncoder audio.AudioEncoderSnapshot `json:"broadcast_encoder"`
 	WebBridge        webaudio.BridgeSnapshot    `json:"web_bridge"`
-	FECAdapter       FECAdapterSnapshot         `json:"fec_adapter"`
 
 	// ActiveTalkgroup is the 1-based active talk group (0 when nothing
 	// has been selected yet or comms is down).
@@ -170,8 +169,6 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 	}
 
 	rt.WebBridge.Snapshot(&dst.WebBridge)
-
-	rt.FECAdapter.Snapshot(&dst.FECAdapter)
 
 	n := len(rt.Ports)
 	if cap(dst.Ports) < n {

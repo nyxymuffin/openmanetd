@@ -119,6 +119,32 @@ func TestGetCommsInterface(t *testing.T) {
 	}
 }
 
+func TestGetCommsVocoderPath(t *testing.T) {
+	v := viper.New()
+	if got := New(v).GetCommsVocoderPath(); got != "" {
+		t.Errorf("GetCommsVocoderPath() unset = %q, want empty", got)
+	}
+
+	v.Set("comms.vocoderPath", "/opt/imbe-vocoder")
+
+	if got := New(v).GetCommsVocoderPath(); got != "/opt/imbe-vocoder" {
+		t.Errorf("GetCommsVocoderPath() = %q, want %q", got, "/opt/imbe-vocoder")
+	}
+}
+
+func TestGetCommsExternalVocoder(t *testing.T) {
+	v := viper.New()
+	if got := New(v).GetCommsExternalVocoder(); got != "" {
+		t.Errorf("GetCommsExternalVocoder() unset = %q, want empty", got)
+	}
+
+	v.Set("comms.externalVocoder", "/opt/vocoder/libambe.so")
+
+	if got := New(v).GetCommsExternalVocoder(); got != "/opt/vocoder/libambe.so" {
+		t.Errorf("GetCommsExternalVocoder() = %q, want %q", got, "/opt/vocoder/libambe.so")
+	}
+}
+
 func TestGetCommsInterface_followsMeshNetInterfaceReload(t *testing.T) {
 	v := viper.New()
 	v.Set("meshNetInterface", "wlh0")
@@ -904,71 +930,6 @@ func TestGetCommsMicGain(t *testing.T) {
 			got := cfg.GetCommsMicGain()
 			if got != tt.want {
 				t.Errorf("GetCommsMicGain() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestGetCommsPacketLossPerc(t *testing.T) {
-	tests := []struct {
-		name     string
-		setValue *int
-		want     int
-	}{
-		{
-			name:     "returns default when not set",
-			setValue: nil,
-			want:     DefaultCommsPacketLossPerc,
-		},
-		{
-			name:     "returns default when zero (treated as unset)",
-			setValue: intPtr(0),
-			want:     DefaultCommsPacketLossPerc,
-		},
-		{
-			name:     "returns default when negative (treated as unset)",
-			setValue: intPtr(-5),
-			want:     DefaultCommsPacketLossPerc,
-		},
-		{
-			name:     "returns configured value mid-range",
-			setValue: intPtr(25),
-			want:     25,
-		},
-		{
-			name:     "returns configured value at lower clamp",
-			setValue: intPtr(CommsPacketLossPercMin),
-			want:     CommsPacketLossPercMin,
-		},
-		{
-			name:     "returns configured value at upper clamp",
-			setValue: intPtr(CommsPacketLossPercMax),
-			want:     CommsPacketLossPercMax,
-		},
-		{
-			name:     "clamps below floor",
-			setValue: intPtr(5),
-			want:     CommsPacketLossPercMin,
-		},
-		{
-			name:     "clamps above ceiling",
-			setValue: intPtr(60),
-			want:     CommsPacketLossPercMax,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			v := viper.New()
-			if tt.setValue != nil {
-				v.Set("comms.packetLossPerc", *tt.setValue)
-			}
-
-			cfg := New(v)
-
-			got := cfg.GetCommsPacketLossPerc()
-			if got != tt.want {
-				t.Errorf("GetCommsPacketLossPerc() = %v, want %v", got, tt.want)
 			}
 		})
 	}

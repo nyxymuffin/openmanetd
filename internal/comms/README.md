@@ -1,18 +1,30 @@
 # Comms (Push-to-Talk) internals
 
 This directory implements a multicast PTT audio pipeline in Go using malgo
-(miniaudio), Opus, and the [pion](https://github.com/pion) RTP/RTCP stack. It
+(miniaudio), P25 IMBE (via the `imbe-vocoder` helper process), and the [pion](https://github.com/pion) RTP/RTCP stack. It
 supports multiple parallel multicast talk groups, half-duplex enforcement,
 four selectable PTT control sources (OpenVLM HID dongle, ROIP analog-radio
-bridge, web/RPC, and Linux evdev keys), an adaptive Opus FEC controller, and
+bridge, web/RPC, and Linux evdev keys), and
 a browser-driven web mode that bypasses the audio backend entirely. See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the full internal walkthrough; this
 README is the field-operator reference.
 
 Build with `-tags omd_omit_comms` to exclude the entire package from the
 binary (a stub `doc.go` kept behind the matching positive tag satisfies the
-import graph). The full build requires CGo (libopus, hidapi, libasound;
-miniaudio is vendored via malgo).
+import graph). The full build requires CGo (hidapi, libasound;
+miniaudio is vendored via malgo). At runtime every encoder and decoder runs
+the `imbe-vocoder` helper program (default `/usr/bin/imbe-vocoder`,
+override with `comms.vocoderPath`), packaged separately because the
+vocoder library is GPL-2.0-only and openmanetd is GPLv3.
+
+An operator who has a compatible external vocoder library (one exporting
+`ambe_init_enc`/`ambe_init_dec`/`ambe_voice_enc`/`ambe_voice_dec`, as
+Sidetone uses) can set `comms.externalVocoder` to its path; it must be built
+for the node's CPU. The helper tries it on a test frame in a child process
+and falls back to its built-in vocoder if it is missing, isn't a vocoder, or
+crashes or hangs. Either way the helper logs which vocoder it is using on
+the daemon's stderr. Both produce the same IMBE codeword, so nodes using
+either interoperate. No such library is shipped.
 
 ---
 
@@ -26,10 +38,12 @@ miniaudio is vendored via malgo).
    — sockets are still opened for the rest so any port can be enabled later
    without a restart.
 2. **Audio**:
-   - Opus encoder/decoder are created with the VoIP profile.
+   - The IMBE encoder and each port's decoder start their own
+     `imbe-vocoder` helper process and resample between the pipeline's
+     48 kHz and IMBE's 8 kHz.
    - In hardware modes, one shared malgo capture stream feeds an
      [`audio.BroadcastEncoder`](audio/encoder.go) whose dedicated encode
-     goroutine runs Opus + UDP send off the audio callback thread. The
+     goroutine runs IMBE encode + UDP send off the audio callback thread. The
      capture device is opened **once at StartHardware** and stays open for
      the lifetime of the comms run; an atomic TX gate
      (`BroadcastEncoder.SetTxEnabled`) decides per-PTT whether captured
@@ -58,13 +72,6 @@ miniaudio is vendored via malgo).
      fallback for analog radio bridging.
    - `web`: events injected via RPC handlers; the browser owns audio I/O.
    - `nanoptt`: Linux evdev key press → `PTTToggle` (press-to-toggle).
-5. **Adaptive FEC**:
-   - [`FECAdapter`](fec_adapter.go) runs as a separate goroutine, observes
-     each port's jitter-buffer gap-run histogram, and adjusts the Opus
-     encoder's packet-loss-perc level (20 / 30 / 40) in response to the
-     measured loss EWMA. The configured `comms.packetLossPerc` is the
-     **floor**; the adapter only ramps up above it.
-
 ---
 
 ## Audio/codec parameters
@@ -75,19 +82,12 @@ The constants live in [`audiopool/audiopool.go`](audiopool/audiopool.go):
 - `audiopool.Channels` = **1 (mono)**
 - `audiopool.FrameSize` = **960 samples** (20 ms at 48 kHz)
 - `audiopool.EncBufSize` = **1450 bytes** (matches UDP MTU)
-- Opus bitrate (`comms.go` `targetBitrate`, also exported as
-  `comms.TargetBitrate`) = **32 000 bps**
-- Opus complexity (`comms.go` `encoderComplexity`) = **5** (the libopus
-  reference VoIP default), capped at 10 and overridable per
-  `CommsConfig.EncoderComplexity` (1..10). The previous default of 10 was
-  too expensive on `linux/mipsle` edge routers — at complexity 10, Opus
-  encode at 48 kHz mono regularly took 20–30 ms per 20 ms frame, saturating
-  the per-frame budget and dropping captured frames. Operators on faster
-  CPUs can opt back in via `comms.encoderComplexity`.
-- Initial packet loss percent (`comms.go` `packetLossPerc`) = **20**.
-  Clamped to `[10, 40]` and used as the floor by `FECAdapter`.
-- In-band FEC: **enabled**
-- DTX: **disabled**
+- Codec: P25 Phase 1 **88-bit IMBE** (4.4 kbps voice), one 11-byte
+  codeword per 20 ms RTP packet (`codec.IMBEFrameBytes`).
+- The codec runs at **8 kHz**; [`codec/resample.go`](codec/resample.go)
+  converts 48 kHz ↔ 8 kHz with a 72-tap integer FIR filter.
+- Lost frames are concealed by repeating the last codeword at halving
+  volume. There is no in-band FEC.
 
 `audiopool` also exports the `Float32Pool` / `Int16Pool` / `EncBufPool`
 `sync.Pool`s used by the capture / playback / encode hot paths to avoid
@@ -98,7 +98,7 @@ per-frame allocations.
 Each port's malgo playback stream is opened with its
 `DeviceConfig.PeriodSizeInFrames` derived from `comms.playbackLatencyMs` by
 [`audio.Init.BuildAudio`](audio/init.go). When the config value is ≤ 0 the
-code uses `audiopool.FrameSize` (one Opus frame, 20 ms) as a safe default;
+code uses `audiopool.FrameSize` (one codec frame, 20 ms) as a safe default;
 otherwise it computes the equivalent frame count at 48 kHz. The
 `playoutOneFrame` closure is re-aligned onto 20 ms chunks by the
 [playback chunker](audio/malgo_playback.go) regardless of which period ALSA
@@ -114,18 +114,18 @@ absorb different classes of stutter:
 | Class of stutter | Heard by | Mitigated by |
 |---|---|---|
 | Network arrival jitter (out-of-order, late packets) | Local listener | Go jitter prebuffer |
-| Brief packet loss bursts | Local listener | Opus PLC + jitter buffer |
+| Brief packet loss bursts | Local listener | IMBE concealment + jitter buffer |
 | Playback-side OS scheduling stalls | Local listener | malgo playback period buffer |
 | Capture-side OS scheduling stalls | **Remote** listeners | malgo capture period buffer |
 
 #### Tuning `comms.playbackLatencyMs`
 
 Some hardware (e.g. the OpenVLM USB audio class device) wants a very small
-period — ~20 ms or one full Opus frame per callback — which gives the audio
+period — ~20 ms or one full codec frame per callback — which gives the audio
 thread effectively zero scheduling slack and on-device stutter persists even
 with a healthy Go-side jitter buffer. The `comms.playbackLatencyMs` config
 knob lets you suggest a larger period directly (default: **60 ms** = three
-Opus frames per callback, two frames of slack).
+codec frames per callback, two frames of slack).
 
 miniaudio (the C library behind malgo) may still round the period to a
 backend-preferred value at `InitDevice` time — for example ALSA's USB audio
@@ -162,7 +162,7 @@ The shared malgo capture stream is opened with its
 `DeviceConfig.PeriodSizeInFrames` derived from the
 `comms.captureFramesPerBuffer` / `comms.captureLatencyMs` pair by
 [`audio.Init.OpenBroadcastStream`](audio/init.go): `PeriodSizeInFrames`
-defaults to `audiopool.FrameSize` (960, one 20 ms Opus frame) unless an
+defaults to `audiopool.FrameSize` (960, one 20 ms codec frame) unless an
 operator overrides it, and the ALSA periods count (the ring depth) is
 derived from `captureLatencyMs` via `buildCapturePeriods` (clamped to
 `[3, 16]`). The encode pipeline is unchanged because the captureChunker in
@@ -211,7 +211,7 @@ which the chunker already handles transparently.
 Under the unified design the capture device is **opened once** at
 StartHardware and stays open for the lifetime of the comms run. The malgo
 capture callback fires every 20 ms regardless of PTT state — what changes
-per PTT cycle is whether the callback's output reaches the Opus encoder.
+per PTT cycle is whether the callback's output reaches the IMBE encoder.
 
 The pivot is `BroadcastEncoder.SetTxEnabled(bool)`, an atomic gate flipped
 by `beginTransmission` / `endTransmission`. When closed:
@@ -220,22 +220,22 @@ by `beginTransmission` / `endTransmission`. When closed:
   gap stats still advance.
 - The VOX tap (if subscribed) still receives float32 frames so the ROIP
   control source can make PTT decisions while otherwise idle.
-- The Int16 → encCh hand-off is skipped; no Opus encode, no UDP send.
+- The Int16 → encCh hand-off is skipped; no IMBE encode, no UDP send.
 
 This eliminates the per-PTT device open/close that previously caused
 "first-cycle" capture stalls on USB audio class devices.
 
 ### Encode + send goroutine
 
-The malgo capture callback **does not** run the Opus encoder or
+The malgo capture callback **does not** run the IMBE encoder or
 `sendToAllPorts`. Both moved off the audio callback thread into a dedicated
 goroutine inside [`audio.BroadcastEncoder`](audio/encoder.go), mirroring how
-the receive side already isolates Opus decode from each port's malgo
+the receive side already isolates IMBE decode from each port's malgo
 playback callback.
 
 Why: the audio callback fires every 20 ms with no scheduling slack beyond
 the device buffer above. If the work it does ever takes longer than that —
-Opus encode at complexity 10 with FEC, blocking UDP multicast write to
+an IMBE helper round trip, blocking UDP multicast write to
 multiple ports, GC pause, cgo thread handoff — the next callback misses
 its deadline, the ADC ring buffer overruns, and samples are silently
 dropped at the device. Web mode (`controlSource: web`) sidesteps this
@@ -279,7 +279,7 @@ encodeLoop goroutine (separate goroutine)
 `broadcastEncoderChanDepth = 10` frames = **200 ms** of slack, sized to
 match the receive-side jitter prebuffer. Any encoder spike the receiver can
 absorb downstream the producer can absorb upstream too. The previous depth
-of 3 (60 ms) was too tight for slow MIPS targets where Opus encode plus GC
+of 3 (60 ms) was too tight for slow MIPS targets where encoding plus GC
 pauses regularly crossed the per-frame budget. To raise the slack, edit
 `broadcastEncoderChanDepth` in [`audio/encoder.go`](audio/encoder.go) and
 re-bench. Drops are counted, not silenced.
@@ -298,17 +298,17 @@ comms: broadcast cycle stats captured=1500 encoded=1500 dropped=0
 
 - `captured` — frames delivered by malgo to the capture callback
   (≈ 50 × seconds-of-PTT at `audiopool.FrameSize` / `audiopool.SampleRate`)
-- `encoded` — frames the consumer goroutine successfully Opus-encoded and
+- `encoded` — frames the consumer goroutine successfully IMBE-encoded and
   shipped via `sendToAllPorts`
 - `dropped` — frames the producer dropped because `encCh` was full (the
   consumer fell more than 200 ms behind cumulatively)
 - `encode_errors` — frames where `EncodeS16` returned an error;
   the underlying error is also logged at Debug level
-- `encode_dur_max` / `encode_dur_avg` — peak / mean libopus encode time
+- `encode_dur_max` / `encode_dur_avg` — peak / mean IMBE encode time (helper round trip)
   during the cycle. Compare against `frame_budget` (20 ms).
-- `frame_budget` — the per-frame deadline (one Opus frame at 48 kHz mono).
+- `frame_budget` — the per-frame deadline (one codec frame at 48 kHz mono).
   The first frame to cross it within a cycle also triggers a one-shot
-  `comms: opus encode exceeded per-frame budget` Warn.
+  `comms: encode exceeded per-frame budget` Warn.
 - `capture_gap_max` — peak inter-arrival between successive callbacks. A
   value substantially above 20 ms indicates audio-thread preemption.
 - `capture_late` — count of callbacks whose arrival was ≥ 2 × frame_budget
@@ -320,10 +320,10 @@ Diagnostic decision tree from the cycle stats:
 |---------|---------|------------|
 | `dropped=0 encode_errors=0`, no stutter at remote | Pipeline healthy. | Done. |
 | `dropped=0 encode_errors=0`, remote still stutters | Bottleneck is downstream of the encode goroutine. | Tune `SO_SNDBUF` on the multicast sockets; pcap on the wire to look for jitter or loss. |
-| `dropped > 0` | Encode-and-send loop occasionally takes >200 ms cumulative. | Lower `EncoderComplexity` (try 3), grow `broadcastEncoderChanDepth`, or check `actual_input_latency` vs. requested. |
-| `encode_dur_max ≈ frame_budget` | libopus is starving the audio thread. | Lower `EncoderComplexity`. |
+| `dropped > 0` | Encode-and-send loop occasionally takes >200 ms cumulative. | Check the `imbe-vocoder` helper's CPU use, grow `broadcastEncoderChanDepth`, or check `actual_input_latency` vs. requested. |
+| `encode_dur_max ≈ frame_budget` | The encoder helper is too slow for real time on this CPU. | Check CPU contention; the helper's per-frame budget is 200 ms before it errors. |
 | `capture_late > 0` or `capture_gap_max ≫ 20ms` | Audio callback thread is being preempted. | Raise `comms.captureLatencyMs`; check CPU contention. |
-| `encode_errors > 0` | libopus is failing under pressure; the surfaced error message says why. | Address the specific error. |
+| `encode_errors > 0` | The `imbe-vocoder` helper exited or stopped answering; the surfaced error message says why. | Check the helper is installed; restart comms to start a fresh one. |
 
 The same counters are exported atomically via
 [`audio.AudioEncoderSnapshot`](audio/snapshot.go) and surface in the
@@ -346,7 +346,7 @@ periodic instrumentation snapshot under `comms.broadcast_encoder` — see
    channel) before falling through.
 6. **Web mode**: a `webPlayoutLoop` per port uses
    [`jitter.EnableNotify`](rtp/jitter.go) for edge-triggered wakeups and
-   forwards raw Opus payloads to `rt.WebBridge.PushRxFrame`, tagged with
+   forwards raw IMBE payloads to `rt.WebBridge.PushRxFrame`, tagged with
    the port's 1-based talk group channel, for the browser to decode,
    play, and attribute to the right talk group.
 
@@ -456,13 +456,15 @@ RTP encapsulation details:
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |                            SSRC                               |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                       Opus payload…                           |
+|              IMBE codeword (11 bytes)…                        |
 ```
 
-- **Payload type**: `rtp.PayloadTypeOpus = 111` (standard dynamic PT for Opus)
-- **Clock rate**: `48 000 Hz`
+- **Payload type**: `rtp.PayloadTypeIMBE = 100` (dynamic). Inbound packets
+  with any other payload type are rejected as parse errors, so a node still
+  sending Opus (PT 111) is ignored rather than decoded as IMBE.
+- **Clock rate**: `8 000 Hz`
 - **MTU**: `rtp.MTU = 1400` bytes
-- **Frame samples**: `rtp.FrameSamples = 960` (20 ms)
+- **Frame samples**: `rtp.FrameSamples = 160` (20 ms)
 - **SSRC**: `rtp.SSRCFromID(RtpID)` (FNV-1a 32-bit hash; falls back to
   hostname, then local IP)
 
@@ -492,7 +494,7 @@ path). It smooths network reordering and provides Packet Loss Concealment.
 - **Slot indexing**: `seq % maxDepth` — duplicates and stale slots are
   detected without iterating the buffer.
 - **Payload pool**: a per-buffer `sync.Pool` of `[]byte` sized to
-  `MaxOpusPayloadSize = 1275` (RFC 6716 §3.2.1 maximum) eliminates
+  `MaxPayloadSize = 11` (one IMBE codeword) eliminates
   per-packet heap allocations. Consumers **must** call
   `jitter.ReleasePayload(p)` after `DecodeS16` finishes with the buffer.
 - **SSRC tracking**: `PushWithSSRC(ssrc, seq, payload, onChange)` resets
@@ -513,8 +515,7 @@ path). It smooths network reordering and provides Packet Loss Concealment.
   consumers do not call it and pay only a nil-check on the push hot path.
 - **Gap-run histogram** (`atomic.Int64`): `GapRuns1`, `GapRuns2to5`,
   `GapRuns6to10`, `GapRuns11to20`, `GapRuns21to50`, `GapRunsOver50`.
-  Bucket counts of consecutive missing frames; consumed by `FECAdapter`
-  to compute the loss EWMA (see [Adaptive FEC](#adaptive-fec) below).
+  Bucket counts of consecutive missing frames, for loss diagnosis.
 - **Counters** (`atomic.Int64`): `Overflows`, `SSRCResets`, `IdleResets`.
 
 Sequence numbers use **uint16 wrap-around-aware** comparison (`seqLess`)
@@ -524,51 +525,6 @@ The playout clock for hardware mode is the per-port malgo playback
 callback — calling `playoutOneFrame` once per audio period (20 ms). One
 frame is produced per call regardless of whether a real payload or a
 PLC frame is used.
-
----
-
-## Adaptive FEC
-
-[`FECAdapter`](fec_adapter.go) is a damped control loop that observes the
-receive-side jitter-buffer gap-run histogram and adjusts the Opus encoder's
-packet-loss-perc level in response. It runs as a single goroutine per
-comms runtime, spawned during `CommsConfig.Run`, and exits on `ctx.Done()`.
-
-State machine: the controller moves through three discrete levels
-(`fecLevel20 = 20`, `fecLevel30 = 30`, `fecLevel40 = 40`), clamped at the
-configured floor (`comms.packetLossPerc`). The configured value is the
-**lower bound only**; the adapter is free to raise above it but never
-drops below.
-
-- **Tick cadence**: `fecTickInterval = 2 s`. On each tick the adapter
-  reads each port's `RxPushed` and gap-run buckets, computes deltas
-  against the previous tick, and converts the bucket midpoints
-  (`gapBucketMidpoints = [1, 3, 8, 15, 35, 75]`) into an estimated count
-  of missing frames.
-- **EWMA**: `loss_ewma = 0.2 × raw + 0.8 × prev` (`fecEWMAAlpha = 0.2`).
-  At 2 s ticks the 63 % response time is roughly 10 s — long enough to
-  ride out a single noisy window, short enough to catch sustained loss.
-- **Upgrade thresholds** (loss ratio): 20→30 at `0.08`, 30→40 at `0.20`.
-  Requires `fecUpgradeDwell = 2` consecutive ticks above the threshold
-  before transitioning.
-- **Downgrade thresholds**: 40→30 at `0.10`, 30→20 at `0.03`. Requires
-  `fecDowngradeDwell = 15` consecutive ticks below — much longer than
-  upgrade dwell so the adapter does not flap on a brief recovery window.
-- **Idle stall reset**: after `fecSilentStallLimit = 30` ticks (≈ 60 s)
-  with zero pushed and zero gap activity the EWMA is reset to zero. This
-  prevents a stale loss estimate from carrying across a long inter-PTT
-  gap.
-
-Snapshot fields (`FECAdapterSnapshot`, exposed under `comms.fec_adapter`):
-`current_level`, `loss_ewma`, `last_change_unix_nano`, `transitions`,
-`write_errors`, `floor`. See
-[docs/instrumentation-snapshot.md](../../docs/instrumentation-snapshot.md)
-for interpretation heuristics.
-
-The design assumes link symmetry — every node reads its own RX loss and
-applies the result to its own TX encoder. This is sound for the
-omnidirectional-antenna deployment but would need rethinking for
-asymmetric links.
 
 ---
 
@@ -741,7 +697,7 @@ produce no event.
    Error, clears `Broadcasting`, and returns.
 9. Calls `rt.BroadcastStream.SetTxEnabled(true)` to open the TX gate.
    The capture device itself is already running; the gate just lets
-   captured frames reach the Opus encoder.
+   captured frames reach the IMBE encoder.
 
 `endTransmission`:
 
@@ -925,8 +881,6 @@ is emitted by [`CommsSnapshotter`](snapshot.go) under `comms` and contains:
   gate state).
 - `web_bridge` — `webaudio.BridgeSnapshot` (RX frame queue depth, dropped
   frames, web TX inject counts).
-- `fec_adapter` — `FECAdapterSnapshot` (current level, loss EWMA, last
-  change time, transitions, write errors, floor).
 
 Field semantics, unit annotations, and triage heuristics live in
 [docs/instrumentation-snapshot.md](../../docs/instrumentation-snapshot.md).
@@ -969,10 +923,10 @@ comms:
                              # Default 2.0 is the 2026-08-30 bench
                              # residual for the OpenVLM at its shipped
                              # +20 dB analog gain
-  encoderComplexity: 5       # 1..10 (defaults to 5)
-  packetLossPerc: 20         # initial Opus FEC level; clamped [10,40].
-                             # Used as the FEC adapter's lower bound; the
-                             # adapter ramps up to 30 / 40 under loss.
+  vocoderPath: ""            # imbe-vocoder helper; empty →
+                             # /usr/bin/imbe-vocoder
+  externalVocoder: ""        # optional external vocoder library (.so)
+                             # for the helper; empty → built-in
   playbackLatencyMs: 60      # malgo playback period hint (ms);
                              # translated to PeriodSizeInFrames — default
                              # 20 ms when ≤ 0
@@ -980,7 +934,7 @@ comms:
                              # to the ALSA periods count (ring depth)
                              # via buildCapturePeriods (clamped [3,16])
   captureFramesPerBuffer: 0  # malgo capture period frames; 0 → 960 (one
-                             # 20 ms Opus frame), <0 → let miniaudio pick
+                             # 20 ms codec frame), <0 → let miniaudio pick
 
   nanoPTT:
     enable: false
@@ -1032,7 +986,6 @@ audio refactor). ALSA card auto-detection runs for both `openvlm` and
 | [receive.go](receive.go) | `receiveLoop`, `playoutOneFrame`, `webPlayoutLoop`, `halfDuplexDecayLoop`, `isReceivingRemote` |
 | [network.go](network.go) | `buildNetwork`, `buildSinglePortChannel`, `replaceNetwork`, `listenRTPReceiver`, multicast TTL + `SO_RCVBUF` setup |
 | [port_channel.go](port_channel.go) | `McastPortConfig`, `McastPortState`, `PortChannel`, `MarkRemoteRx`, `closePartial` |
-| [fec_adapter.go](fec_adapter.go) | `FECAdapter`, `FECAdapterSnapshot`, EWMA + state machine |
 | [snapshot.go](snapshot.go) | `CommsSnapshot`, `PortSnapshot`, `CommsSnapshotter` (instrumentation registry adapter) |
 | [control_register.go](control_register.go) | `init()` registering the four backends; `buildControlDeps`; `Validate` |
 | [device.go](device.go) | `normalizeControlSource`, `findCommDevice` |
@@ -1044,7 +997,7 @@ audio refactor). ALSA card auto-detection runs for both `openvlm` and
 |---|---|
 | [audio/](audio/) | `BroadcastEncoder` (always-on malgo capture + dedicated encode goroutine + TX gate), `Init` (hardware startup), `PortSlot`, `Deps`, `SendFn`, `AudioEncoderSnapshot` |
 | [audiopool/](audiopool/) | Audio constants (`FrameSize`, `SampleRate`, `Channels`, `EncBufSize`), buffer pools (`Float32Pool`, `Int16Pool`, `EncBufPool`), `RMSEnergy` |
-| [codec/](codec/) | `AudioEncoder`/`AudioDecoder` interfaces, Opus implementation (`NewOpusEncoder`/`NewOpusDecoder`/`EncodeS16`/`DecodeS16`/`DecodeFloat32`/`SetPacketLossPerc`) |
+| [codec/](codec/) | `AudioEncoder`/`AudioDecoder` interfaces, IMBE implementation (`NewIMBEEncoder`/`NewIMBEDecoder`) over the `imbe-vocoder` helper, 48↔8 kHz resampler; `codectest/` fake helper for tests |
 | [control/](control/) | `EventSource`, `PTTEvent`, four backends (`OpenVLMSource`, `ROIPSource`, `NanoPTTSource`, `WebEventSource`), `AuxEvent`/`AuxEventSource`/`AuxEventHandler`, `HalfDuplexGate`, registry (`Register`/`Lookup`/`Factory`/`ControlDeps`), `HIDDevice`/`HIDOpener`, `DetectAndSetALSACard` |
 | [control/alsa/](control/alsa/) | `Controller` — pure-Go ALSA mixer `AuxEventHandler` for VOL+/VOL− on the OpenVLM; `Volume` — absolute State/Apply used by `GetAudioMixer`/`UpdateAudioMixer` and the startup mixer re-apply; shared candidate-list resolution (`ResolveCtl`) |
 | [device/](device/) | `AudioStream` interface + `NewMalgoStream`, `DiscoverCM108` (unified sysfs walk) + `CM108Descriptor`, `CheckOpenVLMIdentity` (HID GPIO1 strap probe), `Cache`, `FindEvdev`, `IfaceIPv4`/`JoinMulticastGroup`, `ResolveAudio`/`LogAudioDevices` |

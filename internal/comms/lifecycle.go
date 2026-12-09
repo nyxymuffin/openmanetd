@@ -16,7 +16,6 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/device"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
-	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -381,7 +380,7 @@ func (cfg *CommsConfig) startAnnouncer(ctx context.Context, rt *CommsRuntime) {
 		return
 	}
 
-	player, err := announce.New(cfg.Log, func(frame []int16) bool {
+	player, err := announce.New(cfg.Log, cfg.helperPath(), func(frame []int16) bool {
 		return cfg.queueLocalAudioFrame(rt, frame)
 	})
 	if err != nil {
@@ -553,8 +552,12 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	// ── codec ──────────────────────────────────────────────────────────────
 	enc, err := cfg.buildEncoder()
 	if err != nil {
-		return fmt.Errorf("comms: failed to build Opus encoder: %w", err)
+		return fmt.Errorf("comms: failed to build encoder: %w", err)
 	}
+
+	// Start blocks until comms stops, so this stops the encoder's helper
+	// process on every exit path, after the audio threads are torn down.
+	defer func() { _ = enc.Close() }()
 
 	// ── beep tones ─────────────────────────────────────────────────────────
 	// Phase 5: beep buffers are int16-native so they can be written directly
@@ -578,12 +581,12 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 
 	// Per-port decoders: allocated after buildNetwork so every
 	// receive-capable port (Receiver != nil) gets its own instance.
-	if decErr := buildPortDecoders(ports); decErr != nil {
+	if decErr := cfg.buildPortDecoders(ports); decErr != nil {
 		for _, pc := range ports {
 			pc.closePartial()
 		}
 
-		return fmt.Errorf("comms: failed to build Opus decoders: %w", decErr)
+		return fmt.Errorf("comms: failed to build decoders: %w", decErr)
 	}
 
 	// ── assemble runtime ───────────────────────────────────────────────────
@@ -597,14 +600,6 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 
 	rt.LocalIP.Store(&localIP)
 
-	// ── FEC adapter ────────────────────────────────────────────────────────
-	// Construct after ports are populated so the adapter's prev slice is
-	// sized correctly. The constructor also makes an initial
-	// SetPacketLossPerc(floor) call to scrub any stale level from a prior
-	// enable cycle. The Run goroutine is launched inside cfg.Run()
-	// alongside halfDuplexDecayLoop.
-	rt.FECAdapter = NewFECAdapter(rt, enc, cfg.PacketLossPerc, cfg.Log)
-
 	// Wrap the static config and the freshly built runtime in a *Service
 	// so the HTTP handlers and other consumers can resolve them via
 	// SetDefault / Default. The Service is published just before the event
@@ -614,15 +609,7 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 
 	defer func() {
 		for _, pc := range rt.Ports {
-			if pc.Receiver != nil {
-				_ = pc.Receiver.Close()
-			}
-
-			if pc.RTPSess != nil {
-				if s, ok := pc.RTPSess.(*rtp.Session); ok {
-					_ = s.Close()
-				}
-			}
+			pc.closeReceiveSide()
 		}
 
 		SetDefault(nil)

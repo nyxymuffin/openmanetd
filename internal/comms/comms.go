@@ -3,36 +3,13 @@ package comms
 import (
 	"fmt"
 
-	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/codec"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 )
 
 // ─── Package-level constants ──────────────────────────────────────────────────
 
-// TargetBitrate is the Opus encoder bitrate in bits-per-second used for all
-// comms TX. Exported so the RPC layer can report it to UI clients.
-const TargetBitrate int = 32000
-
 const (
-	targetBitrate int = TargetBitrate
-	// encoderComplexity is the default Opus encoder complexity used when
-	// CommsConfig.EncoderComplexity is unset or out of range. Complexity is
-	// the libopus quality/CPU tradeoff knob: 0 is fastest, 10 is highest
-	// quality. The libopus reference default for VoIP is 5.
-	//
-	// We default to 5 because the deployment target includes constrained
-	// MIPS/ARM edge routers (per CLAUDE.md the binary must run on
-	// linux/mipsle). Empirically, complexity 10 at 48 kHz mono can take
-	// 20-30 ms per 20 ms frame on those CPUs, which saturates the
-	// per-frame budget and causes the malgo capture callback to
-	// overflow encCh and drop frames — surfacing as audible stutter on
-	// the receive side. Web mode bypasses this entirely (the browser
-	// supplies pre-encoded Opus), which is why the symptom is hardware-
-	// mode only. Operators on faster CPUs can opt back in to complexity 10
-	// via cfg.EncoderComplexity.
-	encoderComplexity int    = 5
-	packetLossPerc    int    = 20
 	defaultKey        string = "any"
 	defaultIface      string = "br-ahwlan"
 	defaultCommDevice string = "/dev/hidraw0/*"
@@ -42,38 +19,36 @@ const (
 
 // ─── codec construction ──────────────────────────────────────────────────────
 
+// helperPath is the imbe-vocoder program every codec instance runs.
+func (cfg *CommsConfig) helperPath() string {
+	if cfg.VocoderPath == "" {
+		return codec.DefaultHelperPath
+	}
+
+	return cfg.VocoderPath
+}
+
 func (cfg *CommsConfig) buildEncoder() (codec.AudioEncoder, error) {
-	complexity := cfg.EncoderComplexity
-	if complexity <= 0 || complexity > 10 {
-		complexity = encoderComplexity
-	}
-
-	perc := cfg.PacketLossPerc
-	if perc < 10 || perc > 40 {
-		perc = packetLossPerc
-	}
-
-	enc, err := codec.NewOpusEncoder(audiopool.SampleRate, audiopool.Channels, targetBitrate, complexity, perc)
+	enc, err := codec.NewIMBEEncoder(cfg.helperPath(), cfg.ExternalVocoder)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("imbe encoder: %w", err)
 	}
 
 	return enc, nil
 }
 
-// buildPortDecoders allocates a private Opus decoder for every receive-capable
+// buildPortDecoders allocates a private IMBE decoder for every receive-capable
 // port. Decoders are stateful and NOT safe for concurrent use, and any number
 // of ports can be receive-enabled at once (each with its own playback thread),
 // so one decoder per port is a correctness requirement, not an optimization.
-// libopus decoder state is ~27 KB per instance — affordable even on the MIPS
-// targets at the default five talk groups.
-func buildPortDecoders(ports []*PortChannel) error {
+// Each decoder is its own small imbe-vocoder process.
+func (cfg *CommsConfig) buildPortDecoders(ports []*PortChannel) error {
 	for _, pc := range ports {
 		if pc.Receiver == nil {
 			continue
 		}
 
-		dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
+		dec, err := codec.NewIMBEDecoder(cfg.helperPath(), cfg.ExternalVocoder)
 		if err != nil {
 			return fmt.Errorf("port decoder: %w", err)
 		}

@@ -34,7 +34,7 @@ internal/api/                     AUTO-GENERATED protobuf + ConnectRPC Go stubs 
 internal/frontend/                HTTP server: serves React SPA, proxies /api/* and /ws to port 8087
 internal/database/                SQLite: schema.sql + query.sql; models/ is generated
 internal/config/                  Viper-backed config (reads /etc/openmanetd/config.yml)
-internal/comms/                   Opus/RTP push-to-talk audio (malgo/miniaudio, CGO required)
+internal/comms/                   IMBE/RTP push-to-talk audio (malgo/miniaudio, CGO required)
 internal/blos/                    BLOS/Tailscale overlay
 internal/mgmt/                    Alfred mesh management + wireless config
 internal/instrumentation/         Periodic JSON runtime snapshot (field reference: docs/instrumentation-snapshot.md)

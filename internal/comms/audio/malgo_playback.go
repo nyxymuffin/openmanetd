@@ -19,7 +19,7 @@ import (
 // requested period sizes up to a power of two (e.g. it gives us
 // 1024-frame periods when we ask for 960). The downstream
 // playoutFrame closure (cfg.playoutOneFrame) was written assuming
-// exactly one Opus frame per call (audiopool.FrameSize == 960). The
+// exactly one codec frame per call (audiopool.FrameSize == 960). The
 // chunker stages a 960-sample buffer between the malgo callback and
 // playoutFrame so the latter always sees a properly sized slice
 // regardless of what miniaudio asks for.
@@ -36,7 +36,7 @@ type playbackChunker struct {
 // emitting silence from a half-initialized staging buffer.
 //
 // Chunk size is fixed at audiopool.FrameSize (960 samples = 20 ms @
-// 48 kHz) — the same size the Opus codec / playoutFrame closure
+// 48 kHz) — the same size the codec / playoutFrame closure
 // require. There is no use case for a different chunk size in this
 // codebase, so it is not exposed as a parameter.
 func newPlaybackChunker(

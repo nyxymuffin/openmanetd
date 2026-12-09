@@ -22,7 +22,7 @@ import (
 // negative value.
 const defaultPttStartDelayMs = 50
 
-// frameDuration is the wall-clock length of one Opus frame at the
+// frameDuration is the wall-clock length of one codec frame at the
 // capture/playback sample rate (20 ms). The start/stop beeps are
 // exactly one frame long.
 const frameDuration = time.Duration(audiopool.FrameSize) * time.Second /
@@ -305,7 +305,7 @@ func (cfg *CommsConfig) playCue(rt *CommsRuntime, c announce.Cue) {
 // The broadcast capture stream is opened once at StartHardware and stays
 // open for the lifetime of the comms run. beginTransmission flips an atomic
 // gate inside BroadcastCapture so the captureCallback begins forwarding
-// frames to the Opus encoder + RTP send pipeline. When the gate is closed
+// frames to the IMBE encoder + RTP send pipeline. When the gate is closed
 // the capture callback still runs (the VOX tap continues to observe mic
 // frames) but encoded frames never hit the wire.
 func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
@@ -460,10 +460,6 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 	}
 
 	go cfg.halfDuplexDecayLoop(ctx, rt)
-
-	if rt.FECAdapter != nil {
-		go rt.FECAdapter.Run(ctx)
-	}
 
 	if rt.Link != nil {
 		go rt.Link.Run(ctx)

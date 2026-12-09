@@ -1,6 +1,6 @@
 // Package webaudio hosts the web-mode audio bridge that replaces the malgo
 // pipeline when the comms control source is "web". The browser becomes the audio
-// I/O device: it sends Opus frames over RPC (TX) and receives Opus frames
+// I/O device: it sends IMBE frames over RPC (TX) and receives IMBE frames
 // popped from the per-port jitter buffer (RX). The bridge is a small plumbing
 // layer between those RPC streams and the parent comms runtime — it never
 // imports the parent package, keeping the dependency direction one-way.
@@ -11,17 +11,19 @@ import (
 	"sync/atomic"
 
 	"github.com/rs/zerolog"
+
+	"github.com/openmanet/openmanetd/internal/comms/codec"
 )
 
-// SendFn delivers an Opus payload from the browser to every send-enabled
+// SendFn delivers an IMBE payload from the browser to every send-enabled
 // multicast port. The parent package captures this callback at bridge
 // construction so webaudio has no knowledge of ports or runtime state.
-type SendFn func(opusData []byte)
+type SendFn func(payload []byte)
 
-// maxFrameBytes is the pool buffer capacity for RX frames. RFC 6716 caps a
-// single Opus frame at 1275 bytes, and the jitter buffer upstream rejects
-// anything larger, so every payload reaching PushRxFrame fits.
-const maxFrameBytes = 1275
+// maxFrameBytes is the pool buffer capacity for RX frames: one IMBE
+// codeword. The jitter buffer upstream rejects anything larger, so every
+// payload reaching PushRxFrame fits.
+const maxFrameBytes = codec.IMBEFrameBytes
 
 // rxFrameDepth bounds the RX channel at ~200 ms of slack (10 frames at
 // 50 fps), matching the pipeline's latency budget. Depth beyond that only
@@ -31,7 +33,7 @@ const maxFrameBytes = 1275
 // pinned a full second back.
 const rxFrameDepth = 10
 
-// Frame carries one Opus payload from the mesh through the bridge to an
+// Frame carries one IMBE payload from the mesh through the bridge to an
 // RPC consumer. The backing buffer is pooled: the consumer must call
 // Release exactly once when done with Data (after stream.Send has
 // marshaled it), and must not retain the slice afterwards. The zero Frame
@@ -43,7 +45,7 @@ type Frame struct {
 	ch  byte
 }
 
-// Data returns the Opus payload. Valid until Release is called.
+// Data returns the IMBE payload. Valid until Release is called.
 func (f Frame) Data() []byte {
 	if f.buf == nil {
 		return nil
@@ -70,10 +72,10 @@ func (f Frame) Release() {
 
 // Bridge connects the web RPC streaming handlers to the comms runtime.
 //
-//   - TX path: the RPC handler calls InjectTxFrame with Opus bytes from
+//   - TX path: the RPC handler calls InjectTxFrame with IMBE bytes from
 //     the browser; the bridge forwards them via SendFn to all
 //     send-enabled multicast ports.
-//   - RX path: webPlayoutLoop calls PushRxFrame with raw Opus payloads
+//   - RX path: webPlayoutLoop calls PushRxFrame with raw IMBE payloads
 //     from the jitter buffer; the RPC handler reads them from RxFrames
 //     and streams them back to the browser.
 type Bridge struct {
@@ -121,16 +123,18 @@ func NewBridge(log zerolog.Logger, send SendFn) *Bridge {
 	return b
 }
 
-// InjectTxFrame forwards a raw Opus frame from the web client to all
-// send-enabled multicast ports via the bound SendFn. If the SendFn is
-// nil the call is a no-op so a partially constructed bridge does not
-// panic during early shutdown.
-func (b *Bridge) InjectTxFrame(opusData []byte) {
-	if b == nil || b.send == nil {
+// InjectTxFrame forwards one IMBE codeword from the web client to all
+// send-enabled multicast ports via the bound SendFn. Payloads that are not
+// exactly one codeword (e.g. an older client still sending Opus) are
+// dropped rather than put on the mesh. If the SendFn is nil the call is a
+// no-op so a partially constructed bridge does not panic during early
+// shutdown.
+func (b *Bridge) InjectTxFrame(payload []byte) {
+	if b == nil || b.send == nil || len(payload) != codec.IMBEFrameBytes {
 		return
 	}
 
-	b.send(opusData)
+	b.send(payload)
 }
 
 // AddConsumer registers an RPC stream as a reader of RxFrames. The producer
@@ -181,7 +185,7 @@ func (b *Bridge) HasConsumer() bool {
 	return b != nil && b.consumers.Load() > 0
 }
 
-// RxFrames returns a receive-only channel that delivers Opus frames from
+// RxFrames returns a receive-only channel that delivers IMBE frames from
 // the mesh to the RPC handler. The consumer must Release every frame it
 // receives.
 func (b *Bridge) RxFrames() <-chan Frame {
@@ -192,12 +196,12 @@ func (b *Bridge) RxFrames() <-chan Frame {
 	return b.rxFrames
 }
 
-// PushRxFrame delivers a raw Opus payload for the web client, tagged with
+// PushRxFrame delivers a raw IMBE payload for the web client, tagged with
 // the 1-based talk group channel it was received on (0 = unknown). The
 // payload is copied into a pooled buffer, so the caller's slice may be
 // reused the moment the call returns. Non-blocking; if the channel is full
 // the frame is dropped and its buffer recycled.
-func (b *Bridge) PushRxFrame(ch byte, opusData []byte) {
+func (b *Bridge) PushRxFrame(ch byte, payload []byte) {
 	if b == nil {
 		return
 	}
@@ -208,18 +212,18 @@ func (b *Bridge) PushRxFrame(ch byte, opusData []byte) {
 	b.RxPushIn.Add(1)
 
 	// Cannot happen with a conforming upstream (the jitter buffer rejects
-	// payloads over the RFC 6716 cap); guard so a future caller cannot
-	// overrun the pooled buffer.
-	if len(opusData) > maxFrameBytes {
+	// payloads over one codeword); guard so a future caller cannot overrun
+	// the pooled buffer.
+	if len(payload) > maxFrameBytes {
 		b.RxPushDrop.Add(1)
 
 		return
 	}
 
 	bufPtr := b.framePool.Get().(*[]byte) //nolint:forcetypeassert
-	copy((*bufPtr)[:len(opusData)], opusData)
+	copy((*bufPtr)[:len(payload)], payload)
 
-	f := Frame{b: b, buf: bufPtr, n: len(opusData), ch: ch}
+	f := Frame{b: b, buf: bufPtr, n: len(payload), ch: ch}
 
 	select {
 	case b.rxFrames <- f:

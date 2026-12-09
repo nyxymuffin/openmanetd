@@ -1,5 +1,5 @@
 // Package audio hosts the malgo (miniaudio) capture/playback wrappers and
-// the Opus broadcast encoder used by the comms subsystem. The package owns
+// the IMBE broadcast encoder used by the comms subsystem. The package owns
 // the hardware-bound side of the audio pipeline (malgo stream lifecycle, the
 // dedicated encode-and-send goroutine, and the per-port playback open path)
 // while the parent comms package retains the orchestration layer
@@ -37,7 +37,7 @@ const frameDuration = time.Duration(audiopool.FrameSize) * time.Second /
 // jitter buffer prebuffer (rtp.PrebufferPackets * 20 ms) so that any
 // transient encoder spike the receiver can absorb downstream the producer
 // can absorb upstream too. The previous depth of 3 (60 ms) was too tight
-// for slow MIPS targets where Opus encoding plus GC pauses regularly
+// for slow MIPS targets where encoding plus GC pauses regularly
 // crossed the per-frame budget; channel-full drops then manifested as
 // stutter on the receive side. Channel-full drops are still counted in
 // framesDropped and surfaced in the per-cycle Debug log so a regression
@@ -125,7 +125,7 @@ func micGainQ8(gain float32) int32 {
 	return q
 }
 
-// SendFn delivers an Opus payload to every send-enabled multicast port.
+// SendFn delivers an IMBE payload to every send-enabled multicast port.
 // The parent comms package binds it to its sendToAllPorts helper at
 // BroadcastEncoder construction so this package never touches port lists.
 type SendFn func(payload []byte)
@@ -146,7 +146,7 @@ type Deps struct {
 	// default audiopool.FrameSize; a negative value lets miniaudio pick
 	// a period aligned with the native ALSA period. A positive value is
 	// passed through verbatim. The default (audiopool.FrameSize = 960 @
-	// 48 kHz mono = 20 ms) matches the Opus encoder frame so every
+	// 48 kHz mono = 20 ms) matches the IMBE encoder frame so every
 	// callback produces exactly one RTP packet with no accumulation
 	// step.
 	CaptureFramesPerBuffer int
@@ -186,7 +186,7 @@ type captureOpener func(onFrame func(samples []int16)) (captureStream, error)
 
 // BroadcastEncoder owns the always-on capture stream and a dedicated
 // encode-and-send goroutine. It exists so that the audio callback thread
-// never runs the Opus encoder or a blocking UDP write — both of those move
+// never runs the IMBE encoder or a blocking UDP write — both of those move
 // to the goroutine, which has its own scheduling slack absorbed by encCh.
 //
 // The capture hot path is int16-native: the audio callback receives an
@@ -199,7 +199,7 @@ type captureOpener func(onFrame func(samples []int16)) (captureStream, error)
 // StartHardware and stays open for the lifetime of the comms run. The
 // captureCallback always fires; txEnabled (an atomic bool toggled by
 // beginTransmission / endTransmission) gates whether captured frames
-// reach the Opus encoder. The VOX tap runs regardless of the gate so the
+// reach the IMBE encoder. The VOX tap runs regardless of the gate so the
 // ROIP control source can drive PTT off the same always-on capture.
 type BroadcastEncoder struct {
 	s                captureStream
@@ -251,7 +251,7 @@ func NewBroadcastEncoder(deps Deps, open captureOpener) (*BroadcastEncoder, erro
 }
 
 // SetTxEnabled toggles the TX gate. When v is true, captured frames
-// begin flowing into the Opus encoder + RTP send pipeline; when v is
+// begin flowing into the IMBE encoder + RTP send pipeline; when v is
 // false the callback continues to run the VOX tap and advance
 // framesCaptured but drops frames before the encCh hand-off. Safe to
 // call from any goroutine — the underlying atomic transition is
@@ -376,7 +376,7 @@ func (be *BroadcastEncoder) captureCallback(in []int16) {
 	}
 }
 
-// encodeLoop drains encCh, applying gain → Opus EncodeS16 → RTP send.
+// encodeLoop drains encCh, applying gain → IMBE EncodeS16 → RTP send.
 // Exits when encCh is closed by Close.
 func (be *BroadcastEncoder) encodeLoop() {
 	defer close(be.done)
@@ -422,7 +422,7 @@ func (be *BroadcastEncoder) encodeOne(fp *[]int16) {
 
 	if encErr != nil {
 		be.encodeErrors.Add(1)
-		be.deps.Log.Debug().Err(encErr).Msg("comms: opus encode failed")
+		be.deps.Log.Debug().Err(encErr).Msg("comms: encode failed")
 
 		return
 	}
@@ -499,8 +499,8 @@ func (be *BroadcastEncoder) recordEncodeDuration(d time.Duration) {
 		be.deps.Log.Warn().
 			Dur("encode_dur", d).
 			Dur("frame_budget", frameDuration).
-			Msg("comms: opus encode exceeded per-frame budget; expect TX frame drops " +
-				"and RX stutter — lower cfg.EncoderComplexity")
+			Msg("comms: encode exceeded per-frame budget; expect TX frame drops " +
+				"and RX stutter — check the imbe-vocoder helper's CPU use")
 	}
 }
 
@@ -509,7 +509,7 @@ func (be *BroadcastEncoder) recordEncodeDuration(d time.Duration) {
 // counters, gap statistics, TX gate) is handled in SetTxEnabled. Under
 // the unified design the capture callback runs continuously from Start
 // to Stop; SetTxEnabled gates whether captured frames are forwarded to
-// the Opus encoder.
+// the IMBE encoder.
 func (be *BroadcastEncoder) Start() error {
 	if err := be.s.Start(); err != nil {
 		return fmt.Errorf("broadcast stream start: %w", err)

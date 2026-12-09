@@ -11,6 +11,7 @@ import (
 
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/codec"
+	"github.com/openmanet/openmanetd/internal/comms/codec/codectest"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 )
 
@@ -63,96 +64,61 @@ func BenchmarkSwappableSenderWrite(b *testing.B) {
 
 // ─── Codec benchmarks ────────────────────────────────────────────────────────
 
-func BenchmarkEncodeOpus(b *testing.B) {
-	enc, err := codec.NewOpusEncoder(audiopool.SampleRate, audiopool.Channels, targetBitrate, encoderComplexity, packetLossPerc)
+// benchCodec starts an IMBE encoder and decoder on the fake helper and
+// returns one encoded 440 Hz frame. Timings include the pipe round trip
+// and resampling but not the real vocoder's DSP cost.
+func benchCodec(b *testing.B) (codec.AudioEncoder, codec.AudioDecoder, []byte) {
+	b.Helper()
+
+	path := codectest.HelperPath(b, codectest.ModeWorking)
+
+	enc, err := codec.NewIMBEEncoder(path, "")
 	if err != nil {
 		b.Fatal(err)
 	}
+
+	b.Cleanup(func() { _ = enc.Close() })
+
+	dec, err := codec.NewIMBEDecoder(path, "")
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Cleanup(func() { _ = dec.Close() })
 
 	pcm := make([]int16, audiopool.FrameSize)
 	for i := range pcm {
 		pcm[i] = int16(math.Sin(2*math.Pi*440*float64(i)/float64(audiopool.SampleRate)) * 16000)
 	}
 
-	buf := make([]byte, 1500)
+	encoded := make([]byte, codec.IMBEFrameBytes)
+	if _, err := enc.EncodeS16(pcm, encoded); err != nil {
+		b.Fatal(err)
+	}
 
-	b.ResetTimer()
+	return enc, dec, encoded
+}
+
+func BenchmarkEncodeIMBE(b *testing.B) {
+	enc, _, _ := benchCodec(b)
+	pcm := make([]int16, audiopool.FrameSize)
+	out := make([]byte, codec.IMBEFrameBytes)
+
 	b.ReportAllocs()
 
 	for b.Loop() {
-		if _, err := enc.Encode(pcm, buf); err != nil {
+		if _, err := enc.EncodeS16(pcm, out); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
-// BenchmarkDecodeOpus measures the Encode→Decode (int16) round-trip used by
-// the send path.
-func BenchmarkDecodeOpus(b *testing.B) {
-	enc, err := codec.NewOpusEncoder(audiopool.SampleRate, audiopool.Channels, targetBitrate, encoderComplexity, packetLossPerc)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	pcm := make([]int16, audiopool.FrameSize)
-	for i := range pcm {
-		pcm[i] = int16(math.Sin(2*math.Pi*440*float64(i)/float64(audiopool.SampleRate)) * 16000)
-	}
-
-	buf := make([]byte, 1500)
-
-	n, err := enc.Encode(pcm, buf)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	encoded := buf[:n]
+// BenchmarkDecodeIMBES16 measures the receive hot path: DecodeS16 decodes
+// into a caller-supplied buffer.
+func BenchmarkDecodeIMBES16(b *testing.B) {
+	_, dec, encoded := benchCodec(b)
 	out := make([]int16, audiopool.FrameSize)
 
-	b.ResetTimer()
-	b.ReportAllocs()
-
-	for b.Loop() {
-		if _, err := dec.Decode(encoded, out); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-// BenchmarkDecodeOpusS16 measures the receive hot path: DecodeS16 decodes
-// directly into an int16 output buffer (Phase 5 int16-native pipeline).
-func BenchmarkDecodeOpusS16(b *testing.B) {
-	enc, err := codec.NewOpusEncoder(audiopool.SampleRate, audiopool.Channels, targetBitrate, encoderComplexity, packetLossPerc)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	pcm := make([]int16, audiopool.FrameSize)
-	for i := range pcm {
-		pcm[i] = int16(math.Sin(2*math.Pi*440*float64(i)/float64(audiopool.SampleRate)) * 16000)
-	}
-
-	buf := make([]byte, 1500)
-
-	n, err := enc.Encode(pcm, buf)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	encoded := buf[:n]
-	out := make([]int16, audiopool.FrameSize)
-
-	b.ResetTimer()
 	b.ReportAllocs()
 
 	for b.Loop() {
@@ -235,12 +201,12 @@ func BenchmarkParseIncomingRTP(b *testing.B) {
 	orig := &pionrtp.Packet{
 		Header: pionrtp.Header{
 			Version:        2,
-			PayloadType:    rtp.PayloadTypeOpus,
+			PayloadType:    rtp.PayloadTypeIMBE,
 			SequenceNumber: 42,
 			Timestamp:      1000,
 			SSRC:           0xDEADBEEF,
 		},
-		Payload: make([]byte, 100),
+		Payload: make([]byte, codec.IMBEFrameBytes),
 	}
 
 	raw, err := orig.Marshal()
@@ -358,33 +324,10 @@ func BenchmarkPlayoutOneFrame_Mock(b *testing.B) {
 	}
 }
 
-// BenchmarkPlayoutOneFrame_Real measures playoutOneFrame using the real Opus
-// decoder, confirming that DecodeFloat32 directly into a caller-supplied
-// buffer yields 0 allocs/op.
+// BenchmarkPlayoutOneFrame_Real measures playoutOneFrame with an IMBE
+// decoder on the fake helper.
 func BenchmarkPlayoutOneFrame_Real(b *testing.B) {
-	enc, err := codec.NewOpusEncoder(audiopool.SampleRate, audiopool.Channels, targetBitrate, encoderComplexity, packetLossPerc)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	pcm := make([]int16, audiopool.FrameSize)
-	for i := range pcm {
-		pcm[i] = int16(math.Sin(2*math.Pi*440*float64(i)/float64(audiopool.SampleRate)) * 16000)
-	}
-
-	encBuf := make([]byte, 1500)
-
-	n, err := enc.Encode(pcm, encBuf)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	encoded := encBuf[:n]
+	_, dec, encoded := benchCodec(b)
 
 	cfg := &CommsConfig{Log: zerolog.Nop()}
 
@@ -409,35 +352,15 @@ func BenchmarkPlayoutOneFrame_Real(b *testing.B) {
 
 // ─── PLC decode benchmark ───────────────────────────────────────────────────
 
-// BenchmarkPlayoutOneFrame_PLC measures the PLC decode path through
-// playoutOneFrame using the real Opus decoder. The jitter buffer is set up
-// so that every call hits the conceal branch and invokes DecodePLCFloat32.
+// BenchmarkPlayoutOneFrame_PLC measures the concealment path through
+// playoutOneFrame: every call hits the conceal branch, which repeats the
+// last good frame through the decoder.
 func BenchmarkPlayoutOneFrame_PLC(b *testing.B) {
-	enc, err := codec.NewOpusEncoder(audiopool.SampleRate, audiopool.Channels, targetBitrate, encoderComplexity, packetLossPerc)
-	if err != nil {
-		b.Fatal(err)
-	}
+	_, dec, encoded := benchCodec(b)
 
-	dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	// Feed the decoder one real frame first so PLC has state to work with.
-	pcm := make([]int16, audiopool.FrameSize)
-	for i := range pcm {
-		pcm[i] = int16(math.Sin(2*math.Pi*440*float64(i)/float64(audiopool.SampleRate)) * 16000)
-	}
-
-	encBuf := make([]byte, 1500)
-
-	n, err := enc.Encode(pcm, encBuf)
-	if err != nil {
-		b.Fatal(err)
-	}
-
+	// Feed the decoder one real frame first so concealment has a frame to repeat.
 	warmup := make([]int16, audiopool.FrameSize)
-	if _, err := dec.DecodeS16(encBuf[:n], warmup); err != nil {
+	if _, err := dec.DecodeS16(encoded, warmup); err != nil {
 		b.Fatal(err)
 	}
 
@@ -453,7 +376,7 @@ func BenchmarkPlayoutOneFrame_PLC(b *testing.B) {
 	// Prime the jitter buffer with a single push+pop so started=true and
 	// lastPush is recent; subsequent playoutOneFrame calls will hit conceal.
 	jb := rtp.NewJitterBuffer(1, rtp.MaxDepth)
-	jb.Push(0, encBuf[:n])
+	jb.Push(0, encoded)
 	jb.PopReady()
 
 	out := make([]int16, audiopool.FrameSize)
@@ -462,8 +385,8 @@ func BenchmarkPlayoutOneFrame_PLC(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		// Reset consecutivePLC each iteration so we always exercise the
-		// PLC decode path rather than falling through to silence.
+		// Reset ConsecutivePLC each iteration so we always exercise the
+		// concealment path rather than falling through to silence.
 		pc.ConsecutivePLC = 0
 		cfg.playoutOneFrame(pc, rt, jb, out)
 	}

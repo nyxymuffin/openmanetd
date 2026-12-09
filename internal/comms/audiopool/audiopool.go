@@ -27,9 +27,8 @@ const (
 	// end-of-stream. Callers needing a time.Duration should multiply by
 	// time.Millisecond.
 	ConcealRecentWindow int = 200
-	// EncBufSize is the maximum Opus encode output buffer. 1450 bytes matches
-	// the UDP MTU and is far larger than typical Opus output (~80–160 B at
-	// 32 kbps).
+	// EncBufSize is the encode output buffer size. 1450 bytes matches the
+	// UDP MTU; an IMBE codeword needs only 11.
 	EncBufSize int = 1450
 )
 
@@ -54,7 +53,7 @@ var Int16Pool = sync.Pool{ //nolint:gochecknoglobals
 	},
 }
 
-// EncBufPool pools Opus encode output buffers sized for the UDP MTU.
+// EncBufPool pools encode output buffers sized for the UDP MTU.
 var EncBufPool = sync.Pool{ //nolint:gochecknoglobals
 	New: func() any {
 		s := make([]byte, EncBufSize)

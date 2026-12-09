@@ -50,7 +50,7 @@ func buildRTPPacket(t *testing.T, ssrc uint32, seq uint16, payload []byte) []byt
 	pkt := &pionrtp.Packet{
 		Header: pionrtp.Header{
 			Version:        2,
-			PayloadType:    111,
+			PayloadType:    rtp.PayloadTypeIMBE,
 			SequenceNumber: seq,
 			Timestamp:      uint32(seq) * rtp.FrameSamples,
 			SSRC:           ssrc,
@@ -81,7 +81,7 @@ func newIntegrationReceiver(t *testing.T) (*CommsConfig, *PortChannel, *CommsRun
 	}
 	pc.SendEnabled.Store(true)
 	pc.ReceiveEnabled.Store(true)
-	pc.Decoder = &mockDecoder{fillValue: 1234, returnN: int(rtp.FrameSamples)}
+	pc.Decoder = &mockDecoder{fillValue: 1234, returnN: audiopool.FrameSize}
 
 	rt := &CommsRuntime{
 		Ports: []*PortChannel{pc},

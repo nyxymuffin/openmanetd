@@ -16,9 +16,9 @@ import (
 )
 
 // maxConsecutivePLC caps the number of consecutive Packet-Loss-Concealment
-// frames the playout path will emit before falling back to silence. Opus PLC
-// is designed for short losses but stays acceptable up to ~200 ms; beyond
-// that the synthesized output becomes increasingly robotic, so silence is
+// frames the playout path will emit before falling back to silence. IMBE
+// concealment repeats the last frame at halving volume, so it has faded to
+// near silence well before this cap; beyond ~200 ms clean silence is
 // preferable. With a 20 ms frame, 10 frames ≈ 200 ms. The previous 100 ms
 // cap was conservative and bailed out of PLC mid-burst on transient mesh
 // losses, producing audible muted gaps.
@@ -127,7 +127,7 @@ func (cfg *CommsConfig) halfDuplexDecayLoop(ctx context.Context, rt *CommsRuntim
 //
 // In non-web mode the malgo playback callback is the consumer (driven by
 // the audio hardware clock); no playout goroutine is spawned. In web mode a
-// stripped-down webPlayoutLoop forwards raw Opus payloads to the WebAudioBridge.
+// stripped-down webPlayoutLoop forwards raw IMBE payloads to the WebAudioBridge.
 //
 // The loop discards packets from our own IP (loopback prevention) unless
 // cfg.Loopback is true, and skips queuing frames when pc.ReceiveEnabled is false.
@@ -349,7 +349,7 @@ func (cfg *CommsConfig) playoutOneFrame(pc *PortChannel, rt *CommsRuntime, jitte
 		jitter.ReleasePayload(payload)
 
 		if err != nil {
-			cfg.Log.Debug().Err(err).Msg("comms: opus decode error; falling back to PLC")
+			cfg.Log.Debug().Err(err).Msg("comms: decode error; falling back to concealment")
 
 			// Try PLC into the same buffer.
 			n, err = pc.Decoder.DecodeS16(nil, out)
@@ -408,7 +408,7 @@ func (cfg *CommsConfig) playoutOneFrame(pc *PortChannel, rt *CommsRuntime, jitte
 // webPlayoutLoop is the receive-side consumer used in web mode (rt.WebBridge
 // non-nil). The malgo playback stream is not opened in web mode, so the loop is signal-driven:
 // it parks on the jitter buffer's edge-triggered notify channel and forwards
-// every queued raw Opus payload to the WebAudioBridge as soon as one arrives.
+// every queued raw IMBE payload to the WebAudioBridge as soon as one arrives.
 // The browser handles PLC, half-duplex display, and decoding, so this side is
 // pure plumbing — no ticker, no decode, no concealment.
 //

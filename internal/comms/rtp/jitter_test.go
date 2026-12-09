@@ -39,8 +39,8 @@ func TestJitterBuffer_PushOversizedPayload(t *testing.T) {
 
 	// receiveLoop reads into a 1500-byte buffer, so a hostile or malformed
 	// sender can deliver an RTP payload larger than the pool's
-	// MaxOpusPayloadSize capacity. Push must reject it, not panic.
-	oversized := make([]byte, MaxOpusPayloadSize+125)
+	// MaxPayloadSize capacity. Push must reject it, not panic.
+	oversized := make([]byte, MaxPayloadSize+125)
 	if ok := jb.Push(0, oversized); ok {
 		t.Fatal("oversized payload must be rejected")
 	}

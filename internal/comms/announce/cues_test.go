@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/openmanet/openmanetd/internal/comms/codec/codectest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -64,7 +66,7 @@ func (r *frameRecorder) waitN(t *testing.T, n int) [][]int16 {
 func newTestPlayer(t *testing.T, enqueue func([]int16) bool) *Player {
 	t.Helper()
 
-	p, err := New(zerolog.Nop(), enqueue)
+	p, err := New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), enqueue)
 	require.NoError(t, err)
 
 	p.interval = time.Millisecond

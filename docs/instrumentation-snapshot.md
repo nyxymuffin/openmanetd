@@ -43,7 +43,7 @@ Every snapshot is a single JSON object with this shape:
 
 ```json
 {
-  "schema_version": "1.7.0",
+  "schema_version": "2.0.0",
   "captured_at_start": "2026-04-09T12:34:56.789012345Z",
   "captured_at_end":   "2026-04-09T12:34:56.789013101Z",
   "daemon": { ... },
@@ -60,7 +60,7 @@ Every snapshot is a single JSON object with this shape:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `1.7.0`. |
+| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `2.0.0` (2.0.0 removed `comms.fec_adapter` when comms switched from Opus to IMBE). |
 | `captured_at_start` | RFC3339 timestamp | Wall-clock time when the capture loop began reading counters. |
 | `captured_at_end` | RFC3339 timestamp | Wall-clock time when the capture loop finished. The difference `captured_at_end - captured_at_start` bounds the counter-read skew window; in practice this is microseconds, but it can stretch into milliseconds when the `wireless` section's cache is cold (the first `Refresh` after the 5 s TTL walks netlink under the registry mutex). |
 | `daemon.version` | string | openmanetd build version. Empty until the build system populates it. |
@@ -97,7 +97,7 @@ documented below in the order they are registered.
 
 ### `comms` — audio and RTP pipeline
 
-The comms subsystem owns multicast audio over RTP with Opus encoding.
+The comms subsystem owns multicast audio over RTP with P25 IMBE encoding (88-bit codewords, one per 20 ms packet). Each encoder and decoder is a separate `imbe-vocoder` helper process.
 Counters are updated from real-time audio threads via `sync/atomic`,
 so reading them does not stall the TX or RX paths.
 
@@ -111,7 +111,6 @@ so reading them does not stall the TX or RX paths.
   "talkgroup_events_dropped": 0,
   "broadcast_encoder": { ... },
   "web_bridge": { ... },
-  "fec_adapter": { ... },
   "announcer": { ... },
   "gpio_selector": { ... },
   "link_watch": { ... },
@@ -129,7 +128,6 @@ so reading them does not stall the TX or RX paths.
 | `talkgroup_events_dropped` | uint64 | Talk group events shed by bounded-buffer stream subscribers. See **comms.talkgroup** below. |
 | `broadcast_encoder` | object | TX-side audio encoder counters. |
 | `web_bridge` | object | Web-mode RX bridge counters. |
-| `fec_adapter` | object | Adaptive Opus FEC control-loop state. See **comms.fec_adapter** below. |
 | `announcer` | object | Voice-announcement player counters. See **comms.talkgroup** below. |
 | `gpio_selector` | object | Hardware talk group selector counters. See **comms.talkgroup** below. |
 | `link_watch` | object | Mesh link watcher behind the no-peers PTT block and restored cue. See **comms.link_watch** below. |
@@ -146,9 +144,9 @@ reflects the most recent completed cycle, not a cumulative lifetime.
 | `frames_captured` | count | Audio frames delivered by the capture callback. Expected rate: 50/sec at a 20 ms frame cadence. |
 | `frames_dropped` | count | Captured frames the audio callback could not hand off to the encode goroutine because the encode channel was full. **Any non-zero value during active TX means the encode loop is behind.** |
 | `capture_peak` | PCM magnitude (0–32768) | Maximum absolute sample before gain among queued TX frames in the current PTT cycle. |
-| `pre_encode_peak` | PCM magnitude (0–32768) | Maximum absolute sample after gain, immediately before Opus encoding, in the current PTT cycle. |
-| `frames_encoded` | count | Successfully Opus-encoded and forwarded frames. In a healthy cycle `frames_encoded ≈ frames_captured - frames_dropped`. |
-| `encode_errors` | count | Opus `EncodeS16` failures. Should stay at 0. |
+| `pre_encode_peak` | PCM magnitude (0–32768) | Maximum absolute sample after gain, immediately before IMBE encoding, in the current PTT cycle. |
+| `frames_encoded` | count | Successfully IMBE-encoded and forwarded frames. In a healthy cycle `frames_encoded ≈ frames_captured - frames_dropped`. |
+| `encode_errors` | count | IMBE `EncodeS16` failures. Should stay at 0; a steady climb means the encoder's `imbe-vocoder` helper has exited or stopped answering. |
 | `capture_gap_max_ns` | nanoseconds | Maximum observed inter-arrival gap between successive capture callbacks. Values substantially larger than 20,000,000 (20 ms) indicate audio-thread preemption. |
 | `capture_late_count` | count | Number of capture callbacks whose arrival was late relative to the previous callback. |
 | `encode_dur_max_ns` | nanoseconds | Maximum single-frame encode duration in the current cycle. Compare to the 20,000,000 ns frame budget — values near the budget imply a hot CPU. |
@@ -169,26 +167,6 @@ audio bridge that ships them to browser clients.
 | `rx_push_drop` | count | Monotonic count of frames discarded by the bridge: the *oldest* queued frame evicted when the ~200 ms channel is full (drop-oldest — the consumer resumes on fresh audio, never more than ~200 ms behind live), plus any stale frames flushed when the first consumer attaches. Compute `rx_push_drop / rx_push_in` — sustained ratios above ~1% mean the browser client is not draining RX fast enough. |
 | `rx_gated_no_consumer` | count | Monotonic count of frames the playout drain discarded without offering to the bridge because no RPC stream was attached. Rising while `consumers` is 0 is normal idle web mode (an unattended node receiving traffic), not loss. |
 | `consumers` | gauge | Number of `StreamAudioRx` RPC streams currently attached. When 0, `rx_push_in` stops advancing by design and `rx_gated_no_consumer` advances instead. |
-
-#### `comms.fec_adapter`
-
-Adaptive Opus FEC control loop. A single damped goroutine reads the
-per-port `jitter.gap_runs_*` histogram every 2 s, maintains an EWMA
-estimate of the channel loss ratio, and writes the Opus encoder's
-packet-loss percentage to one of three levels (20, 30, 40) subject to
-an operator-configured floor. The assumption is that this node's RX
-loss is a good proxy for its own TX loss (true on omnidirectional
-mesh links), so no inter-node feedback protocol is needed. See
-`internal/comms/fec_adapter.go` for the state machine.
-
-| Field | Unit | Meaning |
-|---|---|---|
-| `current_level` | perc (0-100) | The `packetLossPerc` the Opus encoder is currently set to. Always one of { `floor`, 30, 40 }. |
-| `loss_ewma` | ratio (0.0-1.0) | The exponentially-weighted moving average of the observed loss ratio the controller is acting on. α = 0.2 at 2 s ticks gives a ~10 s response time. |
-| `last_change_unix_nano` | unix-nanoseconds | Wall-clock timestamp of the most recent level change; 0 until the adapter has moved off its initial level. |
-| `transitions` | count | Monotonic count of level changes since the adapter started. Rising rapidly means the network is flapping and the hysteresis bands may need widening. |
-| `write_errors` | count | Monotonic count of `SetPacketLossPerc` calls that the Opus encoder rejected. Should stay at 0 in production; non-zero means something is wrong with the encoder state. |
-| `floor` | perc (0-100) | The operator-configured lower bound from `comms.packetLossPerc`. The adapter will never drop below this value; it is also the initial level at startup. |
 
 #### `comms.talkgroup` — selection, announcer, and hardware selector
 
@@ -249,7 +227,7 @@ One entry per configured multicast talk group. The slice order mirrors
 | `rx_loopback` | count | Packets dropped by the loopback filter (own-IP suppression) before reaching the RTP parser. |
 | `rx_parse_errs` | count | Packets that failed `rtp.ParseIncoming`. Sustained nonzero deltas indicate a non-RTP sender aliasing the port. Only counted while the port is receive-enabled — muted ports discard packets before parsing, so a muted port always shows a zero delta here regardless of traffic. |
 | `rx_pushed` | count | Packets that `PushWithSSRC` accepted into the jitter buffer. In a healthy stream, `rx_pushed ≈ rx_pkts - rx_loopback - rx_parse_errs`. |
-| `rx_push_rejected` | count | Packets that `PushWithSSRC` rejected as stale-cursor, duplicate, overflow, or oversized (payload larger than the RFC 6716 1275-byte frame cap — a conforming Opus sender never produces these). A sustained nonzero delta with `jitter.ssrc_resets` flat indicates a consumer-side cursor-advance bug, sender reordering, or a non-Opus sender aliasing the port. |
+| `rx_push_rejected` | count | Packets that `PushWithSSRC` rejected as stale-cursor, duplicate, overflow, or oversized (payload larger than one 11-byte IMBE codeword). A sustained nonzero delta with `jitter.ssrc_resets` flat indicates a consumer-side cursor-advance bug, sender reordering, or a non-IMBE sender aliasing the port. |
 | `web_popped_skipped` | count | `webPlayoutLoop` observed the jitter buffer advancing past a missing sequence number (only happens when the buffer is half-full of out-of-order packets). Zero on the portaudio playout path. |
 | `jitter.overflows` | count | Incoming packets rejected because the jitter buffer was full. Sustained non-zero deltas across snapshots mean the receiver is behind the sender or the network is bursting. |
 | `jitter.ssrc_resets` | count | Mid-stream SSRC transitions the jitter buffer handled by resetting. High values (multiple per minute) suggest multiple talkers or sender restarts. |
@@ -441,33 +419,23 @@ thumb in order and flag anything that fits.
 10. **RX loss topology.** The `jitter.gap_runs_*` buckets distinguish
     isolated packet loss from contiguous burst loss. A distribution
     weighted in `gap_runs_1` and `gap_runs_2_5` indicates short,
-    recoverable losses — Opus in-band FEC (LBRR) and RFC 2198-style
-    redundant payloads can mitigate these. A distribution weighted in
+    recoverable losses — the decoder conceals these by repeating the
+    last frame at falling volume, and RFC 2198-style redundant payloads
+    could recover them. A distribution weighted in
     `gap_runs_11_20` and higher indicates long contiguous bursts
     (>200 ms) that no bounded-latency FEC scheme can recover; this is
     typical of WiFi broadcast/multicast on interference-prone links
     and usually means the mitigation has to be masking (longer jitter
     buffer, PLC) rather than recovery. Always read these buckets
-    alongside `rx_pkts` so you know the absolute scale. **Note:** the
-    FEC adapter (see `comms.fec_adapter`) already consumes these
-    buckets every 2 s and raises `packet_loss_perc` in response —
-    operator action is only needed when the adapter has hit its
-    ceiling (level 40) and loss still persists.
-11. **FEC adapter pegged at max.** `comms.fec_adapter.current_level
-    == 40` sustained across multiple snapshots with a non-zero
-    `transitions` count means the controller has raised the level
-    and has not been able to drop it back down. Cross-reference
-    `comms.ports[*].jitter.gap_runs_*`: if the higher-length buckets
-    (`11_20`, `21_50`, `over_50`) are contributing most of the loss,
-    the controller is doing the right thing but FEC has hit its
-    useful ceiling — consider widening the jitter buffer or
-    diagnosing the RF environment. If only the short buckets (`1`,
-    `2_5`) are contributing, the controller is behaving correctly
-    for a lossy-but-recoverable channel and the level will track the
-    real loss rate. A non-zero `comms.fec_adapter.write_errors`
-    delta across snapshots means the encoder rejected a
-    `SetPacketLossPerc` call — that should never happen in production
-    and indicates the codec is in a bad state.
+    alongside `rx_pkts` so you know the absolute scale. IMBE has no
+    in-band FEC, so every lost packet is concealed or silenced.
+11. **Vocoder helper down.** A steady climb in
+    `comms.broadcast_encoder.encode_errors` during PTT, or receive
+    audio going silent while `comms.ports[*].rx_pushed` keeps rising,
+    means an `imbe-vocoder` helper process has exited or stopped
+    answering within 200 ms. Helpers are not respawned; restarting
+    comms starts fresh ones. Check that `/usr/bin/imbe-vocoder` (or
+    `comms.vocoderPath`) exists and runs.
 12. **Comms disabled but expected.** If the user reports a broken PTT
    workflow but `comms.enabled == false`, the subsystem was either
    disabled in config or failed to start. Check daemon logs for the
@@ -575,4 +543,4 @@ into another repository — only the producer-side `Snapshotter` adapters
 (in `internal/comms` and `internal/blos`) need to be adapted to the new
 domain. See the package GoDoc for the contract.
 
-For silent transmissions, compare `comms.broadcast_encoder.capture_peak` and `pre_encode_peak`. Low values in both locate the problem before Opus; a strong capture peak with a low pre-encode peak points to gain attenuation. Strong pre-encode peaks with quiet decoded packets require encoder/transport investigation. These peaks do not measure speech intelligibility and reset at the next PTT cycle.
+For silent transmissions, compare `comms.broadcast_encoder.capture_peak` and `pre_encode_peak`. Low values in both locate the problem before the encoder; a strong capture peak with a low pre-encode peak points to gain attenuation. Strong pre-encode peaks with quiet decoded packets require encoder/transport investigation. These peaks do not measure speech intelligibility and reset at the next PTT cycle.

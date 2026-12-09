@@ -1,6 +1,7 @@
 package rtp
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
@@ -15,19 +16,26 @@ import (
 )
 
 const (
-	PayloadTypeOpus = uint8(111)
+	// PayloadTypeIMBE is the dynamic RTP payload type for one 88-bit P25
+	// IMBE codeword per packet. Packets with any other type are rejected,
+	// so nodes still sending Opus (type 111) are not decoded as IMBE.
+	PayloadTypeIMBE = uint8(100)
 	rtpVersion      = 2
-	rtpClockRate    = uint32(48000)
-	FrameSamples    = uint32(960) // 20 ms at 48 kHz
+	rtpClockRate    = uint32(8000)
+	FrameSamples    = uint32(160) // 20 ms at 8 kHz
 	MTU             = uint16(1400)
 
 	// rtpBufSize is the pool buffer capacity for RTP packet serialization.
 	// Must be >= MTU + maximum RTP header size (~60 bytes for 15 CSRCs).
 	rtpBufSize = 1500
 
-	// streamMIMETypeOpus is the MIME type for Opus audio streams, used in StreamInfo.
-	streamMIMETypeOpus = "audio/opus"
+	// streamMIMETypeIMBE describes the outbound stream in StreamInfo. IMBE
+	// has no registered MIME type, so this is an x- type.
+	streamMIMETypeIMBE = "audio/x-imbe"
 )
+
+// ErrPayloadType is returned for an RTP packet that does not carry IMBE.
+var ErrPayloadType = errors.New("rtp: payload type is not IMBE")
 
 // rtpMarshalPool pools serialization buffers for the baseRTPWriter hot path,
 // eliminating both the pionrtp.Packet struct allocation and the Marshal()
@@ -41,13 +49,13 @@ var rtpMarshalPool = sync.Pool{ //nolint:gochecknoglobals
 }
 
 // Sender is the interface the broadcast encoder uses to ship an
-// encoded Opus frame over the network. Backed by Session in production;
+// encoded IMBE frame over the network. Backed by Session in production;
 // tests inject mockRTPSender.
 type Sender interface {
 	Send(payload []byte) error
 }
 
-// Session frames outbound Opus payloads as RTP packets and feeds them
+// Session frames outbound IMBE payloads as RTP packets and feeds them
 // through an interceptor chain that generates periodic RTCP Sender Reports.
 // One session represents one local SSRC (the node running this software).
 //
@@ -140,12 +148,12 @@ func NewSession(
 		},
 	))
 
-	// StreamInfo describes our outbound Opus stream to the interceptors.
+	// StreamInfo describes our outbound IMBE stream to the interceptors.
 	streamInfo := &interceptor.StreamInfo{
 		SSRC:        ssrc,
-		PayloadType: PayloadTypeOpus,
+		PayloadType: PayloadTypeIMBE,
 		ClockRate:   rtpClockRate,
-		MimeType:    streamMIMETypeOpus,
+		MimeType:    streamMIMETypeIMBE,
 	}
 
 	// baseRTPWriter serializes the RTP header + payload into a pooled buffer
@@ -191,12 +199,12 @@ func NewSession(
 	}
 
 	// Fields constant for the session lifetime are set once; Send only
-	// touches SequenceNumber and Timestamp. Marker is always set: Opus is
+	// touches SequenceNumber and Timestamp. Marker is always set: IMBE is
 	// one frame per packet, so every packet ends a talkspurt frame
 	// (matches pion Packetize, which marks the last packet of each frame).
 	s.hdr.Version = rtpVersion
 	s.hdr.Marker = true
-	s.hdr.PayloadType = PayloadTypeOpus
+	s.hdr.PayloadType = PayloadTypeIMBE
 	s.hdr.SSRC = ssrc
 
 	return s, nil
@@ -263,6 +271,10 @@ func ParseIncoming(raw []byte) (*pionrtp.Packet, error) {
 func ParseIncomingInto(raw []byte, pkt *pionrtp.Packet) error {
 	if err := pkt.Unmarshal(raw); err != nil {
 		return fmt.Errorf("rtp.Packet.Unmarshal: %w", err)
+	}
+
+	if pkt.PayloadType != PayloadTypeIMBE {
+		return fmt.Errorf("%w: %d", ErrPayloadType, pkt.PayloadType)
 	}
 
 	return nil

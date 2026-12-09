@@ -1,6 +1,7 @@
 package rtp
 
 import (
+	"errors"
 	"testing"
 
 	pionrtp "github.com/pion/rtp"
@@ -27,7 +28,7 @@ func TestSSRCFromID_Different(t *testing.T) {
 
 func TestParseIncomingRTP_Valid(t *testing.T) {
 	orig := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
 		Payload: []byte{1, 2, 3, 4},
 	}
 
@@ -50,9 +51,25 @@ func TestParseIncomingRTP_Valid(t *testing.T) {
 	}
 }
 
+// A node still running Opus (payload type 111) must be rejected rather
+// than having its packets fed to the IMBE decoder.
+func TestParseIncoming_rejectsOpusPayloadType(t *testing.T) {
+	raw, err := (&pionrtp.Packet{
+		Header:  pionrtp.Header{Version: 2, PayloadType: 111, SequenceNumber: 1, SSRC: 1},
+		Payload: make([]byte, 40),
+	}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ParseIncoming(raw); !errors.Is(err, ErrPayloadType) {
+		t.Fatalf("ParseIncoming(PT 111) err = %v, want ErrPayloadType", err)
+	}
+}
+
 func TestParseIncomingInto_Valid(t *testing.T) {
 	orig := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
 		Payload: []byte{1, 2, 3, 4},
 	}
 
@@ -84,12 +101,12 @@ func TestParseIncomingInto_Valid(t *testing.T) {
 // first — no stale header fields or payload bytes may survive.
 func TestParseIncomingInto_Reuse(t *testing.T) {
 	first := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 1, Timestamp: 100, SSRC: 0xAAAA},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 1, Timestamp: 100, SSRC: 0xAAAA},
 		Payload: []byte{9, 9, 9, 9, 9, 9},
 	}
 
 	second := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 2, Timestamp: 200, SSRC: 0xBBBB},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 2, Timestamp: 200, SSRC: 0xBBBB},
 		Payload: []byte{7},
 	}
 
@@ -165,7 +182,7 @@ func TestPionRTPSession_Send(t *testing.T) {
 		t.Fatalf("invalid RTP: %v", err)
 	}
 
-	if pkt.PayloadType != PayloadTypeOpus {
+	if pkt.PayloadType != PayloadTypeIMBE {
 		t.Errorf("PT: got %d", pkt.PayloadType)
 	}
 

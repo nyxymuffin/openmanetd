@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/openmanet/openmanetd/internal/comms/codec"
 )
 
 // recordingSink captures every payload handed to InjectTxFrame so tests can
@@ -36,11 +38,25 @@ func TestBridge_InjectTxFrame_ForwardsToSendFn(t *testing.T) {
 	sink := &recordingSink{}
 	bridge := NewBridge(zerolog.Nop(), sink.send)
 
-	payload := []byte{0xDE, 0xAD, 0xBE, 0xEF}
+	payload := make([]byte, codec.IMBEFrameBytes)
 	bridge.InjectTxFrame(payload)
 
 	if got := sink.count(); got != 1 {
 		t.Errorf("expected 1 forwarded payload, got %d", got)
+	}
+}
+
+// TestBridge_InjectTxFrame_DropsNonIMBE verifies a payload that is not one
+// IMBE codeword (an old client still sending Opus) never reaches the mesh.
+func TestBridge_InjectTxFrame_DropsNonIMBE(t *testing.T) {
+	sink := &recordingSink{}
+	bridge := NewBridge(zerolog.Nop(), sink.send)
+
+	bridge.InjectTxFrame(make([]byte, 40))
+	bridge.InjectTxFrame(make([]byte, codec.IMBEFrameBytes-1))
+
+	if got := sink.count(); got != 0 {
+		t.Errorf("expected non-IMBE payloads to be dropped, got %d forwarded", got)
 	}
 }
 
@@ -255,7 +271,7 @@ func TestBridge_AddConsumer_FlushesStaleFrames(t *testing.T) {
 func TestBridge_PushRxFrame_ZeroAlloc(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
-	data := make([]byte, 100)
+	data := make([]byte, codec.IMBEFrameBytes)
 
 	// Warm the pool.
 	bridge.PushRxFrame(1, data)
@@ -280,7 +296,7 @@ func TestBridge_PushRxFrame_ZeroAlloc(t *testing.T) {
 func TestBridge_PushRxFrame_DropRecyclesBuffer(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
-	data := make([]byte, 100)
+	data := make([]byte, codec.IMBEFrameBytes)
 
 	for range cap(bridge.rxFrames) {
 		bridge.PushRxFrame(1, data)

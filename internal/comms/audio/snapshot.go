@@ -20,10 +20,10 @@ type AudioEncoderSnapshot struct {
 	// encCh channel was full. Any non-zero value during active TX
 	// indicates the encode loop is behind.
 	FramesDropped int64 `json:"frames_dropped"`
-	// FramesEncoded is the count of successfully Opus-encoded and
+	// FramesEncoded is the count of successfully IMBE-encoded and
 	// forwarded frames since the start of the current PTT cycle.
 	FramesEncoded int64 `json:"frames_encoded"`
-	// EncodeErrors is the count of Opus encode failures since the start
+	// EncodeErrors is the count of IMBE encode failures since the start
 	// of the current PTT cycle.
 	EncodeErrors int64 `json:"encode_errors"`
 	// CaptureGapMaxNs is the maximum observed inter-arrival gap between
@@ -34,11 +34,11 @@ type AudioEncoderSnapshot struct {
 	// CaptureLateCount is the number of capture callbacks that arrived
 	// late relative to the previous callback timestamp.
 	CaptureLateCount int64 `json:"capture_late_count"`
-	// EncodeDurMaxNs is the maximum Opus encode duration observed since
+	// EncodeDurMaxNs is the maximum IMBE encode duration observed since
 	// the start of the current PTT cycle, in nanoseconds. Compare against
 	// the 20 ms frame budget.
 	EncodeDurMaxNs int64 `json:"encode_dur_max_ns"`
-	// EncodeDurSumNs is the sum of Opus encode durations in nanoseconds.
+	// EncodeDurSumNs is the sum of IMBE encode durations in nanoseconds.
 	// Use EncodeDurSumNs / EncodeDurCount for a mean encode time.
 	EncodeDurSumNs int64 `json:"encode_dur_sum_ns"`
 	// EncodeDurCount is the number of encode durations summed into
@@ -49,7 +49,7 @@ type AudioEncoderSnapshot struct {
 	// the last cycle reset".
 	LastCaptureNs int64 `json:"last_capture_ns"`
 	// TxEnabled reflects whether the encoder is currently gated ON. When
-	// false, captured frames never reach the Opus encoder.
+	// false, captured frames never reach the IMBE encoder.
 	TxEnabled bool `json:"tx_enabled"`
 	// OverBudgetWarned is set the first time the encoder observes an
 	// encode duration that exceeds the frame budget in the current PTT
