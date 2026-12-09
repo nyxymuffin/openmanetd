@@ -267,6 +267,42 @@ func TestCommsManager_BuildConfigCarriesDSCP(t *testing.T) {
 	}
 }
 
+func TestCommsManager_BuildConfigCarriesCommsInterface(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "comms.interface wins over meshNetInterface",
+			yaml: "meshNetInterface: wlh0\ncomms:\n  enable: true\n  interface: br-grp1\n",
+			want: "br-grp1",
+		},
+		{
+			name: "falls back to meshNetInterface when key absent",
+			yaml: "meshNetInterface: wlh0\ncomms:\n  enable: true\n",
+			want: "wlh0",
+		},
+		{
+			name: "falls back to mesh default when neither is set",
+			yaml: "comms:\n  enable: true\n",
+			want: config.DefaultMeshNetInterface,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("yaml")
+			require.NoError(t, v.ReadConfig(strings.NewReader(tt.yaml)))
+
+			m := NewCommsManager(config.NewWithoutWatch(v), zerolog.Nop(), nil)
+
+			assert.Equal(t, tt.want, m.buildFn().Iface)
+		})
+	}
+}
+
 func TestMixerStartupUpdate_Unconfigured_DefaultsAGCOff(t *testing.T) {
 	v := viper.New()
 	cfg := config.NewWithoutWatch(v)

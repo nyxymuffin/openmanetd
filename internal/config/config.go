@@ -254,6 +254,7 @@ type Config struct {
 	CommsAudioSpeakerControl                  string
 	CommsAudioMicControl                      string
 	CommsAudioAGCControl                      string
+	CommsInterface                            string
 	onChangeCallbacks                         []func(*Config)
 	AlfredNodeExpiry                          time.Duration
 	BLOSStatusWorkerInterval                  int
@@ -482,6 +483,10 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	} else {
 		c.CommsProtocol = DefaultCommsProtocol
 	}
+
+	// Stored raw: the meshNetInterface fallback is resolved in
+	// GetCommsInterface so it tracks hot reloads of meshNetInterface.
+	c.CommsInterface = c.v.GetString("comms.interface")
 
 	if c.v.IsSet("comms.debug") {
 		c.CommsDebug = c.v.GetBool("comms.debug")
@@ -1059,6 +1064,21 @@ func (c *Config) GetCommsDebug() bool {
 	defer c.mu.RUnlock()
 
 	return c.CommsDebug
+}
+
+// GetCommsInterface returns the interface that talkgroup RTP audio binds
+// to. It is comms.interface when set, otherwise the mesh network
+// interface (GetMeshNetInterface), so an unset key keeps comms on the
+// same interface as ALFRED, mgmt and CoT.
+func (c *Config) GetCommsInterface() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.CommsInterface != "" {
+		return c.CommsInterface
+	}
+
+	return c.MeshNetInterface
 }
 
 // GetCommsGPIOSelectorEnable returns whether the hardware talk group

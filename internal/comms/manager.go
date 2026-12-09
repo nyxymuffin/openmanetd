@@ -69,7 +69,7 @@ func (m *CommsManager) buildCommsConfig() *CommsConfig {
 	return NewComms(CommsConfig{
 		Log:                      m.logger,
 		Enable:                   true, // manager only calls Start when enabling
-		Iface:                    m.cfg.GetMeshNetInterface(),
+		Iface:                    m.cfg.GetCommsInterface(),
 		Debug:                    m.cfg.GetCommsDebug(),
 		GPIOSelectorEnable:       m.cfg.GetCommsGPIOSelectorEnable(),
 		Loopback:                 m.cfg.GetCommsLoopback(),
