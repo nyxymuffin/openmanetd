@@ -437,7 +437,7 @@ func (c *CommsService) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEvent
 	return &commsv1.SendPTTEventResponse{Success: true}, nil
 }
 
-// StreamAudioTx receives a stream of Opus-encoded audio frames from the web
+// StreamAudioTx receives a stream of IMBE audio frames from the web
 // client and injects them into the RTP send path. Returns FailedPrecondition
 // when the web audio bridge is not active.
 func (c *CommsService) StreamAudioTx(_ context.Context, stream *connect.ClientStream[commsv1.StreamAudioTxRequest]) (*commsv1.StreamAudioTxResponse, error) {
@@ -464,7 +464,7 @@ func (c *CommsService) StreamAudioTx(_ context.Context, stream *connect.ClientSt
 	return &commsv1.StreamAudioTxResponse{FramesReceived: count}, nil
 }
 
-// StreamAudioRx streams Opus-encoded audio frames received from the mesh
+// StreamAudioRx streams IMBE audio frames received from the mesh
 // back to the web client. Returns FailedPrecondition when the web audio
 // bridge is not active.
 func (c *CommsService) StreamAudioRx(ctx context.Context, _ *commsv1.StreamAudioRxRequest, stream *connect.ServerStream[commsv1.StreamAudioRxResponse]) error {

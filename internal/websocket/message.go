@@ -7,8 +7,8 @@ import (
 
 // Opcodes for the binary WebSocket protocol.
 const (
-	OpcodeAudioRX  byte = 0x01 // Server→Client: [0x01][ch][ssrc 4B][seq 2B][srcIP 4B][opus...]
-	OpcodeAudioTX  byte = 0x02 // Client→Server: [0x02][opus data...]
+	OpcodeAudioRX  byte = 0x01 // Server→Client: [0x01][ch][ssrc 4B][seq 2B][srcIP 4B][IMBE codeword...]
+	OpcodeAudioTX  byte = 0x02 // Client→Server: [0x02][IMBE codeword...]
 	OpcodeTXToggle byte = 0x03 // Client→Server: [0x03][ch][on/off]
 	OpcodeRXToggle byte = 0x04 // Client→Server: [0x04][ch][on/off]
 	OpcodeRXAllOn  byte = 0x05 // Client→Server: [0x05]
@@ -38,11 +38,11 @@ const AudioRXHeaderSize = 1 + 1 + 4 + 2 + 4 // opcode + ch + ssrc + seq + srcIP 
 
 // AudioRXMessage represents a decoded audio RX frame from the mesh.
 type AudioRXMessage struct {
-	OpusData []byte
-	SSRC     uint32
-	Seq      uint16
-	SrcIP    [4]byte
-	Channel  byte
+	Payload []byte
+	SSRC    uint32
+	Seq     uint16
+	SrcIP   [4]byte
+	Channel byte
 }
 
 // ToggleMessage represents a channel toggle command.
@@ -63,22 +63,22 @@ func DecodeAudioRX(data []byte) (AudioRXMessage, error) {
 	msg.SSRC = binary.BigEndian.Uint32(data[2:6])
 	msg.Seq = binary.BigEndian.Uint16(data[6:8])
 	copy(msg.SrcIP[:], data[8:12])
-	msg.OpusData = data[12:]
+	msg.Payload = data[12:]
 
 	return msg, nil
 }
 
 // EncodeAudioRX encodes an AudioRX message into dst. dst must be at least
-// AudioRXHeaderSize + len(opusData) bytes. Returns the number of bytes written.
+// AudioRXHeaderSize + len(payload) bytes. Returns the number of bytes written.
 func EncodeAudioRX(dst []byte, msg AudioRXMessage) int {
 	dst[0] = OpcodeAudioRX
 	dst[1] = msg.Channel
 	binary.BigEndian.PutUint32(dst[2:6], msg.SSRC)
 	binary.BigEndian.PutUint16(dst[6:8], msg.Seq)
 	copy(dst[8:12], msg.SrcIP[:])
-	copy(dst[12:], msg.OpusData)
+	copy(dst[12:], msg.Payload)
 
-	return AudioRXHeaderSize + len(msg.OpusData)
+	return AudioRXHeaderSize + len(msg.Payload)
 }
 
 // DecodeToggle decodes a TX or RX toggle message. The input must include the opcode byte.
@@ -105,7 +105,7 @@ func EncodeToggle(dst []byte, opcode byte, msg ToggleMessage) {
 	}
 }
 
-// ExtractAudioTXPayload returns the opus data from an AudioTX message (skips the opcode byte).
+// ExtractAudioTXPayload returns the audio payload from an AudioTX message (skips the opcode byte).
 func ExtractAudioTXPayload(data []byte) ([]byte, error) {
 	if len(data) < 2 {
 		return nil, fmt.Errorf("audio TX message too short: %d bytes", len(data))
