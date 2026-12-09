@@ -17,12 +17,12 @@ vi.mock('../../services/audioFileTx.js', () => ({
 vi.mock('../../services/audioEngine.js', () => ({
   getAudioContext: vi.fn(),
   getEncoder: vi.fn(),
-  resetTxTimestamp: vi.fn(),
+  resetEncoder: vi.fn(),
 }));
 
 import AudioFileTxPanel from '../../components/AudioFileTx.jsx';
 import { loadFile, startPlayback, stopPlayback, isPlaying } from '../../services/audioFileTx.js';
-import { getAudioContext, getEncoder, resetTxTimestamp } from '../../services/audioEngine.js';
+import { getAudioContext, getEncoder, resetEncoder } from '../../services/audioEngine.js';
 
 afterEach(() => {
   cleanup();
@@ -115,7 +115,7 @@ describe('TestAudioFileTxFileLoad', () => {
 describe('TestAudioFileTxPlay', () => {
   async function loadFileAndReady(props = {}) {
     getAudioContext.mockReturnValue({});
-    getEncoder.mockReturnValue({ state: 'configured' });
+    getEncoder.mockReturnValue({ encode: vi.fn() });
     loadFile.mockResolvedValue({
       audioBuffer: { duration: 3.0, sampleRate: 48000 },
       name: 'clip.wav',
@@ -149,8 +149,8 @@ describe('TestAudioFileTxPlay', () => {
     const onLog = vi.fn();
     await loadFileAndReady({ onLog });
 
-    // Override encoder to closed state after file is loaded
-    getEncoder.mockReturnValue({ state: 'closed' });
+    // No encoder: the codec failed to load
+    getEncoder.mockReturnValue(null);
     fireEvent.click(screen.getByText('PLAY'));
     expect(onLog).toHaveBeenCalledWith('Encoder not available', 'err');
   });
@@ -163,7 +163,7 @@ describe('TestAudioFileTxPlay', () => {
     fireEvent.click(screen.getByText('PLAY'));
 
     expect(onPttSet).toHaveBeenCalledWith(true);
-    expect(resetTxTimestamp).toHaveBeenCalled();
+    expect(resetEncoder).toHaveBeenCalled();
     expect(startPlayback).toHaveBeenCalled();
     expect(screen.getByText('PLAY').disabled).toBe(true);
     expect(screen.getByText('STOP').disabled).toBe(false);
@@ -216,7 +216,7 @@ describe('TestAudioFileTxTimerCleanup', () => {
     vi.useFakeTimers();
     try {
       getAudioContext.mockReturnValue({});
-      getEncoder.mockReturnValue({ state: 'configured' });
+      getEncoder.mockReturnValue({ encode: vi.fn() });
       isPlaying.mockReturnValue(true);
       loadFile.mockResolvedValue({
         audioBuffer: { duration: 3.0, sampleRate: 48000 },
@@ -251,7 +251,7 @@ describe('TestAudioFileTxTimerCleanup', () => {
 describe('TestAudioFileTxUnmount', () => {
   async function startPlaying(onPttSet) {
     getAudioContext.mockReturnValue({});
-    getEncoder.mockReturnValue({ state: 'configured' });
+    getEncoder.mockReturnValue({ encode: vi.fn() });
     startPlayback.mockReturnValue(vi.fn());
     loadFile.mockResolvedValue({
       audioBuffer: { duration: 3.0, sampleRate: 48000 },

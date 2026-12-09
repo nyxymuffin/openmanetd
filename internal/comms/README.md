@@ -645,6 +645,12 @@ In web mode the entire malgo pipeline is **bypassed**:
 - Outbound audio is injected via `webaudio.Bridge.InjectTxFrame`
   → bound `SendFn` → `cfg.sendToAllPorts(rt, payload)`.
 
+The browser encodes and decodes IMBE itself with `imbe.wasm`, the same
+dvmvocoder build compiled to WebAssembly (`frontend/src/services/imbeCodec.js`;
+rebuild with `tools/imbe-wasm/build.sh`), so the daemon only relays
+11-byte codewords and never transcodes. The browser codec always uses
+dvmvocoder; `comms.externalVocoder` applies to the node's helper only.
+
 This makes web mode usable on hardware without a sound card — the malgo
 context never gets initialized, so device-open failures cannot stop the
 daemon from starting.

@@ -3,20 +3,19 @@
 // =============================================================================
 //
 // This module handles all audio I/O:
-//   1. AudioContext creation at 48 kHz (the native Opus sample rate)
+//   1. AudioContext creation at 48 kHz
 //   2. Gain node for speaker volume control
 //   3. AudioWorklet with SharedArrayBuffer for glitch-free playback on the
 //      audio thread, with ScriptProcessorNode as a fallback for browsers that
 //      don't support AudioWorklet or SharedArrayBuffer
-//   4. WebCodecs AudioDecoder (Opus → PCM) for received audio
-//   5. WebCodecs AudioEncoder (PCM → Opus) for microphone input
+//   4. P25 IMBE decoder (imbeCodec.js, WebAssembly) for received audio
+//   5. P25 IMBE encoder for microphone and file input
 //   6. Microphone stream acquisition and processing
 //
-// WHY WEBCODECS?
-// WebCodecs AudioDecoder/AudioEncoder give us direct access to the Opus codec
-// without needing a MediaRecorder or <audio> element dance.  This is critical
-// for low-latency PTT radio: we need frame-by-frame decode with no buffering
-// beyond our own jitter buffer.
+// The mesh carries IMBE, which browsers have no built-in codec for, so the
+// web client runs the same vocoder as the node, compiled to WebAssembly
+// (public/imbe.wasm). It decodes synchronously, one frame at a time, with
+// no buffering beyond our own ring.
 //
 // WHY AUDIOWORKLET + SHAREDARRAYBUFFER?
 // The ScriptProcessorNode runs on the main thread and is deprecated.  Its
@@ -31,6 +30,7 @@ import {
   ringRead,
 } from './ringBuffer.js';
 import { appendReplay } from './replayBuffer.js';
+import { loadImbe } from './imbeCodec.js';
 
 // -----------------------------------------------------------------------------
 // Module state
@@ -41,20 +41,19 @@ let gainNode = null;
 let rxLimiter = null;      // DynamicsCompressorNode after gainNode — lets the
                            // speaker gain run past unity without hard clipping
 let decoderNode = null;    // AudioWorkletNode or ScriptProcessorNode
-let opusDecoder = null;    // WebCodecs AudioDecoder
-let opusEncoder = null;    // WebCodecs AudioEncoder
+let imbeDecoder = null;    // IMBE decoder (imbeCodec.js)
+let imbeEncoder = null;    // IMBE encoder; calls _onEncodedChunk per frame
 let micStream = null;      // MediaStream from getUserMedia
 let micSource = null;      // MediaStreamAudioSourceNode
 let micGainNode = null;    // GainNode applying mic gain in the audio graph
 let micLimiter = null;     // DynamicsCompressorNode after micGainNode
 let micProcessor = null;   // ScriptProcessorNode for mic input
 let micSilentGain = null;  // Silent gain node keeping micProcessor alive
-let txTimestamp = 0;       // Microsecond timestamp for AudioEncoder
 
 // Limiter settings shared by the RX (speaker) and TX (mic) paths: a
 // high-ratio compressor with a fast attack acts as a safety limiter, so
 // gains above 1.0 compress gracefully instead of clipping at the DAC or
-// the Opus encoder. Signals below -6 dBFS pass through unaffected.
+// the encoder. Signals below -6 dBFS pass through unaffected.
 function configureLimiter(limiter) {
   limiter.threshold.value = -6;
   limiter.knee.value = 6;
@@ -80,8 +79,8 @@ let lastUnderrunSamples = 0;  // last observed value of state[4]
 // RX pipeline counters — incremented in the hot path, sampled by the
 // 2 s reporter to localize where the RX stream is bottlenecking.
 //   rxFramesIn  — decodeAndPlay() entries (≈ websocket RX_AUDIO arrivals)
-//   decodeIn    — successful opusDecoder.decode() calls
-//   decodeOut   — AudioDecoder output callback fires (decoded PCM frames)
+//   decodeIn    — frames handed to the IMBE decoder
+//   decodeOut   — frames it decoded to PCM
 let rxFramesIn = 0;
 let decodeIn = 0;
 let decodeOut = 0;
@@ -89,13 +88,8 @@ let lastRxFramesIn = 0;
 let lastDecodeIn = 0;
 let lastDecodeOut = 0;
 
-// Decoder state tracking — we need to know which channel and IP the current
-// audio belongs to so the Whisper service can associate transcriptions.
-let lastDecodeCh = 0;
-let lastDecodeIP = '';
-let rxTimestamp = 0;       // Microsecond timestamp fed to AudioDecoder
 
-// Pending Rx frame buffer — holds frames that arrive before the Opus decoder
+// Pending Rx frame buffer — holds frames that arrive before the IMBE decoder
 // is initialized (i.e. before the first user interaction triggers initAudio).
 // Flushed once the decoder is ready.  Bounded to ~1 second of 20 ms frames.
 const PENDING_RX_MAX = 50;
@@ -131,8 +125,8 @@ export async function initAudio(onLog, opts = {}) {
   logFn = onLog || (() => {});
   onDecodedPcm = opts.onPcm || null;
 
-  // Create AudioContext at 48 kHz — the only sample rate Opus supports
-  // natively.  This avoids any browser-side resampling on decode.
+  // Create AudioContext at 48 kHz, the rate the whole pipeline (ring,
+  // worklet, Whisper downsampling, codec frames) is built around.
   audioCtx = new (window.AudioContext || window.webkitAudioContext)({
     sampleRate: SAMPLE_RATE,
   });
@@ -191,42 +185,22 @@ export async function initAudio(onLog, opts = {}) {
     decoderNode.connect(gainNode);
   }
 
-  // ── WebCodecs AudioDecoder (Opus → PCM) ────────────────────────────────
-  if (typeof AudioDecoder !== 'undefined') {
-    try {
-      opusDecoder = new AudioDecoder({
-        output: (audioData) => {
-          decodeOut++;
-          // Extract PCM samples from the decoded AudioData.
-          const pcm = new Float32Array(audioData.numberOfFrames);
-          audioData.copyTo(pcm, { planeIndex: 0 });
-          audioData.close();
-
-          // Write decoded samples into the ring buffer for playback.
-          ringWrite(ringState.ring, ringState.state, PCM_RING_SIZE, pcm);
-
-          // Buffer for replay feature.
-          if (lastDecodeCh) appendReplay(lastDecodeCh, pcm);
-
-          // Notify consumer (waveform viz, whisper feeding, etc.)
-          if (onDecodedPcm) {
-            onDecodedPcm(pcm, lastDecodeCh, lastDecodeIP);
-          }
-        },
-        error: (e) => logFn(`Decoder: ${e.message}`, 'err'),
-      });
-      opusDecoder.configure({
-        codec: 'opus',
-        sampleRate: SAMPLE_RATE,
-        numberOfChannels: 1,
-      });
-      logFn('Opus decoder ready', 'info');
-    } catch (e) {
-      opusDecoder = null;
-      logFn(`WebCodecs unavailable: ${e.message}`, 'err');
-    }
-  } else {
-    logFn('WebCodecs not available — RX disabled', 'err');
+  // ── IMBE codec (WebAssembly) ───────────────────────────────────────────
+  // Fetched relative to the page, like pcm-worklet.js. The encoder's frames
+  // go to whichever callback startMic() or setEncoderCallback() set.
+  try {
+    const res = await fetch('imbe.wasm');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const codec = await loadImbe(await res.arrayBuffer());
+    imbeDecoder = codec.createDecoder();
+    imbeEncoder = codec.createEncoder((buf) => {
+      if (_onEncodedChunk) _onEncodedChunk(buf);
+    });
+    logFn('IMBE codec ready', 'info');
+  } catch (e) {
+    imbeDecoder = null;
+    imbeEncoder = null;
+    logFn(`IMBE codec unavailable: ${e.message} — RX and TX disabled`, 'err');
   }
 
   // ── Ring diagnostic reporter ──────────────────────────────────────────
@@ -276,7 +250,7 @@ export async function initAudio(onLog, opts = {}) {
   }
 
   // ── Flush any Rx frames that arrived before the decoder was ready ──────
-  if (opusDecoder && pendingRxFrames.length > 0) {
+  if (imbeDecoder && pendingRxFrames.length > 0) {
     const queued = pendingRxFrames;
     pendingRxFrames = [];
     for (const frame of queued) {
@@ -284,45 +258,16 @@ export async function initAudio(onLog, opts = {}) {
     }
   }
 
-  // ── WebCodecs AudioEncoder (PCM → Opus) ────────────────────────────────
-  // The encoder's output callback is set up here but the actual sending of
-  // encoded chunks happens via a callback passed to startMic().
-  if (typeof AudioEncoder !== 'undefined') {
-    try {
-      opusEncoder = new AudioEncoder({
-        output: (chunk) => {
-          // The encoded Opus frame is delivered to the mic callback.
-          // We store the callback reference in _onEncodedChunk.
-          const buf = new ArrayBuffer(chunk.byteLength);
-          chunk.copyTo(buf);
-          if (_onEncodedChunk) _onEncodedChunk(buf);
-        },
-        error: (e) => logFn(`Encoder: ${e.message}`, 'err'),
-      });
-      opusEncoder.configure({
-        codec: 'opus',
-        sampleRate: SAMPLE_RATE,
-        numberOfChannels: 1,
-        bitrate: 32000,
-        opus: { frameDuration: 20000 }, // 20 ms frames
-      });
-      logFn('Opus encoder ready', 'info');
-    } catch (e) {
-      opusEncoder = null;
-      logFn(`Encoder unavailable: ${e.message}`, 'err');
-    }
-  }
-
   return { useWorklet };
 }
 
-// Holds the callback for encoded Opus chunks during mic capture or file TX.
+// Holds the callback for encoded IMBE frames during mic capture or file TX.
 let _onEncodedChunk = null;
 
 // -----------------------------------------------------------------------------
 // setEncoderCallback(callback)
 // -----------------------------------------------------------------------------
-// Sets the callback for encoded Opus chunks.  Used by audio file TX to wire
+// Sets the callback for encoded IMBE frames.  Used by audio file TX to wire
 // up the encoder output to the WebSocket sender without starting the mic.
 export function setEncoderCallback(callback) {
   _onEncodedChunk = callback;
@@ -429,7 +374,7 @@ function connectMicChain() {
 
 // Copies a ScriptProcessor input buffer.  The browser reuses the
 // underlying buffer between callbacks, so a copy is required before
-// handing samples to AudioData or the level meter.
+// handing samples to the encoder or the level meter.
 function copyFrame(input) {
   const frame = new Float32Array(input.length);
   frame.set(input);
@@ -437,55 +382,45 @@ function copyFrame(input) {
 }
 
 // -----------------------------------------------------------------------------
-// decodeAndPlay(opusData, ch, srcIP)
+// decodeAndPlay(data, ch, srcIP)
 // -----------------------------------------------------------------------------
-// Decodes an Opus frame and writes the resulting PCM into the ring buffer.
-//
-// When the source (channel or IP) changes, the decoder timestamp resets to
-// zero.  This is necessary because AudioDecoder uses timestamps to detect
-// gaps and overlaps — stale timestamps from a previous source would confuse it.
-export function decodeAndPlay(opusData, ch, srcIP) {
+// Decodes one IMBE frame and writes the resulting PCM into the ring buffer.
+// Payloads that are not one 11-byte codeword (e.g. Opus from an old node)
+// are dropped.
+export function decodeAndPlay(data, ch, srcIP) {
   rxFramesIn++;
-  if (!opusDecoder || opusDecoder.state === 'closed') {
+  if (!imbeDecoder) {
     // Buffer frames that arrive before the decoder is initialized so they
     // can be played back once initAudio() completes.
-    if (!opusDecoder && pendingRxFrames.length < PENDING_RX_MAX) {
-      pendingRxFrames.push({ data: opusData, ch, srcIP });
+    if (pendingRxFrames.length < PENDING_RX_MAX) {
+      pendingRxFrames.push({ data, ch, srcIP });
     }
     return;
   }
 
-  // Reset decoder timestamp when the source changes to avoid feeding stale
-  // timing info to the AudioDecoder.
-  if (ch !== lastDecodeCh || srcIP !== lastDecodeIP) {
-    rxTimestamp = 0;
-  }
-  lastDecodeCh = ch;
-  lastDecodeIP = srcIP;
+  decodeIn++;
 
-  try {
-    opusDecoder.decode(
-      new EncodedAudioChunk({
-        type: 'key',
-        timestamp: rxTimestamp,
-        data: opusData,
-      })
-    );
-    decodeIn++;
-    // Advance timestamp by 20 ms (in microseconds) per Opus frame.
-    rxTimestamp += 20000;
-  } catch (e) {
-    if (logFn) logFn(`Decode error: ${e.message}`, 'err');
-  }
+  const pcm = imbeDecoder.decode(data);
+  if (!pcm) return;
+  decodeOut++;
+
+  // Write decoded samples into the ring buffer for playback.
+  ringWrite(ringState.ring, ringState.state, PCM_RING_SIZE, pcm);
+
+  // Buffer for replay feature.
+  if (ch) appendReplay(ch, pcm);
+
+  // Notify consumer (waveform viz, whisper feeding, etc.)
+  if (onDecodedPcm) onDecodedPcm(pcm, ch, srcIP);
 }
 
 // -----------------------------------------------------------------------------
 // startMic(onEncodedChunk, onMicLevel)
 // -----------------------------------------------------------------------------
-// Acquires the microphone and begins encoding PCM into Opus frames.
+// Acquires the microphone and begins encoding PCM into IMBE frames.
 //
 // Parameters:
-//   onEncodedChunk — function(arrayBuffer) called with each encoded Opus frame
+//   onEncodedChunk — function(arrayBuffer) called with each 11-byte IMBE frame
 //   onMicLevel     — function(pcmFloat32Array) called with raw mic samples for
 //                    level metering (before encoding)
 //
@@ -499,24 +434,11 @@ export async function startMic(onEncodedChunk, onMicLevel) {
   if (micStream) {
     if (micProcessor) {
       micProcessor.onaudioprocess = (e) => {
-        if (!opusEncoder || opusEncoder.state === 'closed') return;
-        const input = e.inputBuffer.getChannelData(0);
+        if (!imbeEncoder) return;
         // Gain is applied by micGainNode in the graph; just copy.
-        const frame = copyFrame(input);
+        const frame = copyFrame(e.inputBuffer.getChannelData(0));
         if (onMicLevel) onMicLevel(frame);
-        try {
-          const ad = new AudioData({
-            format: 'f32-planar',
-            sampleRate: SAMPLE_RATE,
-            numberOfFrames: frame.length,
-            numberOfChannels: 1,
-            timestamp: txTimestamp,
-            data: frame,
-          });
-          txTimestamp += (input.length / SAMPLE_RATE) * 1000000;
-          opusEncoder.encode(ad);
-          ad.close();
-        } catch { /* transient encoder errors */ }
+        imbeEncoder.encode(frame);
       };
     }
     return;
@@ -535,36 +457,19 @@ export async function startMic(onEncodedChunk, onMicLevel) {
     micSource = audioCtx.createMediaStreamSource(micStream);
 
     // ScriptProcessorNode for mic capture.  We can't use AudioWorklet here
-    // easily because we need to call the WebCodecs encoder synchronously
-    // with each buffer, and the encoder lives on the main thread.
+    // easily because the encoder lives on the main thread and is called
+    // synchronously with each buffer.
     micProcessor = audioCtx.createScriptProcessor(1024, 1, 1);
     micProcessor.onaudioprocess = (e) => {
-      if (!opusEncoder || opusEncoder.state === 'closed') return;
-
-      const input = e.inputBuffer.getChannelData(0);
+      if (!imbeEncoder) return;
 
       // Gain is applied by micGainNode in the graph; just copy.
-      const gained = copyFrame(input);
+      const gained = copyFrame(e.inputBuffer.getChannelData(0));
 
       // Notify consumer for level metering (with gained audio).
       if (onMicLevel) onMicLevel(gained);
 
-      try {
-        const ad = new AudioData({
-          format: 'f32-planar',
-          sampleRate: SAMPLE_RATE,
-          numberOfFrames: gained.length,
-          numberOfChannels: 1,
-          timestamp: txTimestamp,
-          data: gained,
-        });
-        txTimestamp += (input.length / SAMPLE_RATE) * 1000000;
-        opusEncoder.encode(ad);
-        ad.close();
-      } catch {
-        // Silently ignore encoding errors — they're usually transient
-        // (e.g., encoder reset during PTT release).
-      }
+      imbeEncoder.encode(gained);
     };
 
     connectMicChain();
@@ -640,19 +545,20 @@ export function getAudioContext() {
 // -----------------------------------------------------------------------------
 // getEncoder()
 // -----------------------------------------------------------------------------
-// Returns the Opus encoder instance.  Needed by audioFileTx to encode file
-// audio frames for transmission.
+// Returns the IMBE encoder.  Needed by audioFileTx to encode file audio
+// for transmission.
 export function getEncoder() {
-  return opusEncoder;
+  return imbeEncoder;
 }
 
 // -----------------------------------------------------------------------------
-// resetTxTimestamp()
+// resetEncoder()
 // -----------------------------------------------------------------------------
-// Resets the TX timestamp counter to zero.  Called when starting file playback
-// or a new PTT session so encoder timestamps start fresh.
-export function resetTxTimestamp() {
-  txTimestamp = 0;
+// Drops any partly filled encoder frame.  Called when starting file playback
+// or a new PTT session so a transmission never starts with the tail of the
+// previous one.
+export function resetEncoder() {
+  if (imbeEncoder) imbeEncoder.reset();
 }
 
 // -----------------------------------------------------------------------------

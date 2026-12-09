@@ -20,7 +20,7 @@ const UPDATE_TIMEOUT_MS = 10000;
 //   {
 //     activeChannel: number,    // 0 when no channel is active
 //     availableChannels: number[],
-//     codec: string,            // "OPUS 32K" or '' when disabled
+//     codec: string,            // "IMBE 4.4K" or '' when disabled
 //     ptimeMs: number,          // 20 or 0 when disabled
 //     rttMs: number,            // 0 when no measurement available
 //     callsign: string,

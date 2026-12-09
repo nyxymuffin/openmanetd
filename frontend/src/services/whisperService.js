@@ -18,7 +18,7 @@
 //      Jobs are queued and processed in order.
 //
 // DOWNSAMPLING
-//   Audio arrives at 48 kHz from the Opus decoder.  Whisper expects 16 kHz.
+//   Audio arrives at 48 kHz from the IMBE decoder.  Whisper expects 16 kHz.
 //   We downsample by taking every 3rd sample (48000/16000 = 3).  This is a
 //   simple decimation without an anti-aliasing filter, which is acceptable
 //   for speech recognition (the model is robust to aliasing artifacts).
@@ -269,7 +269,7 @@ export async function initWhisper(onStatus, onLog, debugFn) {
 //   srcIP   — dotted-quad IP of the speaker
 //
 // This is called from the audio decoder output callback for every decoded
-// Opus frame.  The downsampling is simple decimation (pick every Nth sample)
+// IMBE frame.  The downsampling is simple decimation (pick every Nth sample)
 // which is adequate for speech recognition.
 export function feedAudio(ch, pcm48k, srcIP) {
   const cs = chState[ch];

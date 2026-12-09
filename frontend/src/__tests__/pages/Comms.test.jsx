@@ -39,7 +39,7 @@ vi.mock('../../services/websocketService.js', () => ({
 vi.mock('../../services/audioEngine.js', () => ({
   initAudio: vi.fn(async () => true),
   decodeAndPlay: vi.fn(),
-  resetTxTimestamp: vi.fn(),
+  resetEncoder: vi.fn(),
   startMic: vi.fn(),
   stopMic: vi.fn(),
   isMicActive: vi.fn(() => true),

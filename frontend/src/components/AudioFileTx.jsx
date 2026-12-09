@@ -15,7 +15,7 @@
 import React, { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 
 import { loadFile, startPlayback, stopPlayback, isPlaying } from '../services/audioFileTx.js';
-import { getAudioContext, getEncoder, resetTxTimestamp } from '../services/audioEngine.js';
+import { getAudioContext, getEncoder, resetEncoder } from '../services/audioEngine.js';
 import { CHANNELS_DEF } from '../constants.js';
 
 const AudioFileTxPanel = forwardRef(function AudioFileTxPanel({ onLog, onPttSet, txEnabled }, ref) {
@@ -109,7 +109,7 @@ const AudioFileTxPanel = forwardRef(function AudioFileTxPanel({ onLog, onPttSet,
     }
 
     const encoder = getEncoder();
-    if (!encoder || encoder.state === 'closed') {
+    if (!encoder) {
       onLog('Encoder not available', 'err');
       return;
     }
@@ -122,7 +122,7 @@ const AudioFileTxPanel = forwardRef(function AudioFileTxPanel({ onLog, onPttSet,
     const dur = audioBufferRef.current.duration.toFixed(1);
     setStatusText(`Playing${loop ? ' (looping)' : ''} \u2014 ${dur}s`);
 
-    resetTxTimestamp();
+    resetEncoder();
     const ctx = getAudioContext();
     stopFnRef.current = startPlayback(
       audioBufferRef.current,

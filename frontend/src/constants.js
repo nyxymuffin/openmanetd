@@ -8,15 +8,15 @@
 // Audio configuration
 // -----------------------------------------------------------------------------
 
-// Native sample rate used by the AudioContext, Opus codec, and mic/speaker.
-// 48 kHz is the only rate Opus supports natively without internal resampling.
+// Native sample rate used by the AudioContext and mic/speaker. The IMBE codec
+// (imbeCodec.js) resamples to and from its own 8 kHz internally.
 export const SAMPLE_RATE = 48000;
 
 // Whisper speech-to-text expects 16 kHz mono PCM.  We downsample from 48 kHz
 // by a factor of 3 before feeding audio into the model.
 export const WHISPER_RATE = 16000;
 
-// Number of PCM samples in one 20 ms Opus frame at 48 kHz.
+// Number of PCM samples in one 20 ms codec frame at 48 kHz.
 // (48000 samples/sec * 0.020 sec = 960 samples)
 export const FRAME_SIZE = 960;
 
@@ -44,7 +44,7 @@ export const CHANNELS_DEF = [
 export const PCM_RING_SIZE = 16384;
 
 // Number of samples that must accumulate in the ring before playback begins.
-// This is 12 Opus frames (12 * 960 = 11520 samples = 240 ms). The RX
+// This is 12 codec frames (12 * 960 = 11520 samples = 240 ms). The RX
 // delivery chain (backend jitter buffer → webaudio bridge → RPC stream
 // → websocket hub → browser) is bursty: frames are coalesced at the
 // webPlayoutLoop safety-poll tick (100 ms), then at TCP coalescing, then

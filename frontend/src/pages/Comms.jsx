@@ -11,7 +11,7 @@ import './Comms.css';
 import { Link } from 'react-router-dom';
 import { CHANNELS_DEF, LINK_CUE, MSG_TYPE, RX_WAVE_HISTORY, VOX_HANGTIME_MS } from '../constants.js';
 import { connect as wsConnect, disconnect as wsDisconnect, setCallbacks as wsSetCallbacks, sendToggle as wsSendToggle, sendByte as wsSendByte, send as wsSend, isOpen as wsIsOpen } from '../services/websocketService.js';
-import { initAudio, decodeAndPlay, resetTxTimestamp, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
+import { initAudio, decodeAndPlay, resetEncoder, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
 import { isReady as whisperIsReady, initWhisper, feedAudio as whisperFeedAudio, checkSilenceAndTranscribe, checkWhisperAvailable } from '../services/whisperService.js';
 import { fetchCommsStatus } from '../services/commsApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
@@ -291,9 +291,9 @@ export default function CommsPage() {
           });
         }
       },
-      rxAudio: (ch, srcIP, opusData) => {
+      rxAudio: (ch, srcIP, audioData) => {
         rxLastTimeRef.current[ch] = Date.now();
-        decodeAndPlay(opusData, ch, srcIP);
+        decodeAndPlay(audioData, ch, srcIP);
       },
       error: (msg) => addLog(msg, 'err'),
       log: (msg, cls) => addLog(msg, cls),
@@ -344,7 +344,7 @@ export default function CommsPage() {
 
     wsSendByte(MSG_TYPE.PTT_DOWN);
     await initAudioOnce();
-    resetTxTimestamp();
+    resetEncoder();
 
     micOpeningRef.current = true;
     try {

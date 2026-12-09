@@ -15,10 +15,10 @@
 //   Bytes 2-5: SSRC (4 bytes, not used by the UI but forwarded by the backend)
 //   Bytes 6-7: sequence number (2 bytes, big-endian)
 //   Bytes 8-11: source IP address (4 bytes, one per octet)
-//   Bytes 12+: Opus-encoded audio payload
+//   Bytes 12+: IMBE audio payload (one 11-byte codeword)
 //
 // Client->server messages are simpler:
-//   TX_AUDIO:  [0x02][opus payload...]
+//   TX_AUDIO:  [0x02][11-byte IMBE codeword]
 //   TOGGLE:    [type byte][channel][0x00 or 0x01]
 //   PTT/ALL:   [single type byte]
 
@@ -39,7 +39,7 @@ let pttPress = 0;
 // Using a callback pattern rather than events keeps the API simple and avoids
 // the need for an EventEmitter polyfill.
 let onStatusChange = null; // (status: 'connected'|'connecting'|'disconnected') => void
-let onRxAudio = null;      // (ch, srcIP, opusData) => void
+let onRxAudio = null;      // (ch, srcIP, audioData) => void
 let onError = null;        // (msg) => void
 let onLog = null;          // (msg, cls) => void
 let onLinkCue = null;      // (cue) => void
@@ -109,16 +109,16 @@ export function connect() {
     const v = new Uint8Array(evt.data);
 
     // Parse RX_AUDIO messages.
-    // Layout: [0x01][ch][ssrc(4)][seq(2)][srcIP(4)][opus...]
-    // Minimum length: 1 + 1 + 4 + 2 + 4 + 1 = 13 bytes (at least 1 byte of opus)
+    // Layout: [0x01][ch][ssrc(4)][seq(2)][srcIP(4)][imbe...]
+    // Minimum length: 1 + 1 + 4 + 2 + 4 + 1 = 13 bytes (at least 1 payload byte)
     if (v[0] === MSG_TYPE.RX_AUDIO && v.length > 12) {
       const ch = v[1];
       // Extract source IP from bytes 8-11 as a dotted-quad string.
       const srcIP = `${v[8]}.${v[9]}.${v[10]}.${v[11]}`;
-      // Opus payload starts at byte 12.
-      const opusData = v.slice(12);
+      // Audio payload starts at byte 12.
+      const audioData = v.slice(12);
 
-      if (onRxAudio) onRxAudio(ch, srcIP, opusData);
+      if (onRxAudio) onRxAudio(ch, srcIP, audioData);
     } else if (v[0] === MSG_TYPE.LINK_CUE && v.length >= 2) {
       // [0x0B][cue][press?]: mesh link alert, see LINK_CUE in constants.js.
       const stale = v[1] === LINK_CUE.NO_PEERS && v.length >= 3 && v[2] !== pttPress;
