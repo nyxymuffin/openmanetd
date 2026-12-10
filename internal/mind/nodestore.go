@@ -30,10 +30,13 @@ type NodeStore interface {
 	UpsertNode(ctx context.Context, row NodeRow) error
 	// ExpireNodes deletes rows not refreshed within olderThan.
 	ExpireNodes(ctx context.Context, olderThan time.Duration) error
+	// ClearNodes deletes every row.
+	ClearNodes(ctx context.Context) error
 }
 
 // SQLNodeStore writes mesh_nodes through the existing sqlc queries
-// (CreateMeshNode, DeleteDuplicateMeshNodes, DeleteMeshNodesUpdatedBefore),
+// (CreateMeshNode, DeleteDuplicateMeshNodes, DeleteMeshNodesUpdatedBefore,
+// DeleteAllMeshNodes),
 // as the ALFRED node worker did.
 type SQLNodeStore struct {
 	Q *models.Queries
@@ -90,6 +93,15 @@ func (s SQLNodeStore) ExpireNodes(ctx context.Context, olderThan time.Duration) 
 
 	if err := s.Q.DeleteMeshNodesUpdatedBefore(ctx, now().UTC().Add(-olderThan)); err != nil {
 		return fmt.Errorf("mind: expire mesh nodes older than %s: %w", olderThan, err)
+	}
+
+	return nil
+}
+
+// ClearNodes implements NodeStore.
+func (s SQLNodeStore) ClearNodes(ctx context.Context) error {
+	if err := s.Q.DeleteAllMeshNodes(ctx); err != nil {
+		return fmt.Errorf("mind: clear mesh nodes: %w", err)
 	}
 
 	return nil

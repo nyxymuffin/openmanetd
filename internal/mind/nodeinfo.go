@@ -36,19 +36,28 @@ type LocalNeighbor struct {
 	Interface string
 	// ThroughputKbps is the BATMAN_V link throughput; 0 under BATMAN_IV.
 	ThroughputKbps uint32
-	// TQ is the BATMAN_IV link quality (from the originator row whose
-	// originator and next hop are the neighbour); 0 under BATMAN_V.
+	// TQ is the BATMAN_IV link quality (the best TQ of the originator rows
+	// whose next hop is this neighbour MAC); 0 under BATMAN_V.
 	TQ         uint32
 	LastSeenMs uint32
 	MAC        MAC
 }
 
-// LocalOriginator is this node's best route to one originator (the best
-// row of batctl oj).
+// LocalOriginator is one row of batctl oj: a route to Originator through
+// the one-hop neighbour interface NextHop. batctl oj lists a row per
+// (originator, neighbour) pair; Best marks the route batman-adv uses.
 type LocalOriginator struct {
 	Interface  string
 	Originator MAC
-	NextHop    MAC
+	// NextHop is the MAC of the neighbour's hard interface the OGMs came
+	// in on. It equals Originator only when that interface is the
+	// neighbour's primary one (bat0 is pinned to the primary MAC); over a
+	// second radio, eth0 or vxlan0 it is the neighbour's interface MAC.
+	NextHop MAC
+	// Metric ranks routes through the same neighbour: the TQ under
+	// BATMAN_IV, the throughput in kbit/s under BATMAN_V.
+	Metric uint32
+	Best   bool
 }
 
 // LocalInterface is one of this node's network interfaces.
@@ -95,18 +104,123 @@ func (l *LocalInfo) originatorSet(self MAC) map[MAC]struct{} {
 	return out
 }
 
-// directNeighbors returns the originators reached with no relay: their
-// best next hop is the originator itself. These are the one-hop
-// neighbours the every-node neighbour pull asks.
-func (l *LocalInfo) directNeighbors(self MAC) []MAC {
-	var out []MAC
+// probeCandidates is how many originators routed through an unresolved
+// neighbour interface are pulled per neighbour pull to learn its owner.
+const probeCandidates = 2
+
+// neighborTargets returns the nodes the every-node neighbour pull asks.
+//
+// direct are the one-hop neighbours, by bat0 MAC. Every neighbour MAC in
+// batctl nj, and every next hop in batctl oj (a next hop is always a
+// one-hop neighbour), belongs to a direct neighbour. When the MAC is an
+// originator it is that neighbour's primary interface; otherwise it is a
+// secondary interface (a second radio, eth0, vxlan0) and owners, built
+// from the interface lists of the NODE_RESP answers held in the topology,
+// maps it to its node. An originator reached through a relay but also
+// heard directly is direct too.
+//
+// probe are originators to pull while a neighbour MAC has no known owner:
+// the probeCandidates originators with the best metric through it, best
+// first. The neighbour's own route through its interface has the best
+// metric (TQ and throughput only fall with each hop), so the first
+// candidate is almost always the owner, and its NODE_RESP names the
+// interface, which resolves the MAC on the next refresh.
+func (l *LocalInfo) neighborTargets(self MAC, owners map[MAC]MAC) (direct, probe []MAC) {
+	origs := l.originatorSet(self)
+
+	neighbors := make(map[MAC]struct{}, len(l.Neighbors))
+	for i := range l.Neighbors {
+		neighbors[l.Neighbors[i].MAC] = struct{}{}
+	}
 
 	for i := range l.Originators {
-		o := &l.Originators[i]
-		if o.Originator == o.NextHop && o.Originator != self && !o.Originator.IsZero() && !o.Originator.IsMulticast() &&
-			!slices.Contains(out, o.Originator) {
-			out = append(out, o.Originator)
+		neighbors[l.Originators[i].NextHop] = struct{}{}
+	}
+
+	directSet := make(map[MAC]struct{}, len(neighbors))
+
+	var unresolved []MAC
+
+	for n := range neighbors {
+		if n == self || n.IsZero() || n.IsMulticast() {
+			continue
 		}
+
+		if _, ok := origs[n]; ok {
+			directSet[n] = struct{}{}
+
+			continue
+		}
+
+		if owner, ok := owners[n]; ok {
+			if _, isOrig := origs[owner]; isOrig {
+				directSet[owner] = struct{}{}
+			}
+
+			continue
+		}
+
+		unresolved = append(unresolved, n)
+	}
+
+	direct = sortedMACs(directSet)
+
+	probeSet := make(map[MAC]struct{}, probeCandidates*len(unresolved))
+
+	for _, n := range unresolved {
+		for _, c := range l.routedVia(n, self) {
+			if _, ok := directSet[c]; !ok {
+				probeSet[c] = struct{}{}
+			}
+		}
+	}
+
+	return direct, sortedMACs(probeSet)
+}
+
+// routedVia returns up to probeCandidates originators with a route through
+// next hop n, by metric, best first, then by MAC.
+func (l *LocalInfo) routedVia(n, self MAC) []MAC {
+	var rows []LocalOriginator
+
+	for i := range l.Originators {
+		o := l.Originators[i]
+		if o.NextHop == n && o.Originator != self && !o.Originator.IsZero() && !o.Originator.IsMulticast() {
+			rows = append(rows, o)
+		}
+	}
+
+	slices.SortFunc(rows, func(a, b LocalOriginator) int {
+		if c := cmp.Compare(b.Metric, a.Metric); c != 0 {
+			return c
+		}
+
+		return compareMAC(a.Originator, b.Originator)
+	})
+
+	out := make([]MAC, 0, probeCandidates)
+
+	for i := range rows {
+		if len(out) == probeCandidates {
+			break
+		}
+
+		if !slices.Contains(out, rows[i].Originator) {
+			out = append(out, rows[i].Originator)
+		}
+	}
+
+	return out
+}
+
+func sortedMACs(set map[MAC]struct{}) []MAC {
+	if len(set) == 0 {
+		return nil
+	}
+
+	out := make([]MAC, 0, len(set))
+	for mac := range set {
+		out = append(out, mac)
 	}
 
 	slices.SortFunc(out, compareMAC)
@@ -146,7 +260,7 @@ func sortedNeighbors(in []LocalNeighbor) []LocalNeighbor {
 
 // BuildLinkResponse builds the LINK_RESP body for l, without the slot (the
 // handler adds the held slot per request). Neighbors come first, by
-// throughput, then the originator rows over BLOS; rows past maxRows or
+// throughput, then the best originator rows over BLOS; rows past maxRows or
 // past MaxBodyLen less slotReserve are dropped from the end (BLOS rows
 // first, then the weakest neighbours) and counted in omitted.
 func BuildLinkResponse(l *LocalInfo) *mindv1.LinkResponse {
@@ -173,7 +287,7 @@ func BuildLinkResponse(l *LocalInfo) *mindv1.LinkResponse {
 	blos := make([]LocalOriginator, 0, len(l.Originators))
 
 	for i := range l.Originators {
-		if o := l.Originators[i]; o.Interface == BLOSInterface && !o.Originator.IsZero() {
+		if o := l.Originators[i]; o.Best && o.Interface == BLOSInterface && !o.Originator.IsZero() {
 			blos = append(blos, o)
 		}
 	}

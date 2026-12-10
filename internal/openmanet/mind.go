@@ -3,6 +3,7 @@ package openmanet
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/netip"
 	"time"
 
@@ -281,11 +282,15 @@ func newMindNodeInfo(topo *mind.Topology, db *models.Queries, gps *gpsd.GPSServi
 	return info
 }
 
-// mindLinks converts the cached batctl tables to MIND's. Neighbors come
-// from nj; under BATMAN_IV their TQ comes from the originator row whose
-// originator and best next hop are the neighbour (nj carries none). Only
-// the best oj row per originator is kept. A failed nj or oj read fails it;
-// a failed mj read leaves the algorithm unspecified.
+// mindLinks converts the cached batctl tables to MIND's. Every valid oj
+// row is kept, best or not: the neighbour pull finds direct neighbours
+// from all of them. Neighbors come from nj; under BATMAN_IV their TQ is
+// the best TQ of the oj rows whose next hop is the neighbour MAC (nj
+// carries none). That MAC is the neighbour's hard interface, which is its
+// originator address only on its primary interface, so the TQ is keyed by
+// next hop, not by originator; the neighbour's own route through the
+// interface has the best TQ, since TQ falls with each hop. A failed nj or
+// oj read fails it; a failed mj read leaves the algorithm unspecified.
 func mindLinks(snap mindBatman) (mind.LocalLinks, error) {
 	neighbors, err := snap.GetMeshNeighbors()
 	if err != nil {
@@ -313,9 +318,6 @@ func mindLinks(snap mindBatman) (mind.LocalLinks, error) {
 
 	for i := range origs {
 		o := &origs[i]
-		if !o.Best {
-			continue
-		}
 
 		orig, oErr := mind.ParseMAC(o.OrigAddress)
 		next, nErr := mind.ParseMAC(o.BestNeigh)
@@ -324,10 +326,23 @@ func mindLinks(snap mindBatman) (mind.LocalLinks, error) {
 			continue
 		}
 
-		out.Originators = append(out.Originators, mind.LocalOriginator{Originator: orig, NextHop: next, Interface: o.HardIfname})
+		rowTQ := uint32(min(max(o.TQ, 0), 255)) //nolint:gosec // clamped to 0-255
 
-		if orig == next && o.TQ > 0 {
-			tq[orig] = uint32(min(o.TQ, 255)) //nolint:gosec // clamped to 0-255
+		metric := rowTQ
+		if out.Algorithm != mindv1.Algorithm_ALGORITHM_BATMAN_IV && o.Throughput > 0 {
+			metric = uint32(min(o.Throughput, math.MaxUint32))
+		}
+
+		out.Originators = append(out.Originators, mind.LocalOriginator{
+			Originator: orig,
+			NextHop:    next,
+			Interface:  o.HardIfname,
+			Metric:     metric,
+			Best:       o.Best,
+		})
+
+		if rowTQ > tq[next] {
+			tq[next] = rowTQ
 		}
 	}
 

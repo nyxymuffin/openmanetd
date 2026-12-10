@@ -2,6 +2,7 @@ package mind_test
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -46,12 +47,25 @@ func newViewerRig(t *testing.T) *viewerRig {
 		Algorithm: mindv1.Algorithm_ALGORITHM_BATMAN_V,
 		Neighbors: []mind.LocalNeighbor{{MAC: nmac(1), Interface: "wlh0", ThroughputKbps: 1000}},
 		Originators: []mind.LocalOriginator{
-			{Originator: nmac(1), NextHop: nmac(1), Interface: "wlh0"},
-			{Originator: nmac(4), NextHop: nmac(1), Interface: "wlh0"},
+			{Originator: nmac(1), NextHop: nmac(1), Interface: "wlh0", Best: true},
+			{Originator: nmac(4), NextHop: nmac(1), Interface: "wlh0", Best: true},
 		},
 	})
 
-	v, err := mind.NewViewer(mind.ViewerDeps{
+	v, err := mind.NewViewer(r.deps(t))
+	require.NoError(t, err)
+
+	r.v = v
+
+	return r
+}
+
+// deps returns the rig's viewer dependencies; tests swap some before
+// building their own viewer.
+func (r *viewerRig) deps(t *testing.T) mind.ViewerDeps {
+	t.Helper()
+
+	return mind.ViewerDeps{
 		Log:   zerolog.Nop(),
 		Links: r.links.Links,
 		Interfaces: func(string, []string) ([]mind.LocalInterface, error) {
@@ -70,12 +84,7 @@ func newViewerRig(t *testing.T) *viewerRig {
 		Interface:     "br-ahwlan",
 		BatInterface:  "bat0",
 		Self:          nmac(0xa0),
-	})
-	require.NoError(t, err)
-
-	r.v = v
-
-	return r
+	}
 }
 
 // tick runs one Tick and waits for its pulls.
@@ -375,4 +384,258 @@ func TestViewer_handleNodeWithoutAddress(t *testing.T) {
 	reply, err := v.HandleNode(context.Background(), mind.Request{})
 	require.NoError(t, err)
 	assert.Nil(t, reply.Body, "no IPv4 address yet: no answer")
+}
+
+// pullsOver runs a Tick, then n more each step later, and returns every
+// pull made.
+func (r *viewerRig) pullsOver(t *testing.T, n int, step time.Duration) (links, nodes []mind.MAC) {
+	t.Helper()
+
+	for i := range n + 1 {
+		if i > 0 {
+			r.clock.Advance(step)
+		}
+
+		r.tick(t)
+
+		l, nd := r.asker.Calls()
+		links, nodes = append(links, l...), append(nodes, nd...)
+	}
+
+	return links, nodes
+}
+
+// TestViewer_secondaryInterfaceNeighbor covers a one-hop neighbour heard
+// only on its second radio: batctl oj names its mesh1 MAC as the next hop,
+// not its originator address. The neighbour pull probes the originators
+// routed through that MAC, best metric first, learns from the answer that
+// the MAC is node 05's, and from then on pulls 05 as a direct neighbour.
+func TestViewer_secondaryInterfaceNeighbor(t *testing.T) {
+	r := newViewerRig(t)
+	r.links.Set(mind.LocalLinks{
+		Algorithm: mindv1.Algorithm_ALGORITHM_BATMAN_V,
+		Neighbors: []mind.LocalNeighbor{
+			{MAC: nmac(1), Interface: "wlh0", ThroughputKbps: 1000},
+			{MAC: nmac(0x51), Interface: "mesh1", ThroughputKbps: 800},
+		},
+		Originators: []mind.LocalOriginator{
+			{Originator: nmac(1), NextHop: nmac(1), Interface: "wlh0", Metric: 1000, Best: true},
+			{Originator: nmac(1), NextHop: nmac(0x51), Interface: "mesh1", Metric: 300},
+			{Originator: nmac(4), NextHop: nmac(1), Interface: "wlh0", Metric: 500, Best: true},
+			{Originator: nmac(5), NextHop: nmac(0x51), Interface: "mesh1", Metric: 800, Best: true},
+			{Originator: nmac(6), NextHop: nmac(0x51), Interface: "mesh1", Metric: 600, Best: true},
+			{Originator: nmac(7), NextHop: nmac(0x51), Interface: "mesh1", Metric: 400, Best: true},
+		},
+	})
+	r.asker.SetNode(nmac(5), &mindv1.NodeResponse{
+		Hostname: "node-e",
+		Ipv4:     []byte{10, 41, 1, 5},
+		Interfaces: []*mindv1.Interface{
+			{Mac: nmac(5).HardwareAddr(), Name: "bat0"},
+			{Mac: nmac(0x51).HardwareAddr(), Name: "mesh1"},
+		},
+	})
+
+	links, nodes := r.pullsOver(t, 3, 200*time.Millisecond)
+	assert.Empty(t, links, "nobody watches")
+	assert.ElementsMatch(t, []mind.MAC{nmac(1), nmac(5), nmac(6)}, nodes,
+		"the direct neighbour, and the two best originators behind the unknown mesh1 MAC")
+
+	// The answer resolved mesh1 to 05: the next neighbour pull asks 01 and
+	// 05 only.
+	r.clock.Advance(mind.NeighborPull)
+	_, nodes = r.pullsOver(t, 2, mind.ViewerSpread/2)
+	assert.Equal(t, []mind.MAC{nmac(1), nmac(5)}, nodes)
+
+	writes := r.hosts.Writes()
+	require.NotEmpty(t, writes)
+	assert.Contains(t, writes[len(writes)-1], "02:00:00:00:01:51 node-e_mesh1\n", "the neighbour is named while nobody watches")
+}
+
+// TestViewer_relayedNeighborIsDirect covers a neighbour in batctl nj whose
+// best route goes through a relay: it is still a direct neighbour.
+func TestViewer_relayedNeighborIsDirect(t *testing.T) {
+	r := newViewerRig(t)
+	r.links.Set(mind.LocalLinks{
+		Algorithm: mindv1.Algorithm_ALGORITHM_BATMAN_V,
+		Neighbors: []mind.LocalNeighbor{
+			{MAC: nmac(1), Interface: "wlh0", ThroughputKbps: 1000},
+			{MAC: nmac(4), Interface: "wlh0", ThroughputKbps: 50},
+		},
+		Originators: []mind.LocalOriginator{
+			{Originator: nmac(1), NextHop: nmac(1), Interface: "wlh0", Metric: 1000, Best: true},
+			{Originator: nmac(4), NextHop: nmac(1), Interface: "wlh0", Metric: 500, Best: true},
+			{Originator: nmac(4), NextHop: nmac(4), Interface: "wlh0", Metric: 50},
+		},
+	})
+
+	_, nodes := r.pullsOver(t, 2, 200*time.Millisecond)
+	assert.Equal(t, []mind.MAC{nmac(1), nmac(4)}, nodes)
+}
+
+// TestViewer_silentTargetsDoNotStallRefresh covers pulls to nodes that
+// never answer: with every worker busy, Tick still returns, keeps
+// refreshing, never asks to run again at once, and drops pulls that fell
+// more than ViewerSpread behind.
+func TestViewer_silentTargetsDoNotStallRefresh(t *testing.T) {
+	r := newViewerRig(t)
+
+	l := mind.LocalLinks{Algorithm: mindv1.Algorithm_ALGORITHM_BATMAN_V}
+
+	for i := range 20 {
+		mac := nmac(byte(0x30 + i))
+		l.Neighbors = append(l.Neighbors, mind.LocalNeighbor{MAC: mac, Interface: "wlh0"})
+		l.Originators = append(l.Originators, mind.LocalOriginator{Originator: mac, NextHop: mac, Interface: "wlh0", Best: true})
+	}
+
+	r.links.Set(l)
+
+	links := &countingLinks{fakeLinks: r.links}
+	asker := newFakeBlockingAsker()
+
+	deps := r.deps(t)
+	deps.Links = links.Links
+	deps.Asker = asker
+
+	v, err := mind.NewViewer(deps)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		asker.Release()
+		v.Wait()
+	})
+
+	tick := func() time.Time {
+		t.Helper()
+
+		done := make(chan time.Time, 1)
+
+		go func() { done <- v.Tick(context.Background()) }()
+
+		select {
+		case next := <-done:
+			return next
+		case <-time.After(5 * time.Second): // safety net
+			t.Fatal("Tick blocked on busy workers")
+
+			return time.Time{}
+		}
+	}
+
+	tick() // 20 new neighbours: spread 6 s apart, the first goes now
+	assert.Equal(t, 1, links.Reads())
+
+	r.clock.Advance(60 * time.Second) // 10 more due, 7 workers free
+
+	next := tick()
+	assert.True(t, next.After(r.clock.Now()), "saturated: wait for a worker, do not spin")
+	require.Eventually(t, func() bool { return asker.Calls() == 8 }, 5*time.Second, time.Millisecond)
+
+	r.clock.Advance(mind.LocalRefresh)
+	tick()
+	assert.Equal(t, 3, links.Reads(), "the refresh runs while every worker is busy")
+	assert.Equal(t, 8, asker.Calls())
+
+	// The queued pulls are now more than ViewerSpread late: dropped.
+	r.clock.Advance(200 * time.Second)
+	tick()
+	asker.Release()
+	v.Wait()
+	tick()
+	v.Wait()
+	assert.Equal(t, 8, asker.Calls(), "late pulls are dropped, not sent in a burst")
+}
+
+// TestViewer_manyNewOriginatorsSpread covers a burst of new originators:
+// they are spread like a round, not queued at 5 per second, so a really
+// new originator after them is still pulled within LocalRefresh.
+func TestViewer_manyNewOriginatorsSpread(t *testing.T) {
+	r := newViewerRig(t)
+	r.watch.Watch()
+	r.pullsOver(t, 4, mind.ViewerSpread/4) // the first round
+
+	l, err := r.links.Links(context.Background())
+	require.NoError(t, err)
+
+	for i := range 30 {
+		l.Originators = append(l.Originators, mind.LocalOriginator{Originator: nmac(byte(0x20 + i)), NextHop: nmac(1), Interface: "wlh0", Best: true})
+	}
+
+	r.links.Set(l)
+	r.watch.Watch()
+	r.clock.Advance(mind.LocalRefresh)
+
+	next := r.tick(t)
+
+	links, nodes := r.asker.Calls()
+	assert.Equal(t, []mind.MAC{nmac(0x20)}, links)
+	assert.Empty(t, nodes)
+	assert.Equal(t, r.clock.Now().Add(mind.ViewerSpread/60), next, "60 pulls spread over ViewerSpread")
+
+	l.Originators = append(l.Originators, mind.LocalOriginator{Originator: nmac(0x60), NextHop: nmac(1), Interface: "wlh0", Best: true})
+	r.links.Set(l)
+	r.watch.Watch()
+	r.clock.Advance(mind.LocalRefresh)
+	r.tick(t)
+
+	links, _ = r.asker.Calls()
+	assert.Contains(t, links, nmac(0x60), "a really new originator does not wait behind the burst")
+}
+
+func TestViewer_clearsMeshNodesOnce(t *testing.T) {
+	r := newViewerRig(t)
+	r.nodes.SetClearErr(errors.New("database locked"))
+
+	r.tick(t)
+	assert.Equal(t, 1, r.nodes.Clears())
+
+	r.nodes.SetClearErr(nil)
+	r.clock.Advance(mind.LocalRefresh)
+	r.tick(t)
+	assert.Equal(t, 2, r.nodes.Clears(), "a failed clear is tried again")
+
+	r.clock.Advance(mind.LocalRefresh)
+	r.tick(t)
+	assert.Equal(t, 2, r.nodes.Clears(), "the table is cleared once")
+}
+
+func TestViewer_dropsUnsafeNodeResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp *mindv1.NodeResponse
+	}{
+		{"hostname", &mindv1.NodeResponse{Hostname: "b\n# Node 02:00:00:00:01:99", Ipv4: []byte{10, 41, 1, 2}}},
+		{"interface", &mindv1.NodeResponse{Hostname: "node-b", Ipv4: []byte{10, 41, 1, 2}, Interfaces: []*mindv1.Interface{
+			{Mac: nmac(1).HardwareAddr(), Name: "a\n# Node zz"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newViewerRig(t)
+			r.asker.SetNode(nmac(1), tc.resp)
+
+			r.tick(t)
+
+			_, nodes := r.asker.Calls()
+			require.Equal(t, []mind.MAC{nmac(1)}, nodes)
+			assert.Empty(t, r.nodes.Rows(), "no mesh_nodes row")
+			assert.Empty(t, r.topo.Peers(), "not in the topology")
+		})
+	}
+}
+
+func TestViewer_rewritesBatHostsPeriodically(t *testing.T) {
+	r := newViewerRig(t)
+	r.tick(t)
+	require.Len(t, r.hosts.Writes(), 1)
+
+	r.clock.Advance(mind.LocalRefresh)
+	r.tick(t)
+	assert.Len(t, r.hosts.Writes(), 1, "unchanged: not rewritten at once")
+
+	r.clock.Advance(time.Minute)
+	r.tick(t)
+
+	writes := r.hosts.Writes()
+	require.Len(t, writes, 2, "rewritten once a minute in case another writer replaced the file")
+	assert.Equal(t, writes[0], writes[1])
 }

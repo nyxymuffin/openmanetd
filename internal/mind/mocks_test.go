@@ -985,6 +985,8 @@ type fakeNodeStore struct {
 	rows      []mind.NodeRow
 	expires   []time.Duration
 	expireErr error
+	clearErr  error
+	clears    int
 	expired   chan struct{} // buffered 4: one signal per sweep the tests wait for
 }
 
@@ -1011,6 +1013,34 @@ func (f *fakeNodeStore) ExpireNodes(_ context.Context, olderThan time.Duration) 
 	}
 
 	return err
+}
+
+func (f *fakeNodeStore) ClearNodes(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.clears++
+	if f.clearErr != nil {
+		return f.clearErr
+	}
+
+	f.rows = nil
+
+	return nil
+}
+
+func (f *fakeNodeStore) SetClearErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.clearErr = err
+}
+
+func (f *fakeNodeStore) Clears() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.clears
 }
 
 func (f *fakeNodeStore) Rows() []mind.NodeRow {
@@ -1073,4 +1103,72 @@ func (f *fakeLinks) Links(context.Context) (mind.LocalLinks, error) {
 	defer f.mu.Unlock()
 
 	return f.links, f.err
+}
+
+// fakeBlockingAsker holds every pull until release is closed (or the
+// pull's context ends), like a mesh of silent nodes, and counts pulls.
+type fakeBlockingAsker struct {
+	release chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	calls   int
+}
+
+func newFakeBlockingAsker() *fakeBlockingAsker {
+	return &fakeBlockingAsker{release: make(chan struct{})}
+}
+
+func (f *fakeBlockingAsker) wait(ctx context.Context) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+
+	select {
+	case <-f.release:
+	case <-ctx.Done():
+	}
+}
+
+func (f *fakeBlockingAsker) AskLink(ctx context.Context, _ mind.MAC) (*mindv1.LinkResponse, error) {
+	f.wait(ctx)
+
+	return nil, mind.ErrNoReply
+}
+
+func (f *fakeBlockingAsker) AskNode(ctx context.Context, _ mind.MAC) (*mindv1.NodeResponse, error) {
+	f.wait(ctx)
+
+	return nil, mind.ErrNoReply
+}
+
+func (f *fakeBlockingAsker) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.calls
+}
+
+// Release lets every held and later pull return; it may be called again.
+func (f *fakeBlockingAsker) Release() { f.once.Do(func() { close(f.release) }) }
+
+// countingLinks wraps fakeLinks and counts reads.
+type countingLinks struct {
+	*fakeLinks
+	mu    sync.Mutex
+	reads int
+}
+
+func (c *countingLinks) Links(ctx context.Context) (mind.LocalLinks, error) {
+	c.mu.Lock()
+	c.reads++
+	c.mu.Unlock()
+
+	return c.fakeLinks.Links(ctx)
+}
+
+func (c *countingLinks) Reads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.reads
 }

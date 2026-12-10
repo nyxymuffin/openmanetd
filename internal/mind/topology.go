@@ -199,6 +199,33 @@ func (t *Topology) Peers() []PeerInfo {
 	return out
 }
 
+// InterfaceOwners maps the interface MACs listed in the fresh NODE_RESP
+// answers to the bat0 MAC of the node that listed them, other than the
+// node's own MAC. The neighbour pull uses it to tell which node a
+// secondary-interface neighbour MAC belongs to.
+func (t *Topology) InterfaceOwners() map[MAC]MAC {
+	now := t.clock.Now()
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	out := make(map[MAC]MAC, len(t.peers))
+
+	for mac, p := range t.peers {
+		if mac == t.self || p.Node == nil || !fresh(p.NodeAt, now) {
+			continue
+		}
+
+		for _, ifc := range p.Node.GetInterfaces() {
+			if m, err := MACFromBytes(ifc.GetMac()); err == nil && m != mac && !m.IsZero() {
+				out[m] = mac
+			}
+		}
+	}
+
+	return out
+}
+
 // RenderBatHosts renders /tmp/bat-hosts in the format bat-hosts.lua wrote
 // and batmanadv.ParseBatHosts reads: a "# Node <bat0 MAC>" header per node
 // (ParseBatHosts drops host lines before the first header), then one
@@ -207,8 +234,13 @@ func (t *Topology) Peers() []PeerInfo {
 // then every node with a fresh NODE_RESP, by MAC. A MAC is written once in
 // the file (batctl warns about a MAC named twice), at its first interface
 // in the node's own order, which lists bat0 first. Nodes with no usable
-// hostname (empty, or with whitespace or '#') are left out: nodes of
-// other groups appear in the graph without names.
+// hostname are left out (nodes of other groups appear in the graph
+// without names), and so are interfaces with an unusable name: both come
+// from other nodes' NODE_RESP, and a newline or '#' in either would let a
+// sender add lines or fake "# Node" blocks to the file. Hostnames and
+// interface names are limited to [A-Za-z0-9._-] (RFC 1123 label
+// characters plus '.' and '_', which OpenWrt hostnames and interface
+// names use), at most maxHostnameLen and maxIfnameLen bytes.
 func RenderBatHosts(self MAC, local *LocalInfo, peers []PeerInfo) []byte {
 	var b strings.Builder
 
@@ -222,7 +254,7 @@ func RenderBatHosts(self MAC, local *LocalInfo, peers []PeerInfo) []byte {
 		header := false
 
 		for _, ifc := range ifaces {
-			if ifc.MAC.IsZero() || ifc.Name == "" || strings.ContainsAny(ifc.Name, " \t#") {
+			if ifc.MAC.IsZero() || !usableIfname(ifc.Name) {
 				continue
 			}
 
@@ -273,6 +305,22 @@ func RenderBatHosts(self MAC, local *LocalInfo, peers []PeerInfo) []byte {
 	return []byte(b.String())
 }
 
-func usableHostname(h string) bool {
-	return h != "" && !strings.ContainsAny(h, " \t\r\n#")
+func usableHostname(h string) bool { return len(h) <= maxHostnameLen && safeName(h) }
+
+func usableIfname(n string) bool { return len(n) <= maxIfnameLen && safeName(n) }
+
+// safeName reports whether s is non-empty and only [A-Za-z0-9._-].
+func safeName(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+
+	return true
 }

@@ -42,10 +42,26 @@ const (
 
 	// newPullGap is the spacing of new-originator pulls.
 	newPullGap = time.Second / ViewerNewRate
+	// newBurst is the most newly seen originators pulled at ViewerNewRate.
+	// More at once (a node joining a large mesh, batman-adv coming back
+	// after a flap) are spread over ViewerSpread like a round instead, so
+	// the 5/s path never queues minutes of pulls and an originator that is
+	// really new behind them still goes within LocalRefresh.
+	newBurst = 10
 	// viewerWorkers bounds the pulls in flight. A pull waits at most one
-	// RequestTimeout, so 8 workers carry 4 pulls a second even with every
-	// target silent, more than a 500-node round needs on average.
+	// RequestTimeout, so with every target silent 8 workers carry 4 pulls
+	// a second, half of the 8.3 a second a 500-node round (1000 pulls)
+	// needs over ViewerSpread. The loop never waits for a worker: due
+	// pulls stay queued until one is free, and a pull more than
+	// ViewerSpread past its time is dropped (the next round or neighbour
+	// pull covers it), so a mesh of silent nodes stretches a round but
+	// never stalls the refresh.
 	viewerWorkers = 8
+	// batHostsRewrite is how often /tmp/bat-hosts is rewritten even when
+	// its content has not changed: while the alfred package is still
+	// installed (until ALFRED is removed), bat-hosts.lua rewrites the file
+	// from ALFRED every 5 minutes, and this puts MIND's names back.
+	batHostsRewrite = 60 * time.Second
 	// dhcpLimit is the DHCP window size written to mesh_nodes.
 	dhcpLimit = DHCPLeases
 )
@@ -228,6 +244,7 @@ type built struct {
 type Viewer struct { //nolint:govet // fieldalignment: mu sits directly above the fields it guards (concurrency rule)
 	deps  ViewerDeps
 	sem   chan struct{} // capacity viewerWorkers: one token per pull in flight
+	done  chan struct{} // buffered 1: a finished pull wakes Run, never blocking the worker
 	wg    sync.WaitGroup
 	built atomic.Pointer[built]
 	dirty atomic.Bool // bat-hosts needs rewriting
@@ -236,13 +253,16 @@ type Viewer struct { //nolint:govet // fieldalignment: mu sits directly above th
 	queue       []pullJob // sorted by at
 	queued      map[pullKey]struct{}
 	known       map[MAC]struct{}
-	direct      map[MAC]struct{}
+	direct      map[MAC]struct{} // the neighbour pull's targets: direct neighbours and probes
 	local       LocalInfo
 	hasLocal    bool
 	watching    bool
+	saturated   bool // due pulls wait for a worker; a finished pull wakes Run
+	cleared     bool // mesh_nodes was cleared at start
 	nextRefresh time.Time
 	nextRound   time.Time
 	nextNeigh   time.Time
+	nextHosts   time.Time // next unconditional bat-hosts rewrite
 	lastNew     time.Time
 	batHosts    []byte
 	group       meshgroup.GroupID
@@ -269,6 +289,7 @@ func NewViewer(deps ViewerDeps) (*Viewer, error) {
 	return &Viewer{
 		deps:    deps,
 		sem:     make(chan struct{}, viewerWorkers),
+		done:    make(chan struct{}, 1),
 		queued:  make(map[pullKey]struct{}),
 		known:   make(map[MAC]struct{}),
 		direct:  make(map[MAC]struct{}),
@@ -276,8 +297,9 @@ func NewViewer(deps ViewerDeps) (*Viewer, error) {
 	}, nil
 }
 
-// Run runs Tick until ctx ends, sleeping until the next event or until
-// watching starts, then waits for pulls in flight.
+// Run runs Tick until ctx ends, sleeping until the next event, until
+// watching starts or, while due pulls wait for a worker, until a pull
+// finishes; then it waits for pulls in flight.
 func (v *Viewer) Run(ctx context.Context) {
 	defer v.wg.Wait()
 
@@ -294,6 +316,8 @@ func (v *Viewer) Run(ctx context.Context) {
 		case <-t.C():
 		case <-v.deps.Watch.Wake():
 			t.Stop()
+		case <-v.done:
+			t.Stop()
 		}
 	}
 }
@@ -309,6 +333,7 @@ func (v *Viewer) Wait() { v.wg.Wait() }
 func (v *Viewer) Tick(ctx context.Context) time.Time {
 	now := v.deps.Clock.Now()
 
+	v.clearNodes(ctx)
 	v.regroup()
 
 	watching := v.deps.Watch.Watching()
@@ -347,7 +372,9 @@ func (v *Viewer) Tick(ctx context.Context) time.Time {
 func (v *Viewer) nextWake() time.Time {
 	next := v.nextRefresh
 
-	if len(v.queue) > 0 && v.queue[0].at.Before(next) {
+	// While saturated the head is due already; the finished pull's signal
+	// on done wakes Run, so the timer must not spin on it.
+	if len(v.queue) > 0 && !v.saturated && v.queue[0].at.Before(next) {
 		next = v.queue[0].at
 	}
 
@@ -360,6 +387,26 @@ func (v *Viewer) nextWake() time.Time {
 	}
 
 	return next
+}
+
+// clearNodes deletes the mesh_nodes rows once, at the first Tick. MIND
+// keys rows by bat0 MAC; the ALFRED node worker (off under mind.enable)
+// keyed them by the br-ahwlan MAC, and DeleteDuplicateMeshNodes groups by
+// MAC, so its rows would otherwise sit beside MIND's for mind.nodeExpiry,
+// listing every peer twice and letting GetNode return the stale one. The
+// viewer refills the table from its pulls.
+func (v *Viewer) clearNodes(ctx context.Context) {
+	if v.cleared || v.deps.Nodes == nil {
+		return
+	}
+
+	if err := v.deps.Nodes.ClearNodes(ctx); err != nil {
+		v.deps.Log.Warn().Err(err).Msg("mind: clear mesh_nodes")
+
+		return // try again on the next Tick
+	}
+
+	v.cleared = true
 }
 
 // regroup forgets the not-my-group marks when the node's group changes.
@@ -401,7 +448,7 @@ func (v *Viewer) refresh(ctx context.Context, now time.Time) {
 		v.dirty.Store(true)
 	}
 
-	v.writeBatHosts()
+	v.writeBatHosts(now)
 }
 
 // readLocal reads the batman-adv tables and the node's own details. Only
@@ -450,16 +497,25 @@ func (v *Viewer) readLocal(ctx context.Context) (LocalInfo, error) {
 	return l, nil
 }
 
-// track updates the known originators and direct neighbours and pulls the
-// new ones within LocalRefresh at no more than ViewerNewRate per second: a
-// new originator gets LINK_REQ and NODE_REQ while someone is watching, and
-// a new direct neighbour gets NODE_REQ whether or not anyone is, so its
-// name reaches /tmp/bat-hosts without waiting for the next neighbour
-// pull. One that left the table is forgotten, so it is new again if it
-// comes back.
+// track updates the known originators and the neighbour pull's targets
+// and pulls the new ones within LocalRefresh at no more than
+// ViewerNewRate per second: a new originator gets LINK_REQ and NODE_REQ
+// while someone is watching, and a new neighbour pull target gets
+// NODE_REQ whether or not anyone is, so its name reaches /tmp/bat-hosts
+// without waiting for the next neighbour pull. One that left the table
+// is forgotten, so it is new again if it comes back.
+//
+// More than newBurst new originators at once are not pulled at
+// ViewerNewRate but spread evenly over ViewerSpread, like a round. That
+// covers the first refresh and a refresh after batman-adv listed no
+// originators, when every originator is new: at 5/s a 500-node table
+// would queue 400 s of pulls, the round's own pulls would be dropped as
+// their duplicates, and an originator that is really new would wait
+// behind them.
 func (v *Viewer) track(now time.Time) {
 	origs := v.local.originatorSet(v.deps.Self)
-	direct := v.local.directNeighbors(v.deps.Self)
+	direct, probe := v.local.neighborTargets(v.deps.Self, v.deps.Topology.InterfaceOwners())
+	targets := mergeMACs(direct, probe)
 
 	news := make([]MAC, 0, len(origs))
 
@@ -471,35 +527,69 @@ func (v *Viewer) track(now time.Time) {
 
 	slices.SortFunc(news, compareMAC)
 
+	var (
+		keys  []pullKey
+		round []bool
+	)
+
 	for _, mac := range news {
-		isDirect := slices.Contains(direct, mac)
+		isTarget := slices.Contains(targets, mac)
 
 		if v.watching {
-			v.enqueue(pullJob{pullKey: pullKey{mac: mac, kind: pullLink}, at: v.newAt(now), round: true})
+			keys, round = append(keys, pullKey{mac: mac, kind: pullLink}), append(round, true)
 		}
 
-		if (v.watching || isDirect) && !v.isNotMine(mac, now) {
-			v.enqueue(pullJob{pullKey: pullKey{mac: mac, kind: pullNode}, at: v.newAt(now), round: !isDirect})
+		if (v.watching || isTarget) && !v.isNotMine(mac, now) {
+			keys, round = append(keys, pullKey{mac: mac, kind: pullNode}), append(round, !isTarget)
 		}
 	}
 
-	// A known originator that just became a direct neighbour is pulled too.
-	for _, mac := range direct {
+	// A known originator that just became a neighbour pull target is
+	// pulled too.
+	for _, mac := range targets {
 		if _, was := v.direct[mac]; was {
 			continue
 		}
 
 		if !slices.Contains(news, mac) && !v.isNotMine(mac, now) {
-			v.enqueue(pullJob{pullKey: pullKey{mac: mac, kind: pullNode}, at: v.newAt(now)})
+			keys, round = append(keys, pullKey{mac: mac, kind: pullNode}), append(round, false)
+		}
+	}
+
+	if len(news) > newBurst {
+		v.spreadMixed(now, keys, round)
+	} else {
+		for i, k := range keys {
+			v.enqueue(pullJob{pullKey: k, at: v.newAt(now), round: round[i]})
 		}
 	}
 
 	v.known = origs
+	v.setTargets(targets)
+}
+
+func (v *Viewer) setTargets(targets []MAC) {
 	clear(v.direct)
 
-	for _, mac := range direct {
+	for _, mac := range targets {
 		v.direct[mac] = struct{}{}
 	}
+}
+
+// mergeMACs merges two sorted, duplicate-free lists.
+func mergeMACs(a, b []MAC) []MAC {
+	out := make([]MAC, 0, len(a)+len(b))
+	out = append(out, a...)
+
+	for _, m := range b {
+		if !slices.Contains(a, m) {
+			out = append(out, m)
+		}
+	}
+
+	slices.SortFunc(out, compareMAC)
+
+	return out
 }
 
 // newAt returns the time for the next new-originator pull: now, or
@@ -532,18 +622,44 @@ func (v *Viewer) scheduleRound(now time.Time) {
 	v.spread(now, keys, true)
 }
 
-// scheduleNeighbors spreads NODE_REQ to every direct neighbour not marked
-// not-my-group over ViewerSpread.
+// scheduleNeighbors spreads NODE_REQ to every neighbour pull target (the
+// direct neighbours, and the probes for neighbour interfaces whose node is
+// not known yet) not marked not-my-group over ViewerSpread.
 func (v *Viewer) scheduleNeighbors(now time.Time) {
 	keys := make([]pullKey, 0, len(v.direct))
 
-	for _, mac := range v.local.directNeighbors(v.deps.Self) {
+	for _, mac := range v.sortedTargets() {
 		if !v.isNotMine(mac, now) {
 			keys = append(keys, pullKey{mac: mac, kind: pullNode})
 		}
 	}
 
 	v.spread(now, keys, false)
+}
+
+func (v *Viewer) sortedTargets() []MAC {
+	out := make([]MAC, 0, len(v.direct))
+	for mac := range v.direct {
+		out = append(out, mac)
+	}
+
+	slices.SortFunc(out, compareMAC)
+
+	return out
+}
+
+// spreadMixed spreads keys evenly over ViewerSpread; round[i] marks a
+// viewer pull.
+func (v *Viewer) spreadMixed(now time.Time, keys []pullKey, round []bool) {
+	if len(keys) == 0 {
+		return
+	}
+
+	step := ViewerSpread / time.Duration(len(keys))
+
+	for i, k := range keys {
+		v.enqueue(pullJob{pullKey: k, at: now.Add(time.Duration(i) * step), round: round[i]})
+	}
 }
 
 func (v *Viewer) spread(now time.Time, keys []pullKey, round bool) {
@@ -606,32 +722,38 @@ func (v *Viewer) dropRound() {
 	v.queue = keep
 }
 
-// dispatch starts the due pulls, at most viewerWorkers at once. A pull of
-// a node that left the originator table, or a NODE_REQ to one marked
-// not-my-group since it was queued, is skipped.
+// dispatch starts the due pulls, at most viewerWorkers at once. It never
+// waits for a worker: when all are busy the due pulls stay queued, and
+// the next finished pull wakes Run. A pull of a node that left the
+// originator table, a NODE_REQ to one marked not-my-group since it was
+// queued, or a pull more than ViewerSpread late is skipped.
 func (v *Viewer) dispatch(ctx context.Context, now time.Time) {
-	for len(v.queue) > 0 && !v.queue[0].at.After(now) {
-		j := v.queue[0]
-		v.queue[0] = pullJob{}
-		v.queue = v.queue[1:]
-		delete(v.queued, j.pullKey)
+	v.saturated = false
 
-		if _, ok := v.known[j.mac]; !ok {
-			continue
+	for len(v.queue) > 0 && !v.queue[0].at.After(now) {
+		if ctx.Err() != nil {
+			return
 		}
 
-		if j.kind == pullNode && v.isNotMine(j.mac, now) {
+		j := v.queue[0]
+
+		if v.skip(j, now) {
+			v.pop()
+
 			continue
 		}
 
 		select {
-		case <-ctx.Done():
-			return
 		case v.sem <- struct{}{}:
+		default:
+			v.saturated = true
+
+			return
 		}
 
+		v.pop()
 		v.wg.Go(func() {
-			defer func() { <-v.sem }()
+			defer v.finished()
 
 			v.pull(ctx, j.pullKey)
 		})
@@ -639,6 +761,34 @@ func (v *Viewer) dispatch(ctx context.Context, now time.Time) {
 
 	if len(v.queue) == 0 {
 		v.queue = nil // let the backing array go after a large round
+	}
+}
+
+func (v *Viewer) skip(j pullJob, now time.Time) bool {
+	if _, ok := v.known[j.mac]; !ok {
+		return true
+	}
+
+	if now.Sub(j.at) > ViewerSpread {
+		return true
+	}
+
+	return j.kind == pullNode && v.isNotMine(j.mac, now)
+}
+
+func (v *Viewer) pop() {
+	delete(v.queued, v.queue[0].pullKey)
+	v.queue[0] = pullJob{}
+	v.queue = v.queue[1:]
+}
+
+// finished frees the worker's token and wakes Run.
+func (v *Viewer) finished() {
+	<-v.sem
+
+	select {
+	case v.done <- struct{}{}:
+	default:
 	}
 }
 
@@ -657,6 +807,10 @@ func (v *Viewer) pull(ctx context.Context, k pullKey) {
 		v.deps.Topology.SetLink(k.mac, resp)
 	case pullNode:
 		resp, err := v.deps.Asker.AskNode(ctx, k.mac)
+		if err == nil && !validNodeResponse(resp) {
+			err = errBadNodeResponse
+		}
+
 		if errors.Is(err, ErrGroupMismatch) {
 			v.mu.Lock()
 			v.notMine[k.mac] = v.deps.Clock.Now().Add(NotMyGroup)
@@ -734,14 +888,21 @@ func (v *Viewer) pruneNotMine(now time.Time) {
 	}
 }
 
-// writeBatHosts rewrites /tmp/bat-hosts when its content changed.
-func (v *Viewer) writeBatHosts() {
-	if v.deps.WriteBatHosts == nil || !v.hasLocal || !v.dirty.Swap(false) {
+// writeBatHosts rewrites /tmp/bat-hosts when its content changed, and
+// every batHostsRewrite whatever the cache says, since another writer
+// (bat-hosts.lua, until ALFRED is removed) may have replaced the file.
+func (v *Viewer) writeBatHosts(now time.Time) {
+	if v.deps.WriteBatHosts == nil || !v.hasLocal {
+		return
+	}
+
+	force := !now.Before(v.nextHosts)
+	if !v.dirty.Swap(false) && !force {
 		return
 	}
 
 	data := RenderBatHosts(v.deps.Self, &v.local, v.deps.Topology.Peers())
-	if v.batHosts != nil && string(data) == string(v.batHosts) {
+	if !force && v.batHosts != nil && string(data) == string(v.batHosts) {
 		return
 	}
 
@@ -753,6 +914,27 @@ func (v *Viewer) writeBatHosts() {
 	}
 
 	v.batHosts = data
+	v.nextHosts = now.Add(batHostsRewrite)
+}
+
+// errBadNodeResponse is a NODE_RESP whose hostname or interface names
+// fall outside [A-Za-z0-9._-]. The codec checks only their lengths, and
+// these names reach /tmp/bat-hosts, mesh_nodes and the UI, so the whole
+// answer is dropped.
+var errBadNodeResponse = errors.New("mind: node response with unsafe names")
+
+func validNodeResponse(resp *mindv1.NodeResponse) bool {
+	if h := resp.GetHostname(); h != "" && !usableHostname(h) {
+		return false
+	}
+
+	for _, ifc := range resp.GetInterfaces() {
+		if !usableIfname(ifc.GetName()) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // HandleLink answers LINK_REQ: the node's neighbour edges, its originator

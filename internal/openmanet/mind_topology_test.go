@@ -158,10 +158,15 @@ func TestMindLinks(t *testing.T) {
 			{OrigAddress: "02:00:00:00:00:0b", BestNeigh: "02:00:00:00:00:0b", HardIfname: "wlh0", TQ: 200, Best: true},
 			{OrigAddress: "02:00:00:00:00:0b", BestNeigh: "02:00:00:00:00:0c", HardIfname: "wlh0", TQ: 100},
 			{OrigAddress: "02:00:00:00:00:0e", BestNeigh: "02:00:00:00:00:0b", HardIfname: "wlh0", TQ: 150, Best: true},
+			// 0f is heard only on its secondary interface 1f (vxlan0): the
+			// next hop is the interface MAC, not the originator.
+			{OrigAddress: "02:00:00:00:00:0f", BestNeigh: "02:00:00:00:00:1f", HardIfname: "vxlan0", TQ: 180, Best: true},
+			{OrigAddress: "02:00:00:00:00:0e", BestNeigh: "02:00:00:00:00:1f", HardIfname: "vxlan0", TQ: 90},
 			{OrigAddress: "bogus", BestNeigh: "02:00:00:00:00:0b", Best: true},
 		},
 		neighbors: &batmanadv.Neighbors{
 			{NeighAddress: "02:00:00:00:00:0b", HardIfname: "wlh0", LastSeenMsecs: 20},
+			{NeighAddress: "02:00:00:00:00:1f", HardIfname: "vxlan0"},
 			{NeighAddress: "nope"},
 		},
 		meshCfg: &batmanadv.MeshConfig{AlgoName: batmanadv.AlgorithmBATMANIV},
@@ -170,11 +175,13 @@ func TestMindLinks(t *testing.T) {
 	links, err := mindLinks(snap)
 	require.NoError(t, err)
 	assert.Equal(t, mindv1.Algorithm_ALGORITHM_BATMAN_IV, links.Algorithm)
-	require.Len(t, links.Originators, 2, "best rows only")
-	assert.Equal(t, mind.LocalOriginator{Originator: tmac(0x0b), NextHop: tmac(0x0b), Interface: "wlh0"}, links.Originators[0])
-	require.Len(t, links.Neighbors, 1)
-	assert.Equal(t, uint32(200), links.Neighbors[0].TQ, "TQ from the direct originator row")
+	require.Len(t, links.Originators, 5, "every valid row, best or not")
+	assert.Equal(t, mind.LocalOriginator{Originator: tmac(0x0b), NextHop: tmac(0x0b), Interface: "wlh0", Metric: 200, Best: true}, links.Originators[0])
+	assert.Equal(t, mind.LocalOriginator{Originator: tmac(0x0b), NextHop: tmac(0x0c), Interface: "wlh0", Metric: 100}, links.Originators[1])
+	require.Len(t, links.Neighbors, 2)
+	assert.Equal(t, uint32(200), links.Neighbors[0].TQ, "TQ from the best row through the neighbour")
 	assert.Equal(t, uint32(20), links.Neighbors[0].LastSeenMs)
+	assert.Equal(t, uint32(180), links.Neighbors[1].TQ, "a secondary-interface neighbour gets its TQ by next hop")
 
 	snap.meshCfg = nil
 	links, err = mindLinks(snap)

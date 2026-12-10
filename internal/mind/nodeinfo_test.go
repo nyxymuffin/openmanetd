@@ -31,10 +31,11 @@ func sampleLocal() mind.LocalInfo {
 				{MAC: nmac(3), Interface: mind.BLOSInterface, ThroughputKbps: 3000},
 			},
 			Originators: []mind.LocalOriginator{
-				{Originator: nmac(1), NextHop: nmac(1), Interface: "wlh0"},
-				{Originator: nmac(4), NextHop: nmac(1), Interface: "wlh0"},
-				{Originator: nmac(9), NextHop: nmac(3), Interface: mind.BLOSInterface},
-				{Originator: nmac(3), NextHop: nmac(3), Interface: mind.BLOSInterface},
+				{Originator: nmac(1), NextHop: nmac(1), Interface: "wlh0", Best: true},
+				{Originator: nmac(4), NextHop: nmac(1), Interface: "wlh0", Best: true},
+				{Originator: nmac(9), NextHop: nmac(3), Interface: mind.BLOSInterface, Best: true},
+				{Originator: nmac(3), NextHop: nmac(3), Interface: mind.BLOSInterface, Best: true},
+				{Originator: nmac(9), NextHop: nmac(2), Interface: mind.BLOSInterface}, // not best: not a BLOS row
 			},
 		},
 		ConfigVersion: 7,
@@ -71,7 +72,7 @@ func TestBuildLinkResponse_truncates(t *testing.T) {
 			MAC: mind.MAC{2, 0, 0, 0, byte(i >> 8), byte(i)}, Interface: "phy0-mesh0", ThroughputKbps: uint32(i + 1),
 		})
 		l.Originators = append(l.Originators, mind.LocalOriginator{
-			Originator: mind.MAC{2, 0, 0, 1, 0, byte(i)}, NextHop: mind.MAC{2, 0, 0, 2, 0, byte(i)}, Interface: mind.BLOSInterface,
+			Originator: mind.MAC{2, 0, 0, 1, 0, byte(i)}, NextHop: mind.MAC{2, 0, 0, 2, 0, byte(i)}, Interface: mind.BLOSInterface, Best: true,
 		})
 	}
 

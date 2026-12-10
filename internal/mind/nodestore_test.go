@@ -91,3 +91,19 @@ func TestSQLNodeStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rows, "rows older than the expiry go")
 }
+
+func TestSQLNodeStore_clearNodes(t *testing.T) {
+	ctx := context.Background()
+	q := newTestDB(t)
+	store := mind.SQLNodeStore{Q: q}
+
+	// A row the ALFRED node worker wrote, keyed by the br-ahwlan MAC.
+	_, err := q.CreateMeshNode(ctx, models.CreateMeshNodeParams{MacAddr: "02:00:00:00:01:a1", Hostname: "node-b", IpAddr: "10.41.1.2"})
+	require.NoError(t, err)
+
+	require.NoError(t, store.ClearNodes(ctx))
+
+	rows, err := q.ListMeshNodes(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+}

@@ -63,6 +63,13 @@ func TestRenderBatHosts(t *testing.T) {
 		{MAC: nmac(3), Node: &mindv1.NodeResponse{Hostname: "bad name", Interfaces: []*mindv1.Interface{
 			{Mac: nmac(3).HardwareAddr(), Name: "bat0"},
 		}}},
+		{MAC: nmac(4), Node: &mindv1.NodeResponse{Hostname: "evil\r\x1b[2J", Interfaces: []*mindv1.Interface{
+			{Mac: nmac(4).HardwareAddr(), Name: "bat0"},
+		}}},
+		{MAC: nmac(5), Node: &mindv1.NodeResponse{Hostname: "node-e", Interfaces: []*mindv1.Interface{
+			{Mac: nmac(5).HardwareAddr(), Name: "a\n# Node zz"}, // would start a fake node block
+			{Mac: nmac(0x15).HardwareAddr(), Name: "wlh0"},
+		}}},
 	}
 
 	got := string(mind.RenderBatHosts(nmac(0xa0), &l, peers))
@@ -72,6 +79,28 @@ func TestRenderBatHosts(t *testing.T) {
 		"02:00:00:00:01:a1 node-a_br-ahwlan\n" +
 		"# Node 02:00:00:00:01:01\n" +
 		"02:00:00:00:01:01 node-b_bat0\n" +
-		"02:00:00:00:01:11 node-b_eth0\n"
+		"02:00:00:00:01:11 node-b_eth0\n" +
+		"# Node 02:00:00:00:01:05\n" +
+		"02:00:00:00:01:15 node-e_wlh0\n"
 	assert.Equal(t, want, got)
+}
+
+func TestTopology_interfaceOwners(t *testing.T) {
+	clock := newFakeClock()
+	topo := mind.NewTopology(clock)
+	topo.SetLocal(nmac(0xa0), mind.LocalInfo{})
+	topo.SetNode(nmac(1), &mindv1.NodeResponse{Interfaces: []*mindv1.Interface{
+		{Mac: nmac(1).HardwareAddr(), Name: "bat0"},
+		{Mac: nmac(0x11).HardwareAddr(), Name: "mesh1"},
+		{Mac: nmac(0x12).HardwareAddr(), Name: "vxlan0"},
+	}})
+	topo.SetNode(nmac(0xa0), &mindv1.NodeResponse{Interfaces: []*mindv1.Interface{
+		{Mac: nmac(0xa1).HardwareAddr(), Name: "mesh1"},
+	}})
+
+	assert.Equal(t, map[mind.MAC]mind.MAC{nmac(0x11): nmac(1), nmac(0x12): nmac(1)}, topo.InterfaceOwners(),
+		"secondary interfaces map to their node; its own MAC and this node's answers are left out")
+
+	clock.Advance(mind.TopologyFreshness)
+	assert.Empty(t, topo.InterfaceOwners(), "stale answers name no owners")
 }
