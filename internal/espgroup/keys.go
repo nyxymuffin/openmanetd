@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 )
 
 const (
 	// CAKLen is the length of a group's pre-shared key.
-	CAKLen = 32
+	CAKLen = meshgroup.CAKLen
 	// SAKeyLen is the key material for one rfc4106(gcm(aes)) SA: an AES-256 key and the 4-byte
 	// GCM salt.
 	SAKeyLen = 36
@@ -31,8 +33,8 @@ const (
 	minSPI = 0x100
 )
 
-// GroupID is a group's 2-byte ID.
-type GroupID [2]byte
+// GroupID is a group's 2-byte ID, derived from the group name by meshgroup.DeriveID.
+type GroupID = meshgroup.GroupID
 
 // Nonce is a transmit SA's random nonce. It is sent in the clear and never stored.
 type Nonce [NonceLen]byte
