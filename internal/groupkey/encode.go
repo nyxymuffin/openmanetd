@@ -36,7 +36,9 @@ const (
 	// Prefix is the version marker every share code starts with.
 	Prefix = "OPENMANETGK2:"
 
-	// MaxHostnameLen is the longest source hostname a code carries.
+	// MaxHostnameLen is the longest source hostname a code carries, in
+	// characters (the MACsec proto's max_len); hostnames here are ASCII,
+	// so it is also the byte length.
 	MaxHostnameLen = 63
 
 	// prefixFamily is shared by every version of the marker. It is not
@@ -84,8 +86,8 @@ var (
 	ErrCorrupt = errors.New("groupkey: corrupt payload")
 
 	// ErrInvalidHostname is returned by Encode for a hostname longer than
-	// MaxHostnameLen bytes.
-	ErrInvalidHostname = errors.New("groupkey: source hostname longer than 63 bytes")
+	// MaxHostnameLen or holding a character outside printable ASCII.
+	ErrInvalidHostname = errors.New("groupkey: source hostname must be at most 63 printable ASCII characters")
 )
 
 // Payload is a decoded share code.
@@ -99,7 +101,7 @@ type Payload struct {
 // Encode returns the share code for rec, exported by sourceHostname. It
 // refuses a record whose name or key the store would refuse.
 func Encode(sourceHostname string, rec meshgroup.Record) (string, error) {
-	if len(sourceHostname) > MaxHostnameLen {
+	if len(sourceHostname) > MaxHostnameLen || SanitizeHostname(sourceHostname) != sourceHostname {
 		return "", ErrInvalidHostname
 	}
 
@@ -108,7 +110,7 @@ func Encode(sourceHostname string, rec meshgroup.Record) (string, error) {
 	}
 
 	if rec.CAK.IsZero() {
-		return "", meshgroup.ErrCAKLength
+		return "", meshgroup.ErrZeroCAK
 	}
 
 	cak := rec.CAK.Bytes()
@@ -165,7 +167,13 @@ func Encode(sourceHostname string, rec meshgroup.Record) (string, error) {
 // newline. The returned group is checked as the store checks it: the
 // name must derive a non-zero ID (meshgroup.ErrInvalidName,
 // meshgroup.ErrReservedID) and the CAK must be 32 bytes
-// (meshgroup.ErrCAKLength).
+// (meshgroup.ErrCAKLength) and not all zero (meshgroup.ErrZeroCAK).
+//
+// SourceHostname is display text from an untrusted code: every character
+// outside printable ASCII (control bytes, terminal escapes, non-ASCII)
+// comes back as '?', so printing it cannot drive the terminal. Its
+// length is checked after that, in characters, as the MACsec proto's
+// max_len counts them.
 func Decode(text string) (Payload, error) {
 	text = strings.TrimSpace(text)
 	if len(text) > maxCodeLen {
@@ -196,7 +204,7 @@ func Decode(text string) (Payload, error) {
 	err = walk(raw, func(num protowire.Number, typ protowire.Type, v []byte) bool {
 		switch {
 		case num == fieldSourceHostname && typ == protowire.BytesType:
-			p.SourceHostname = string(v)
+			p.SourceHostname = SanitizeHostname(string(v))
 		case num == fieldGroup && typ == protowire.BytesType:
 			// A repeated message field merges, as proto.Unmarshal would.
 			return decodeGroup(v, &p.Group, &cak)
@@ -221,6 +229,10 @@ func Decode(text string) (Payload, error) {
 	key, err := meshgroup.CAKFromBytes(cak)
 	if err != nil {
 		return Payload{}, err //nolint:wrapcheck // meshgroup sentinel, checked with errors.Is
+	}
+
+	if key.IsZero() {
+		return Payload{}, meshgroup.ErrZeroCAK
 	}
 
 	p.Group.CAK = key
@@ -382,4 +394,38 @@ func isVersionMarker(text string) bool {
 	}
 
 	return digits > 0 && digits < len(rest) && rest[digits] == ':'
+}
+
+// SanitizeHostname returns s with every character outside printable
+// ASCII (0x20-0x7E) replaced by '?', one '?' per character (an invalid
+// UTF-8 byte counts as one). Use it on a hostname before Encode, and
+// Decode applies it to the hostname it returns.
+func SanitizeHostname(s string) string {
+	clean := true
+
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			clean = false
+
+			break
+		}
+	}
+
+	if clean {
+		return s
+	}
+
+	var b strings.Builder
+
+	b.Grow(len(s))
+
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			r = '?'
+		}
+
+		b.WriteRune(r)
+	}
+
+	return b.String()
 }

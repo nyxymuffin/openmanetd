@@ -139,7 +139,13 @@ func TestEncode_refuses(t *testing.T) {
 	bad = rec
 	bad.CAK = meshgroup.CAK{}
 	_, err = groupkey.Encode("", bad)
-	assert.ErrorIs(t, err, meshgroup.ErrCAKLength)
+	assert.ErrorIs(t, err, meshgroup.ErrZeroCAK)
+
+	_, err = groupkey.Encode("bad\x1b[2Jhost", rec)
+	assert.ErrorIs(t, err, groupkey.ErrInvalidHostname, "control characters")
+
+	_, err = groupkey.Encode("höst", rec)
+	assert.ErrorIs(t, err, groupkey.ErrInvalidHostname, "non-ASCII")
 }
 
 // encodeRaw wraps a hand-built protobuf body as a share code.
@@ -158,6 +164,7 @@ func material(name string, cak []byte) []byte {
 
 func TestDecode_errors(t *testing.T) {
 	secret := bytes.Repeat([]byte{0x7e}, 31)
+	key := bytes.Repeat([]byte{0x7e}, 32)
 
 	tests := map[string]struct {
 		text string
@@ -172,10 +179,11 @@ func TestDecode_errors(t *testing.T) {
 		"too long":         {text: groupkey.Prefix + strings.Repeat("A", 2000), want: groupkey.ErrCorrupt},
 		"no group":         {text: encodeRaw([]byte{0x0a, 0x01, 'h'}), want: meshgroup.ErrInvalidName},
 		"short key":        {text: encodeRaw(material("Blue", secret)), want: meshgroup.ErrCAKLength},
-		"reserved id":      {text: encodeRaw(material("g56392", make([]byte, 32))), want: meshgroup.ErrReservedID},
-		"merged group":     {text: encodeRaw(append(material("Blue", make([]byte, 32)), 0x12, 0x04, 0x32, 0x02, 0x10, 0x7f)), want: nil},
+		"reserved id":      {text: encodeRaw(material("g56392", key)), want: meshgroup.ErrReservedID},
+		"zero key":         {text: encodeRaw(material("Blue", make([]byte, 32))), want: meshgroup.ErrZeroCAK},
+		"merged group":     {text: encodeRaw(append(material("Blue", key), 0x12, 0x04, 0x32, 0x02, 0x10, 0x7f)), want: nil},
 		"nanos too large":  {text: encodeRaw([]byte{0x12, 0x0b, 0x0a, 0x01, 'B', 0x32, 0x06, 0x10, 0x80, 0x94, 0xeb, 0xdc, 0x03}), want: groupkey.ErrCorrupt},
-		"long source host": {text: encodeRaw(append(append([]byte{0x0a, 64}, bytes.Repeat([]byte{'h'}, 64)...), material("Blue", make([]byte, 32))...)), want: groupkey.ErrCorrupt},
+		"long source host": {text: encodeRaw(append(append([]byte{0x0a, 64}, bytes.Repeat([]byte{'h'}, 64)...), material("Blue", key)...)), want: groupkey.ErrCorrupt},
 	}
 
 	for name, tc := range tests {
@@ -203,4 +211,46 @@ func TestFingerprint(t *testing.T) {
 	other := sampleRecord(t)
 	assert.NotEqual(t, "09c09fb6", groupkey.Fingerprint(other.CAK))
 	assert.Len(t, groupkey.Fingerprint(other.CAK), 8)
+}
+
+func TestDecode_sanitizesSourceHostname(t *testing.T) {
+	key := bytes.Repeat([]byte{0x7e}, 32)
+
+	tests := map[string]struct {
+		host []byte
+		want string
+	}{
+		"terminal escape": {host: []byte("evil\x1b[2K\rFingerprint: 00000000"), want: "evil?[2K?Fingerprint: 00000000"},
+		"bell and nul":    {host: []byte("a\x07b\x00c"), want: "a?b?c"},
+		"invalid utf-8":   {host: []byte{'a', 0xff, 'b'}, want: "a?b"},
+		// 63 two-byte characters: 126 bytes, but within the MACsec
+		// proto's max_len of 63 characters, so it must decode.
+		"63 non-ascii": {host: bytes.Repeat([]byte("é"), 63), want: strings.Repeat("?", 63)},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			raw := append([]byte{0x0a, byte(len(tc.host))}, tc.host...)
+			raw = append(raw, material("Blue", key)...)
+
+			p, err := groupkey.Decode(encodeRaw(raw))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, p.SourceHostname)
+		})
+	}
+}
+
+func TestSanitizeHostname(t *testing.T) {
+	tests := map[string]string{
+		"node-1.local":        "node-1.local",
+		"":                    "",
+		"tab\there":           "tab?here",
+		"del\x7f":             "del?",
+		"über☃":               "?ber?",
+		"esc\x1b]0;title\x07": "esc?]0;title?",
+	}
+
+	for in, want := range tests {
+		assert.Equal(t, want, groupkey.SanitizeHostname(in), "%q", in)
+	}
 }

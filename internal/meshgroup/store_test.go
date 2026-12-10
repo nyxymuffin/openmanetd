@@ -79,7 +79,7 @@ func TestStore_saveRefusesUnusableRecords(t *testing.T) {
 	s := meshgroup.NewStore(t.TempDir())
 
 	noKey := meshgroup.Record{Name: "Blue"}
-	require.ErrorIs(t, s.Save(noKey), meshgroup.ErrCAKLength)
+	require.ErrorIs(t, s.Save(noKey), meshgroup.ErrZeroCAK)
 
 	reserved := makeRecord(t, "Blue")
 	reserved.Name = "g56392"
@@ -107,15 +107,94 @@ func TestStore_permissions(t *testing.T) {
 	assert.Len(t, entries, 1, "no temp files left behind")
 }
 
-func TestStore_loadRemovesTempFiles(t *testing.T) {
+func TestStore_loadRemovesStaleTempFiles(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".tmp-grp123"), []byte("half a key"), 0o600))
+	stale := filepath.Join(dir, ".tmp-grp123")
+	fresh := filepath.Join(dir, ".tmp-grp456")
+
+	require.NoError(t, os.WriteFile(stale, []byte("half a key"), 0o600))
+	require.NoError(t, os.WriteFile(fresh, []byte("being written"), 0o600))
+
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(stale, old, old))
 
 	_, err := meshgroup.NewStore(dir).Load()
 	require.ErrorIs(t, err, meshgroup.ErrNotFound)
 
-	_, err = os.Stat(filepath.Join(dir, ".tmp-grp123"))
+	_, err = os.Stat(stale)
 	assert.ErrorIs(t, err, os.ErrNotExist, "a crash leftover holds a CAK")
+
+	_, err = os.Stat(fresh)
+	assert.NoError(t, err, "a fresh temp file may be another process mid-write")
+}
+
+func TestStore_create(t *testing.T) {
+	s := meshgroup.NewStore(filepath.Join(t.TempDir(), "groupkeys"))
+
+	first, second := makeRecord(t, "CT"), makeRecord(t, "TA")
+	require.NoError(t, s.Create(first))
+	require.ErrorIs(t, s.Create(second), meshgroup.ErrExists)
+
+	got, err := s.Load()
+	require.NoError(t, err)
+	assert.Equal(t, first, got, "Create never replaces a stored group")
+
+	entries, err := os.ReadDir(s.Dir())
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "no temp files left behind")
+
+	require.ErrorIs(t, s.Create(meshgroup.Record{Name: "Blue"}), meshgroup.ErrZeroCAK)
+
+	require.NoError(t, s.Delete())
+	require.NoError(t, s.Create(second))
+
+	got, err = s.Load()
+	require.NoError(t, err)
+	assert.Equal(t, second, got)
+}
+
+func TestStore_tightensPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "groupkeys")
+	s := meshgroup.NewStore(dir)
+	require.NoError(t, s.Save(makeRecord(t, "CT")))
+
+	path := filepath.Join(dir, "group.json")
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.NoError(t, os.Chmod(path, 0o644))
+
+	_, err := s.Load()
+	require.NoError(t, err)
+
+	di, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), di.Mode().Perm())
+
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+
+	// Save tightens an existing directory too; MkdirAll does not.
+	require.NoError(t, os.Chmod(dir, 0o775))
+	require.NoError(t, s.Save(makeRecord(t, "TA")))
+
+	di, err = os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), di.Mode().Perm())
+}
+
+func TestStore_diskLayoutHoldsKey(t *testing.T) {
+	dir := t.TempDir()
+	rec := makeRecord(t, "CT")
+	require.NoError(t, meshgroup.NewStore(dir).Save(rec))
+
+	data, err := os.ReadFile(filepath.Join(dir, "group.json"))
+	require.NoError(t, err)
+
+	var disk struct {
+		CAK []byte `json:"cak"`
+	}
+	require.NoError(t, json.Unmarshal(data, &disk))
+	assert.Equal(t, rec.CAK.Bytes(), disk.CAK, "group.json stores the key as base64, as the MACsec build did")
 }
 
 func TestStore_corruptRecordHidesContent(t *testing.T) {

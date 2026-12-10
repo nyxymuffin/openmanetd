@@ -13,26 +13,39 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// groupCmd puts a group on a node from the shell, for testing ESP group
-// keying and MIND before the web UI has a group page. It works on the
-// group key store directly; a running openmanetd picks the change up on
-// restart. No subcommand prints the CAK: create prints the share code
-// once, and the code is the only way to copy the key to another node.
-var groupCmd = &cobra.Command{ //nolint:gochecknoglobals // cobra command
-	Use:   "group",
-	Short: "Create, import, show or clear this node's group key",
-	Long: `Manage the node's group key in ` + meshgroup.DefaultStoreDir + `/group.json.
+// maxCodeInput bounds how much import reads from stdin. A share code is
+// under 250 characters; groupkey.Decode refuses anything over 1024.
+const maxCodeInput = 4096
+
+// errGroupStored stops create and import from replacing a group by
+// accident: replacing the CAK cuts the node off from its group.
+var errGroupStored = errors.New("a group is already stored; run 'openmanetd group clear' first") //nolint:gochecknoglobals // sentinel error
+
+func init() {
+	rootCmd.AddCommand(NewGroupCommand())
+}
+
+// NewGroupCommand builds the `group` command tree. It puts a group on a
+// node from the shell, for testing ESP group keying and MIND before the
+// web UI has a group page. It works on the group key store directly; a
+// running openmanetd picks the change up on restart. No subcommand
+// prints the CAK: create prints the share code once, and the code is the
+// only way to copy the key to another node.
+func NewGroupCommand() *cobra.Command {
+	group := &cobra.Command{
+		Use:   "group",
+		Short: "Create, import, show or clear this node's group key",
+		Long: `Manage the node's group key in ` + meshgroup.DefaultStoreDir + `/group.json.
 
 A node holds at most one group. A node with no group is in the mesh-wide
 default. Restart openmanetd after a change:
 
   /etc/init.d/openmanetd restart`,
-}
+	}
 
-func init() {
-	groupCmd.PersistentFlags().String("dir", meshgroup.DefaultStoreDir, "group key store directory")
+	group.PersistentFlags().String("dir", meshgroup.DefaultStoreDir, "group key store directory")
 
-	groupCmd.AddCommand(&cobra.Command{
+	group.AddCommand(&cobra.Command{
 		Use:          "create NAME",
 		Short:        "Create a group with a new key and print its share code once",
 		SilenceUsage: true,
@@ -41,16 +54,31 @@ func init() {
 			return runGroupCreate(c, groupStore(c), args[0])
 		},
 	})
-	groupCmd.AddCommand(&cobra.Command{
-		Use:          "import CODE",
-		Short:        "Store the group from a share code made on another node",
+	group.AddCommand(&cobra.Command{
+		Use:   "import [CODE | -]",
+		Short: "Store the group from a share code made on another node",
+		Long: `Store the group from a share code made on another node.
+
+Give the code on standard input (preferred), so the key stays out of the
+process list and the shell history:
+
+  openmanetd group import < code.txt
+  openmanetd group import          (paste the code, then Ctrl-D)
+
+A CODE argument also works, but anyone on the node can read it with ps
+while the command runs, and the shell may save it in its history.`,
 		SilenceUsage: true,
-		Args:         cobra.ExactArgs(1),
+		Args:         cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			return runGroupImport(c, groupStore(c), args[0])
+			code, err := shareCode(c, args)
+			if err != nil {
+				return err
+			}
+
+			return runGroupImport(c, groupStore(c), code)
 		},
 	})
-	groupCmd.AddCommand(&cobra.Command{
+	group.AddCommand(&cobra.Command{
 		Use:          "show",
 		Short:        "Show the stored group's name, ID and key fingerprint",
 		SilenceUsage: true,
@@ -59,7 +87,7 @@ func init() {
 			return runGroupShow(c, groupStore(c))
 		},
 	})
-	groupCmd.AddCommand(&cobra.Command{
+	group.AddCommand(&cobra.Command{
 		Use:          "clear",
 		Short:        "Delete the stored group; the node returns to the mesh-wide default",
 		SilenceUsage: true,
@@ -69,7 +97,7 @@ func init() {
 		},
 	})
 
-	rootCmd.AddCommand(groupCmd)
+	return group
 }
 
 func groupStore(c *cobra.Command) *meshgroup.Store {
@@ -81,9 +109,20 @@ func groupStore(c *cobra.Command) *meshgroup.Store {
 	return meshgroup.NewStore(dir)
 }
 
-// errGroupStored stops create and import from replacing a group by
-// accident: replacing the CAK cuts the node off from its group.
-var errGroupStored = errors.New("a group is already stored; run 'openmanetd group clear' first") //nolint:gochecknoglobals // sentinel error
+// shareCode returns the CODE argument, or reads the code from stdin when
+// there is no argument or it is "-". Decode trims the whitespace.
+func shareCode(c *cobra.Command, args []string) (string, error) {
+	if len(args) == 1 && args[0] != "-" {
+		return args[0], nil
+	}
+
+	data, err := io.ReadAll(io.LimitReader(c.InOrStdin(), maxCodeInput))
+	if err != nil {
+		return "", fmt.Errorf("read share code: %w", err)
+	}
+
+	return string(data), nil
+}
 
 func ensureNoGroup(store *meshgroup.Store) error {
 	rec, err := store.Load()
@@ -98,6 +137,32 @@ func ensureNoGroup(store *meshgroup.Store) error {
 	}
 }
 
+// createGroup stores rec unless a group is stored. The Load in
+// ensureNoGroup names the current group and catches a corrupt store;
+// Store.Create closes the race with another process doing the same.
+func createGroup(store *meshgroup.Store, rec meshgroup.Record) error {
+	if err := store.Create(rec); err != nil {
+		if errors.Is(err, meshgroup.ErrExists) {
+			return errGroupStored
+		}
+
+		return fmt.Errorf("save group: %w", err)
+	}
+
+	return nil
+}
+
+// shareHostname is this node's hostname as a share code carries it:
+// printable ASCII, at most groupkey.MaxHostnameLen characters.
+func shareHostname(host string) string {
+	host = groupkey.SanitizeHostname(host)
+	if len(host) > groupkey.MaxHostnameLen {
+		host = host[:groupkey.MaxHostnameLen]
+	}
+
+	return host
+}
+
 func runGroupCreate(c *cobra.Command, store *meshgroup.Store, name string) error {
 	if err := ensureNoGroup(store); err != nil {
 		return err
@@ -109,17 +174,14 @@ func runGroupCreate(c *cobra.Command, store *meshgroup.Store, name string) error
 	}
 
 	host, _ := os.Hostname() // display only; an empty hostname is allowed
-	if len(host) > groupkey.MaxHostnameLen {
-		host = host[:groupkey.MaxHostnameLen]
-	}
 
-	code, err := groupkey.Encode(host, rec)
+	code, err := groupkey.Encode(shareHostname(host), rec)
 	if err != nil {
 		return fmt.Errorf("encode share code: %w", err)
 	}
 
-	if err := store.Save(rec); err != nil {
-		return fmt.Errorf("save group: %w", err)
+	if err := createGroup(store, rec); err != nil {
+		return err
 	}
 
 	out := c.OutOrStdout()
@@ -128,7 +190,9 @@ func runGroupCreate(c *cobra.Command, store *meshgroup.Store, name string) error
 	fmt.Fprintln(out, "Share code (shown once; it carries the group key, keep it private):")
 	fmt.Fprintln(out, code)
 	fmt.Fprintln(out, "")
-	fmt.Fprintln(out, "On each other node: openmanetd group import <code>")
+	fmt.Fprintln(out, "On each other node, save the code to a file and run:")
+	fmt.Fprintln(out, "  openmanetd group import < code.txt")
+	fmt.Fprintln(out, "or run 'openmanetd group import', paste the code and press Ctrl-D.")
 	fmt.Fprintln(out, "Restart openmanetd to use the group: /etc/init.d/openmanetd restart")
 
 	return nil
@@ -144,14 +208,15 @@ func runGroupImport(c *cobra.Command, store *meshgroup.Store, code string) error
 		return fmt.Errorf("import group: %w", err)
 	}
 
-	if err := store.Save(p.Group); err != nil {
-		return fmt.Errorf("save group: %w", err)
+	if err := createGroup(store, p.Group); err != nil {
+		return err
 	}
 
 	out := c.OutOrStdout()
 	printGroup(out, p.Group)
 
 	if p.SourceHostname != "" {
+		// Decode has already replaced anything outside printable ASCII.
 		fmt.Fprintf(out, "From:        %s\n", p.SourceHostname)
 	}
 

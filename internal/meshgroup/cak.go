@@ -3,8 +3,6 @@ package meshgroup
 import (
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,9 +17,9 @@ var (
 	// ErrCAKLength is returned when key material is not CAKLen bytes.
 	ErrCAKLength = errors.New("meshgroup: CAK must be 32 bytes")
 
-	// errCAKEncoding is returned when a stored CAK is not a base64 JSON
-	// string. It never wraps the decoder error, which can quote input.
-	errCAKEncoding = errors.New("meshgroup: CAK is not valid base64")
+	// ErrZeroCAK is returned when a key is all zero, which means "no
+	// key": no generated key is zero.
+	ErrZeroCAK = errors.New("meshgroup: CAK is all zero")
 )
 
 // CAK is a group's 32-byte pre-shared key (the MACsec build's
@@ -90,45 +88,11 @@ func (CAK) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, redacted) // fmt.State writes to a buffer; nothing to report
 }
 
-// MarshalJSON writes the key as a standard base64 string, the encoding
-// encoding/json gives the MACsec build's []byte field, so group.json
-// stays readable by both builds.
-func (k CAK) MarshalJSON() ([]byte, error) {
-	out, err := json.Marshal(base64.StdEncoding.EncodeToString(k[:]))
-	if err != nil {
-		return nil, fmt.Errorf("meshgroup: encode CAK: %w", err)
-	}
-
-	return out, nil
-}
-
-// UnmarshalJSON reads a base64 string of CAKLen bytes. JSON null leaves
-// the key zero. Errors never quote the input.
-func (k *CAK) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
-		*k = CAK{}
-
-		return nil
-	}
-
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return errCAKEncoding
-	}
-
-	raw, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		return errCAKEncoding
-	}
-
-	key, err := CAKFromBytes(raw)
-	clear(raw)
-
-	if err != nil {
-		return err
-	}
-
-	*k = key
-
-	return nil
+// MarshalJSON writes the redacted placeholder, never the key, so a
+// structured logger that JSON-encodes a Record (zerolog Interface/Any)
+// leaks nothing. The store writes the key to disk through its own
+// []byte-typed diskRecord, not through this method. CAK has no
+// UnmarshalJSON: the placeholder cannot be read back as a key.
+func (CAK) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + redacted + `"`), nil
 }

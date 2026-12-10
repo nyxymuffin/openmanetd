@@ -2,9 +2,9 @@ package meshgroup_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"testing"
 
@@ -79,45 +79,32 @@ func TestNewCAK(t *testing.T) {
 	assert.True(t, meshgroup.CAK{}.IsZero())
 }
 
-func TestCAK_json(t *testing.T) {
+// TestCAK_jsonRedacts checks that JSON, which structured loggers use for
+// Interface/Any fields, never carries the key, alone or in a Record.
+func TestCAK_jsonRedacts(t *testing.T) {
 	k := seqCAK(t)
+	raw := k.Bytes()
 
 	data, err := json.Marshal(k)
 	require.NoError(t, err)
+	assert.JSONEq(t, `"meshgroup.CAK(redacted)"`, string(data))
 
-	// The MACsec build stored the CAK as []byte, which encoding/json
-	// writes as a standard base64 string.
-	want, err := json.Marshal(k.Bytes())
+	data, err = json.Marshal(meshgroup.Record{Name: "Blue", CAK: k})
 	require.NoError(t, err)
-	assert.JSONEq(t, string(want), string(data))
 
-	var got meshgroup.CAK
-	require.NoError(t, json.Unmarshal(data, &got))
-	assert.True(t, got.Equal(k))
-
-	require.NoError(t, json.Unmarshal([]byte("null"), &got))
-	assert.True(t, got.IsZero())
-}
-
-func TestCAK_jsonErrorsHideInput(t *testing.T) {
-	tests := map[string]string{
-		"not a string": `12345`,
-		"bad base64":   `"c2VjcmV0!!"`,
-		"short key":    `"c2VjcmV0"`,
+	for _, leak := range []string{
+		base64.StdEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		hex.EncodeToString(raw),
+		string(raw),
+		"64,65,66",
+	} {
+		assert.NotContains(t, string(data), leak)
 	}
 
-	for name, in := range tests {
-		t.Run(name, func(t *testing.T) {
-			var k meshgroup.CAK
+	assert.Contains(t, string(data), `"cak":"meshgroup.CAK(redacted)"`)
 
-			err := json.Unmarshal([]byte(in), &k)
-			require.Error(t, err)
-			assert.NotContains(t, err.Error(), "c2VjcmV0")
-			assert.NotContains(t, err.Error(), "12345")
-
-			if name == "short key" {
-				assert.True(t, errors.Is(err, meshgroup.ErrCAKLength))
-			}
-		})
-	}
+	var back meshgroup.CAK
+	assert.Error(t, json.Unmarshal([]byte(`"meshgroup.CAK(redacted)"`), &back), "the placeholder is not a key")
 }
