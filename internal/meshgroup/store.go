@@ -24,6 +24,11 @@ const (
 
 	recordFile = "group.json"
 
+	// previousFile holds the last group record Delete or Save replaced,
+	// with the time it was replaced, so a consumer that keeps the previous
+	// key for a while after a change (MIND) still has it after a restart.
+	previousFile = "previous.json"
+
 	// tempPrefix names in-progress writes; Load removes stale leftovers.
 	tempPrefix = ".tmp-grp"
 
@@ -111,6 +116,8 @@ func (r Record) validate() error {
 // only removes temp files old enough that no live writer still owns
 // them.
 type Store struct {
+	// now stamps a replaced record's retired_at.
+	now func() time.Time
 	dir string
 
 	mu sync.Mutex // serializes file writes and directory scans
@@ -119,7 +126,13 @@ type Store struct {
 // NewStore returns a store rooted at dir. The directory is created on
 // first write.
 func NewStore(dir string) *Store {
-	return &Store{dir: dir}
+	return NewStoreWithClock(dir, time.Now)
+}
+
+// NewStoreWithClock is NewStore with the clock that stamps a replaced
+// record's retirement time.
+func NewStoreWithClock(dir string, now func() time.Time) *Store {
+	return &Store{dir: dir, now: now}
 }
 
 // Dir returns the store's directory.
@@ -154,6 +167,12 @@ func (s *Store) Load() (Record, error) {
 		return Record{}, err
 	}
 
+	return readRecord(path)
+}
+
+// readRecord reads and checks the record at path: ErrNotFound if it is
+// missing, ErrCorrupt if it is unusable.
+func readRecord(path string) (Record, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Record{}, ErrNotFound
@@ -185,8 +204,55 @@ func (s *Store) Load() (Record, error) {
 	return rec, nil
 }
 
+// LoadPrevious returns the last record Delete or Save replaced and when
+// it was replaced, or ErrNotFound. A record replaced maxAge or more
+// before now (wall clock) is removed and reported as ErrNotFound, so a
+// retired key does not stay on disk past its use. A record stamped in
+// the future (the clock went back) is kept. ErrCorrupt means the file is
+// unusable; it is left for the next Delete or Save to replace.
+func (s *Store) LoadPrevious(now time.Time, maxAge time.Duration) (Record, time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	path := filepath.Join(s.dir, previousFile)
+
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Record{}, time.Time{}, ErrNotFound
+	}
+
+	if err != nil {
+		return Record{}, time.Time{}, fmt.Errorf("meshgroup: read previous record: %w", err)
+	}
+
+	defer clear(data)
+
+	var disk diskPrevious
+	if jsonErr := json.Unmarshal(data, &disk); jsonErr != nil {
+		return Record{}, time.Time{}, ErrCorrupt
+	}
+
+	defer clear(disk.CAK)
+
+	if now.Sub(disk.RetiredAt) >= maxAge {
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return Record{}, time.Time{}, fmt.Errorf("meshgroup: remove expired previous record: %w", rmErr)
+		}
+
+		return Record{}, time.Time{}, ErrNotFound
+	}
+
+	rec, err := disk.record()
+	if err != nil || rec.validate() != nil {
+		return Record{}, time.Time{}, ErrCorrupt
+	}
+
+	return rec, disk.RetiredAt, nil
+}
+
 // Save writes rec atomically (temp file + rename), replacing the stored
-// record. It refuses a record that Load would reject.
+// record. It refuses a record that Load would reject. A replaced record
+// with a different key is kept as the previous record (LoadPrevious).
 func (s *Store) Save(rec Record) error {
 	return s.write(rec, false)
 }
@@ -199,10 +265,16 @@ func (s *Store) Create(rec Record) error {
 	return s.write(rec, true)
 }
 
-// Delete removes the stored record. A missing record is not an error.
+// Delete removes the stored record, keeping it as the previous record
+// (LoadPrevious). A missing record is not an error; a corrupt one is
+// removed without being kept.
 func (s *Store) Delete() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.retireLocked(nil); err != nil {
+		return err
+	}
 
 	err := os.Remove(filepath.Join(s.dir, recordFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -230,13 +302,47 @@ func (s *Store) write(rec Record, exclusive bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.writeLocked(data, exclusive)
+	if !exclusive {
+		if err := s.retireLocked(&rec.CAK); err != nil {
+			return err
+		}
+	}
+
+	return s.writeLocked(recordFile, data, exclusive)
+}
+
+// retireLocked copies the stored record to previousFile, stamped with
+// the store's clock, unless it holds the key next (the record being
+// saved). A missing or corrupt record retires nothing.
+func (s *Store) retireLocked(next *CAK) error {
+	rec, err := readRecord(filepath.Join(s.dir, recordFile))
+	if err != nil {
+		return nil //nolint:nilerr // nothing usable to keep; the caller replaces or removes it
+	}
+
+	defer func() { rec.CAK = CAK{} }()
+
+	if next != nil && rec.CAK.Equal(*next) {
+		return nil
+	}
+
+	disk := diskPrevious{diskRecord: newDiskRecord(rec), RetiredAt: s.now().UTC()}
+	defer clear(disk.CAK)
+
+	data, err := json.Marshal(disk)
+	if err != nil {
+		return fmt.Errorf("meshgroup: encode previous record: %w", err)
+	}
+
+	defer clear(data)
+
+	return s.writeLocked(previousFile, data, false)
 }
 
 // writeLocked writes data to a synced temp file and moves it into place:
 // rename(2) to replace, or link(2) when exclusive, which fails if the
 // record already exists.
-func (s *Store) writeLocked(data []byte, exclusive bool) error {
+func (s *Store) writeLocked(name string, data []byte, exclusive bool) error {
 	if err := os.MkdirAll(s.dir, storeDirMode); err != nil {
 		return fmt.Errorf("meshgroup: create store dir: %w", err)
 	}
@@ -276,7 +382,7 @@ func (s *Store) writeLocked(data []byte, exclusive bool) error {
 		return fmt.Errorf("meshgroup: close temp record: %w", err)
 	}
 
-	path := filepath.Join(s.dir, recordFile)
+	path := filepath.Join(s.dir, name)
 
 	if exclusive {
 		if err := os.Link(tmpName, path); err != nil {
@@ -353,6 +459,13 @@ type diskRecord struct {
 	CAK       []byte    `json:"cak"`
 	Cipher    int       `json:"cipher"`
 	Enabled   bool      `json:"enabled"`
+}
+
+// diskPrevious is previous.json's layout: a diskRecord and when it was
+// replaced.
+type diskPrevious struct {
+	RetiredAt time.Time `json:"retired_at"`
+	diskRecord
 }
 
 func newDiskRecord(rec Record) diskRecord {

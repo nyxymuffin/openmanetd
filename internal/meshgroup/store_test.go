@@ -75,6 +75,77 @@ func TestStore_saveLoadDelete(t *testing.T) {
 	assert.ErrorIs(t, err, meshgroup.ErrNotFound)
 }
 
+func TestStore_previousRecord(t *testing.T) {
+	clock := testNow
+	s := meshgroup.NewStoreWithClock(filepath.Join(t.TempDir(), "groupkeys"), func() time.Time { return clock })
+
+	const maxAge = 21 * time.Minute
+
+	_, _, err := s.LoadPrevious(testNow, maxAge)
+	require.ErrorIs(t, err, meshgroup.ErrNotFound, "nothing replaced yet")
+
+	first, second, third := makeRecord(t, "CT"), makeRecord(t, "TA"), makeRecord(t, "XB")
+	require.NoError(t, s.Create(first))
+
+	_, _, err = s.LoadPrevious(testNow, maxAge)
+	require.ErrorIs(t, err, meshgroup.ErrNotFound, "Create replaces nothing")
+
+	require.NoError(t, s.Delete())
+
+	prev, at, err := s.LoadPrevious(testNow, maxAge)
+	require.NoError(t, err)
+	assert.Equal(t, first, prev, "Delete keeps the record it removes")
+	assert.True(t, testNow.Equal(at))
+
+	info, err := os.Stat(filepath.Join(s.Dir(), "previous.json"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the previous record holds a key")
+
+	require.NoError(t, s.Delete(), "deleting with no group keeps the previous record")
+
+	prev, _, err = s.LoadPrevious(testNow, maxAge)
+	require.NoError(t, err)
+	assert.Equal(t, first, prev)
+
+	clock = testNow.Add(time.Minute)
+
+	require.NoError(t, s.Create(second))
+	require.NoError(t, s.Save(second))
+
+	prev, _, err = s.LoadPrevious(clock, maxAge)
+	require.NoError(t, err)
+	assert.Equal(t, first, prev, "saving the same key replaces nothing")
+
+	require.NoError(t, s.Save(third))
+
+	prev, at, err = s.LoadPrevious(clock, maxAge)
+	require.NoError(t, err)
+	assert.Equal(t, second, prev, "Save keeps the record it replaces")
+	assert.True(t, clock.Equal(at))
+
+	_, _, err = s.LoadPrevious(clock.Add(-time.Hour), maxAge)
+	require.NoError(t, err, "a stamp in the future is kept")
+
+	_, _, err = s.LoadPrevious(clock.Add(maxAge), maxAge)
+	require.ErrorIs(t, err, meshgroup.ErrNotFound, "expired")
+
+	_, err = os.Stat(filepath.Join(s.Dir(), "previous.json"))
+	require.ErrorIs(t, err, os.ErrNotExist, "an expired previous record is removed from disk")
+
+	got, err := s.Load()
+	require.NoError(t, err)
+	assert.Equal(t, third, got)
+}
+
+func TestStore_corruptPreviousRecord(t *testing.T) {
+	s := meshgroup.NewStore(t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(s.Dir(), "previous.json"), []byte(`{"cak":"not base64`), 0o600))
+
+	_, _, err := s.LoadPrevious(testNow, time.Hour)
+	require.ErrorIs(t, err, meshgroup.ErrCorrupt)
+	assert.NotContains(t, err.Error(), "not base64")
+}
+
 func TestStore_saveRefusesUnusableRecords(t *testing.T) {
 	s := meshgroup.NewStore(t.TempDir())
 

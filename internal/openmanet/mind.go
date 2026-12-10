@@ -27,55 +27,89 @@ const mindBootRetry = 10 * time.Second
 // MIND's gateway lookup; the address reservation worker (type 102),
 // replaced by MIND's address claims; and the node and neighbours workers
 // (types 102 and 103), replaced by MIND's node info. They never run
-// beside MIND: a node runs exactly one of the two.
-func alfredWorkerEnabled(dataType, mindEnabled bool) bool {
-	return dataType && !mindEnabled
+// beside MIND: a node runs exactly one of the two. mindRunning is whether
+// MIND starts (planMind returned a plan), not mind.enable: a node whose
+// MIND cannot start keeps the ALFRED workers rather than running neither.
+func alfredWorkerEnabled(dataType, mindRunning bool) bool {
+	return dataType && !mindRunning
 }
 
-// startMind starts the MIND manager on its own goroutine when mind.enable
-// is set, and reports whether it did; the manager runs until ctx ends.
-// snap is the cached batctl reader the claims and node info roles read;
-// info carries the node info role's shared pieces; groups is the group key
-// store (meshgroup.Store), read once here: a node with no group speaks mesh
-// scope, and one whose stored group cannot be keyed does not start MIND
-// (mind.LoadKeyring).
-func startMind(
-	ctx context.Context,
-	cfg *config.Config,
-	snap mindBatman,
-	info mindNodeInfo,
-	groups mind.GroupLoader,
-	log zerolog.Logger,
-) bool {
+// mindPlan is what MIND's start reads from the config and the group key
+// store. planMind builds it before the daemon decides on the ALFRED
+// workers and the topology providers, so all three follow one answer to
+// "does MIND run".
+type mindPlan struct {
+	keys   *mind.Keyring
+	subnet mind.Subnet
+}
+
+// planMind reads what MIND needs to start when mind.enable is set: the
+// mesh subnet and the keyring from the group key store (groups, a
+// meshgroup.Store). A node with no group speaks mesh scope; one whose
+// stored group cannot be keyed does not start MIND (mind.LoadKeyring). It
+// returns nil when MIND is off or cannot start, and logs why at error
+// level, naming what runs instead: the ALFRED workers when alfred.enable
+// is set, otherwise nothing, which leaves the node without gateway
+// selection or address claims.
+func planMind(cfg *config.Config, groups mind.GroupLoader, now time.Time, log zerolog.Logger) *mindPlan {
 	if !cfg.GetMindEnable() {
-		return false
+		return nil
 	}
 
+	plan, err := readMindPlan(cfg, groups, now)
+	if err != nil {
+		ev := log.Error().Err(err)
+		if cfg.GetAlfredEnable() {
+			ev.Msg("MIND not started; the ALFRED gateway, address reservation, node and neighbours workers run in its place")
+		} else {
+			ev.Msg("MIND not started and alfred.enable is off; this node has no gateway selection, address claims or node info")
+		}
+
+		return nil
+	}
+
+	if gid := plan.keys.Group(); !gid.IsZero() {
+		log.Info().Str("group", gid.String()).Msg("mind: group scope")
+	} else {
+		log.Info().Msg("mind: no group; mesh scope")
+	}
+
+	return plan
+}
+
+func readMindPlan(cfg *config.Config, groups mind.GroupLoader, now time.Time) (*mindPlan, error) {
 	prefix, err := netip.ParsePrefix(cfg.GetBLOSAdvertisedMeshSubnet())
 	if err != nil {
-		log.Error().Err(err).Msg("mind: mesh subnet; MIND not started")
-
-		return false
+		return nil, fmt.Errorf("mind: mesh subnet: %w", err)
 	}
 
 	subnet, err := mind.NewSubnet(prefix)
 	if err != nil {
-		log.Error().Err(err).Str("subnet", prefix.String()).Msg("mind: mesh subnet; MIND not started")
-
-		return false
+		return nil, fmt.Errorf("mind: mesh subnet %s: %w", prefix, err)
 	}
 
-	keys, err := mind.LoadKeyring(groups, time.Now())
+	keys, err := mind.LoadKeyring(groups, now)
 	if err != nil {
-		log.Error().Err(err).Msg("mind: group key store; MIND not started")
-
-		return false
+		return nil, fmt.Errorf("mind: group key store: %w", err)
 	}
 
-	if gid := keys.Group(); !gid.IsZero() {
-		log.Info().Str("group", gid.String()).Msg("mind: group scope")
-	} else {
-		log.Info().Msg("mind: no group; mesh scope")
+	return &mindPlan{keys: keys, subnet: subnet}, nil
+}
+
+// startMind starts the MIND manager from plan on its own goroutine, and
+// reports whether it did (false for a nil plan); the manager runs until
+// ctx ends. snap is the cached batctl reader the claims and node info
+// roles read; info carries the node info role's shared pieces.
+func startMind(
+	ctx context.Context,
+	cfg *config.Config,
+	plan *mindPlan,
+	snap mindBatman,
+	info mindNodeInfo,
+	log zerolog.Logger,
+) bool {
+	if plan == nil {
+		return false
 	}
 
 	batIface := cfg.GetBatmanInterface()
@@ -88,9 +122,9 @@ func startMind(
 		batIface:   batIface,
 		deps: mind.Deps{
 			Log:       log,
-			Subnet:    subnet,
+			Subnet:    plan.subnet,
 			Interface: cfg.GetMindInterface(),
-			Keys:      keys,
+			Keys:      plan.keys,
 			Gateways: func(context.Context) ([]mind.BatmanGateway, error) {
 				gws, gwErr := batmanadv.GetMeshGateways(batIface)
 				if gwErr != nil {
@@ -401,9 +435,10 @@ func (i mindNodeInfo) watcher() handlers.MeshWatcher {
 	return i.Watch
 }
 
-// newMindProviders builds the MIND topology and its providers when MIND is
-// enabled, and points the batctl snapshotter's vis at it, so batadv-vis is
-// no longer forked every refresh. It returns nils when MIND is off.
+// newMindProviders builds the MIND topology and its providers when MIND
+// runs (planMind returned a plan), and points the batctl snapshotter's vis at it, so batadv-vis is
+// no longer forked every refresh. It returns nils when MIND does not run,
+// leaving vis and the neighbours to batadv-vis and ALFRED.
 func newMindProviders(enabled bool, snap *handlers.BatctlSnapshotter) (*mind.Topology, *mindTopology) {
 	if !enabled {
 		return nil, nil

@@ -257,3 +257,99 @@ func TestLoadKeyring(t *testing.T) {
 		require.ErrorIs(t, loadErr, mind.ErrZeroCAK)
 	})
 }
+
+func TestLoadKeyring_previousKey(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	alpha, err := meshgroup.DeriveID("alpha")
+	require.NoError(t, err)
+
+	cur := meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 2), Enabled: true}
+	prev := meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 1), Enabled: true}
+	oldKey, newKey := mustKey(t, 1, alpha), mustKey(t, 2, alpha)
+
+	t.Run("replaced key opens for the rest of the window", func(t *testing.T) {
+		store := fakeGroupLoader{rec: cur, prev: prev, retiredAt: now.Add(-100 * time.Second)}
+		ring, loadErr := mind.LoadKeyring(store, now)
+		require.NoError(t, loadErr)
+		assert.True(t, ring.Current().Equal(newKey))
+
+		left := mind.PreviousKeyLifetime - 100*time.Second
+
+		keys, lookErr := ring.Lookup(alpha, oldKey.ID(), now.Add(left-time.Second))
+		require.NoError(t, lookErr)
+		assert.True(t, keys[len(keys)-1].Equal(oldKey))
+
+		_, lookErr = ring.Lookup(alpha, oldKey.ID(), now.Add(left))
+		require.ErrorIs(t, lookErr, mind.ErrNoGroupKey, "the window counts from the change, not the restart")
+	})
+
+	t.Run("change stamped in the future gets the whole window", func(t *testing.T) {
+		store := fakeGroupLoader{rec: cur, prev: prev, retiredAt: now.Add(time.Hour)}
+		ring, loadErr := mind.LoadKeyring(store, now)
+		require.NoError(t, loadErr)
+
+		_, lookErr := ring.Lookup(alpha, oldKey.ID(), now.Add(mind.PreviousKeyLifetime-time.Second))
+		require.NoError(t, lookErr)
+
+		_, lookErr = ring.Lookup(alpha, oldKey.ID(), now.Add(mind.PreviousKeyLifetime))
+		require.ErrorIs(t, lookErr, mind.ErrNoGroupKey)
+	})
+
+	t.Run("cleared group keeps the old key with no current", func(t *testing.T) {
+		store := fakeGroupLoader{err: meshgroup.ErrNotFound, prev: prev, retiredAt: now}
+		ring, loadErr := mind.LoadKeyring(store, now)
+		require.NoError(t, loadErr)
+		assert.Nil(t, ring.Current())
+
+		_, lookErr := ring.Lookup(alpha, oldKey.ID(), now)
+		require.NoError(t, lookErr)
+	})
+
+	for name, store := range map[string]fakeGroupLoader{
+		"corrupt previous":  {rec: cur, prevErr: meshgroup.ErrCorrupt},
+		"disabled previous": {rec: cur, prev: meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 1)}, retiredAt: now},
+		"zero CAK previous": {rec: cur, prev: meshgroup.Record{Name: "alpha", Enabled: true}, retiredAt: now},
+		"same key previous": {rec: cur, prev: cur, retiredAt: now},
+	} {
+		t.Run(name+" is skipped", func(t *testing.T) {
+			ring, loadErr := mind.LoadKeyring(store, now)
+			require.NoError(t, loadErr, "the previous key never stops MIND")
+			assert.True(t, ring.Current().Equal(newKey))
+
+			_, lookErr := ring.Lookup(alpha, oldKey.ID(), now)
+			require.ErrorIs(t, lookErr, mind.ErrNoGroupKey)
+		})
+	}
+}
+
+// TestLoadKeyring_rollingChangeAcrossRestart runs a group change through
+// the real store: clear the old group, import the new one, restart.
+func TestLoadKeyring_rollingChangeAcrossRestart(t *testing.T) {
+	changed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	store := meshgroup.NewStoreWithClock(t.TempDir(), func() time.Time { return changed })
+
+	alpha, err := meshgroup.DeriveID("alpha")
+	require.NoError(t, err)
+
+	require.NoError(t, store.Create(meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 1), Enabled: true}))
+	require.NoError(t, store.Delete())
+	require.NoError(t, store.Create(meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 2), Enabled: true}))
+
+	restart := changed.Add(30 * time.Second)
+	ring, err := mind.LoadKeyring(store, restart)
+	require.NoError(t, err)
+	assert.True(t, ring.Current().Equal(mustKey(t, 2, alpha)))
+
+	oldID := mustKey(t, 1, alpha).ID()
+	_, err = ring.Lookup(alpha, oldID, changed.Add(mind.PreviousKeyLifetime-time.Second))
+	require.NoError(t, err, "frames from members still on the old CAK open after the restart")
+
+	_, err = ring.Lookup(alpha, oldID, changed.Add(mind.PreviousKeyLifetime))
+	require.ErrorIs(t, err, mind.ErrNoGroupKey)
+
+	ring, err = mind.LoadKeyring(store, changed.Add(mind.PreviousKeyLifetime))
+	require.NoError(t, err)
+
+	_, err = ring.Lookup(alpha, oldID, changed.Add(mind.PreviousKeyLifetime))
+	require.ErrorIs(t, err, mind.ErrNoGroupKey, "a restart after the window holds only the new key")
+}

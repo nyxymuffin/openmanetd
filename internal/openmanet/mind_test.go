@@ -17,24 +17,25 @@ import (
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/meshgroup"
 	"github.com/openmanet/openmanetd/internal/mind"
+	"github.com/openmanet/openmanetd/internal/openmanet/server/handlers"
 )
 
 func TestAlfredWorkerEnabled(t *testing.T) {
 	tests := []struct {
 		name            string
 		gatewayDataType bool
-		mindEnabled     bool
+		mindRunning     bool
 		want            bool
 	}{
-		{name: "alfred gateway type on, mind off", gatewayDataType: true, want: true},
-		{name: "mind replaces the alfred worker", gatewayDataType: true, mindEnabled: true},
+		{name: "alfred gateway type on, mind not running", gatewayDataType: true, want: true},
+		{name: "mind replaces the alfred worker", gatewayDataType: true, mindRunning: true},
 		{name: "alfred gateway type off", gatewayDataType: false},
-		{name: "both off", mindEnabled: true},
+		{name: "both off", mindRunning: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, alfredWorkerEnabled(tc.gatewayDataType, tc.mindEnabled))
+			assert.Equal(t, tc.want, alfredWorkerEnabled(tc.gatewayDataType, tc.mindRunning))
 		})
 	}
 }
@@ -133,34 +134,104 @@ func TestMindBoot_stopsWhenContextEnds(t *testing.T) {
 	b.run(t.Context()) // returns without starting the manager
 }
 
-func TestStartMind_disabledOrBadSubnetStartsNothing(t *testing.T) {
+func mindConfig(values map[string]any) *config.Config {
+	v := viper.New()
+	for k, val := range values {
+		v.Set(k, val)
+	}
+
+	return config.NewWithoutWatch(v)
+}
+
+func TestPlanMind_offOrUnstartableGivesNoPlan(t *testing.T) {
 	tests := []struct {
 		values map[string]any
+		groups mind.GroupLoader
 		name   string
 	}{
 		{name: "disabled", values: map[string]any{"mind.enable": false}},
-		{name: "bad subnet", values: map[string]any{"mind.enable": true, "blos.advertisedMeshSubnet": "10.41.0.0/24"}},
+		{
+			name:   "bad subnet",
+			values: map[string]any{"mind.enable": true, "blos.advertisedMeshSubnet": "10.41.0.0/24"},
+			groups: fakeGroupLoader{err: meshgroup.ErrNotFound},
+		},
+		{name: "corrupt group store", values: map[string]any{"mind.enable": true}, groups: fakeGroupLoader{err: meshgroup.ErrCorrupt}},
+		{
+			name:   "zero CAK",
+			values: map[string]any{"mind.enable": true},
+			groups: fakeGroupLoader{rec: meshgroup.Record{Name: "alpha", Enabled: true}},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			v := viper.New()
-			for k, val := range tc.values {
-				v.Set(k, val)
-			}
+			cfg := mindConfig(tc.values)
 
-			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, mindNodeInfo{}, nil, zerolog.Nop()))
+			plan := planMind(cfg, tc.groups, time.Now(), zerolog.Nop())
+			assert.Nil(t, plan)
+			assert.False(t, startMind(t.Context(), cfg, plan, nil, mindNodeInfo{}, zerolog.Nop()))
 		})
 	}
 }
 
-func TestStartMind_unkeyableGroupStartsNothing(t *testing.T) {
-	v := viper.New()
-	v.Set("mind.enable", true)
+func TestPlanMind_noGroupIsMeshScope(t *testing.T) {
+	plan := planMind(mindConfig(map[string]any{"mind.enable": true}), fakeGroupLoader{err: meshgroup.ErrNotFound}, time.Now(), zerolog.Nop())
+	require.NotNil(t, plan)
+	assert.True(t, plan.keys.Group().IsZero())
+}
 
-	groups := fakeGroupLoader{err: meshgroup.ErrCorrupt}
+// TestMindWiring_unstartableMindFallsBackToAlfred checks the three choices
+// the daemon makes from one plan: a node with mind.enable whose group store
+// cannot be keyed keeps the ALFRED workers and the batadv-vis providers
+// rather than running neither MIND nor ALFRED behind an empty topology.
+func TestMindWiring_unstartableMindFallsBackToAlfred(t *testing.T) {
+	cfg := mindConfig(map[string]any{"mind.enable": true, "alfred.enable": true})
 
-	assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, mindNodeInfo{}, groups, zerolog.Nop()))
+	tests := []struct {
+		groups      mind.GroupLoader
+		name        string
+		mindRunning bool
+	}{
+		{name: "corrupt store falls back to ALFRED", groups: fakeGroupLoader{err: meshgroup.ErrCorrupt}},
+		{
+			name:        "keyable store runs MIND only",
+			groups:      fakeGroupLoader{rec: meshgroup.Record{Name: "alpha", CAK: testCAK(t), Enabled: true}},
+			mindRunning: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := planMind(cfg, tc.groups, time.Now(), zerolog.Nop())
+			running := plan != nil
+			assert.Equal(t, tc.mindRunning, running)
+
+			assert.Equal(t, !tc.mindRunning, alfredWorkerEnabled(true, running), "exactly one of MIND and the ALFRED gateway workers runs")
+
+			snap := handlers.NewBatctlSnapshotter(zerolog.Nop(), "bat0", 0)
+			topo, provider := newMindProviders(running, snap)
+			assert.Equal(t, tc.mindRunning, topo != nil, "the MIND topology exists only when MIND runs")
+			assert.Equal(t, tc.mindRunning, provider != nil)
+
+			if !tc.mindRunning {
+				assert.False(t, startMind(t.Context(), cfg, plan, nil, mindNodeInfo{}, zerolog.Nop()))
+			}
+		})
+	}
+}
+
+func testCAK(t *testing.T) meshgroup.CAK {
+	t.Helper()
+
+	raw := make([]byte, meshgroup.CAKLen)
+	for i := range raw {
+		raw[i] = byte(i + 1)
+	}
+
+	cak, err := meshgroup.CAKFromBytes(raw)
+	require.NoError(t, err)
+
+	return cak
 }
 
 func TestMindOriginators(t *testing.T) {

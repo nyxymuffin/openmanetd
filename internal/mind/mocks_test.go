@@ -1174,10 +1174,25 @@ func (c *countingLinks) Reads() int {
 	return c.reads
 }
 
-// fakeGroupLoader returns a fixed group record or error.
+// fakeGroupLoader returns a fixed group record or error, and a fixed
+// previous record: ErrNotFound when prev has no name, prevErr when set.
 type fakeGroupLoader struct {
-	err error
-	rec meshgroup.Record
+	retiredAt time.Time
+	err       error
+	prevErr   error
+	rec       meshgroup.Record
+	prev      meshgroup.Record
 }
 
 func (f fakeGroupLoader) Load() (meshgroup.Record, error) { return f.rec, f.err }
+
+func (f fakeGroupLoader) LoadPrevious(time.Time, time.Duration) (meshgroup.Record, time.Time, error) {
+	switch {
+	case f.prevErr != nil:
+		return meshgroup.Record{}, time.Time{}, f.prevErr
+	case f.prev.Name == "":
+		return meshgroup.Record{}, time.Time{}, meshgroup.ErrNotFound
+	default:
+		return f.prev, f.retiredAt, nil
+	}
+}

@@ -5,11 +5,14 @@
 // in a network namespace of their own, which an unprivileged user gets
 // from a user and network namespace:
 //
-//	scripts/mind-netns-test.sh
+//	scripts/mind-netns-test.sh (or bash scripts/mind-netns-test.sh)
 //
 // which builds the test binary with -tags mindnetns and runs it under
-// unshare -rn. They skip when the namespace holds any link but lo, so they
-// never touch a host's interfaces.
+// unshare -rn. They skip when the namespace holds any link but lo and the
+// kernel's fallback tunnel devices (sit0, gre0 and the like, which the
+// kernel puts down and unaddressed in every new namespace), so they never
+// touch a host's interfaces. The script sets MIND_NETNS=1, which turns
+// every skip into a failure, so a run that tested nothing cannot pass.
 //
 // Everything below the packet socket is real (veths, bridge, AF_PACKET on
 // EtherType 0x88B5, sealing, the responder and requester); batman-adv,
@@ -20,7 +23,9 @@ package mind_test
 
 import (
 	"context"
+	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -59,20 +64,52 @@ func newNetnsLab(t *testing.T, name string) *netnsLab {
 	require.NoError(t, err)
 
 	for _, l := range links {
-		if l.Attrs().Name != "lo" {
-			t.Skipf("network namespace has link %s: run scripts/mind-netns-test.sh (unshare -rn)", l.Attrs().Name)
+		if !freshNamespaceLink(l) {
+			netnsSkip(t, "network namespace has link %s: run scripts/mind-netns-test.sh (unshare -rn)", l.Attrs().Name)
 		}
 	}
 
 	br := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: name}}
 	if err := netlink.LinkAdd(br); err != nil {
-		t.Skipf("cannot create a bridge (%v): run scripts/mind-netns-test.sh (unshare -rn)", err)
+		netnsSkip(t, "cannot create a bridge (%v): run scripts/mind-netns-test.sh (unshare -rn)", err)
 	}
 
 	t.Cleanup(func() { _ = netlink.LinkDel(br) })
 	require.NoError(t, netlink.LinkSetUp(br))
 
 	return &netnsLab{bridge: br}
+}
+
+// fallbackTunnels are the devices the kernel creates in every new network
+// namespace when their tunnel module is loaded and
+// net.core.fb_tunnels_only_for_init_net is 0 (the default).
+var fallbackTunnels = map[string]bool{ //nolint:gochecknoglobals // fixed kernel device names
+	"sit0": true, "tunl0": true, "gre0": true, "gretap0": true, "erspan0": true,
+	"ip6tnl0": true, "ip6gre0": true, "ip_vti0": true, "ip6_vti0": true,
+}
+
+// freshNamespaceLink reports whether l is one a fresh namespace holds: lo,
+// or a fallback tunnel device that is still down (never configured).
+func freshNamespaceLink(l netlink.Link) bool {
+	a := l.Attrs()
+	if a.Name == "lo" {
+		return true
+	}
+
+	return fallbackTunnels[a.Name] && a.Flags&net.FlagUp == 0
+}
+
+// netnsSkip skips the test, or fails it under MIND_NETNS=1 (set by
+// scripts/mind-netns-test.sh), where a skip would let a run that tested
+// nothing pass.
+func netnsSkip(t *testing.T, format string, args ...any) {
+	t.Helper()
+
+	if os.Getenv("MIND_NETNS") == "1" {
+		t.Fatalf(format, args...)
+	}
+
+	t.Skipf(format, args...)
 }
 
 // port creates the veth pair for a node: name (with the node's MAC) and

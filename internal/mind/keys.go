@@ -220,27 +220,57 @@ func (r *Keyring) Lookup(gid meshgroup.GroupID, id uint8, now time.Time) ([]*Gro
 	return keys, nil
 }
 
-// GroupLoader reads the stored group (*meshgroup.Store).
+// GroupLoader reads the stored group and the one it replaced
+// (*meshgroup.Store).
 type GroupLoader interface {
 	Load() (meshgroup.Record, error)
+	LoadPrevious(now time.Time, maxAge time.Duration) (meshgroup.Record, time.Time, error)
 }
 
 // LoadKeyring builds the node's keyring from the group store, at now (a
-// monotonic time.Now reading). With no group stored, or a stored group that
-// is not enabled (a MACsec-era record switched off), the keyring is empty
-// and the node speaks mesh scope, the mesh-wide default. A store that cannot
-// be read or holds an unusable group is an error: the node was put in a
-// group it cannot key, and falling back to mesh scope would quietly take it
-// out of that group, so the caller does not start MIND. The store's errors
-// never quote the key (meshgroup.ErrCorrupt), so they are safe to log.
+// time.Now reading, with its wall clock). With no group stored, or a stored
+// group that is not enabled (a MACsec-era record switched off), the node
+// has no current key and speaks mesh scope, the mesh-wide default. A store
+// that cannot be read or holds an unusable group is an error: the node was
+// put in a group it cannot key, and falling back to mesh scope would quietly
+// take it out of that group, so the caller does not start MIND. The store's
+// errors never quote the key (meshgroup.ErrCorrupt), so they are safe to
+// log.
 //
-// The keyring is read once at start: a group created, changed or deleted
-// later takes an openmanetd restart, since nothing on this branch changes
-// the group at runtime yet.
+// The keyring is read once at start, so a group change takes an openmanetd
+// restart. For the spec's previous-key window to survive that restart, the
+// store keeps the record a change replaced (`openmanetd group clear`,
+// meshgroup.Store.Delete) with the time it was replaced. If that was less
+// than PreviousKeyLifetime ago (wall clock), its key is loaded as the
+// previous key until the rest of the window has passed, so frames from
+// members still on the old CAK keep opening during a rolling change. A
+// replacement time in the future (the clock went back) gets the whole
+// window. The previous record is optional: a missing, expired, corrupt,
+// disabled or unkeyable one is skipped rather than stopping MIND, since the
+// node can still speak its current group.
 func LoadKeyring(store GroupLoader, now time.Time) (*Keyring, error) {
+	current, err := currentKey(store)
+	if err != nil {
+		return nil, err
+	}
+
+	ring := &Keyring{current: current}
+
+	prev, until, ok := previousKey(store, now)
+	if ok && !prev.Equal(current) {
+		ring.previous = prev
+		ring.prevUntil = until
+	}
+
+	return ring, nil
+}
+
+// currentKey derives the stored group's key: nil with no group or a
+// disabled one.
+func currentKey(store GroupLoader) (*GroupKey, error) {
 	rec, err := store.Load()
 	if errors.Is(err, meshgroup.ErrNotFound) {
-		return &Keyring{}, nil
+		return nil, nil //nolint:nilnil // no group is mesh scope, not an error
 	}
 
 	if err != nil {
@@ -250,7 +280,7 @@ func LoadKeyring(store GroupLoader, now time.Time) (*Keyring, error) {
 	defer func() { rec.CAK = meshgroup.CAK{} }()
 
 	if !rec.Enabled {
-		return &Keyring{}, nil
+		return nil, nil //nolint:nilnil // a disabled group is mesh scope, not an error
 	}
 
 	gid, err := rec.ID()
@@ -258,13 +288,35 @@ func LoadKeyring(store GroupLoader, now time.Time) (*Keyring, error) {
 		return nil, fmt.Errorf("mind: group ID: %w", err)
 	}
 
-	key, err := DeriveGroupKey(rec.CAK, gid)
+	return DeriveGroupKey(rec.CAK, gid)
+}
+
+// previousKey derives the replaced group's key and the monotonic time its
+// window ends, or false when there is none to keep.
+func previousKey(store GroupLoader, now time.Time) (*GroupKey, time.Time, bool) {
+	rec, retiredAt, err := store.LoadPrevious(now, PreviousKeyLifetime)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, false
 	}
 
-	ring := &Keyring{}
-	ring.Set(key, now)
+	defer func() { rec.CAK = meshgroup.CAK{} }()
 
-	return ring, nil
+	if !rec.Enabled {
+		return nil, time.Time{}, false
+	}
+
+	gid, err := rec.ID()
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+
+	key, err := DeriveGroupKey(rec.CAK, gid)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+
+	left := PreviousKeyLifetime - now.Sub(retiredAt) // wall clock: retiredAt has no monotonic reading
+	left = min(left, PreviousKeyLifetime)
+
+	return key, now.Add(left), true
 }

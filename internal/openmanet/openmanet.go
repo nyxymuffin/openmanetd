@@ -65,10 +65,17 @@ func Start(staticFS fs.FS) {
 		handlers.DefaultBatctlSnapshotInterval,
 	)
 
-	// With mind.enable, MIND's pulled links stand in for batadv-vis: the
+	// Decide once whether MIND runs (mind.enable, a usable mesh subnet and
+	// a group store it can key), before the providers and the ALFRED
+	// workers are chosen, so a node whose MIND cannot start falls back to
+	// ALFRED instead of running neither.
+	mindPlan := planMind(cfg, meshgroup.NewStore(meshgroup.DefaultStoreDir), time.Now(), logger.GetLogger("mind"))
+	mindRunning := mindPlan != nil
+
+	// While MIND runs, its pulled links stand in for batadv-vis: the
 	// snapshotter serves the vis document from the MIND topology instead of
 	// forking batadv-vis every refresh.
-	mindTopo, mindProvider := newMindProviders(cfg.GetMindEnable(), batctlSnapshotter)
+	mindTopo, mindProvider := newMindProviders(mindRunning, batctlSnapshotter)
 
 	batctlSnapshotter.Start(ctx)
 
@@ -131,11 +138,11 @@ func Start(staticFS fs.FS) {
 			IFace:                      cfg.GetMeshNetInterface(),
 			BatInterface:               cfg.GetBatmanInterface(),
 			SocketPath:                 cfg.GetAlfredSocketPath(),
-			GatewayDataType:            alfredWorkerEnabled(cfg.GetAlfredDataTypeGateway(), cfg.GetMindEnable()),
-			NodeDataType:               alfredWorkerEnabled(cfg.GetAlfredDataTypeNode(), cfg.GetMindEnable()),
+			GatewayDataType:            alfredWorkerEnabled(cfg.GetAlfredDataTypeGateway(), mindRunning),
+			NodeDataType:               alfredWorkerEnabled(cfg.GetAlfredDataTypeNode(), mindRunning),
 			PositionDataType:           cfg.GetAlfredDataTypePosition(),
-			AddressReservationDataType: alfredWorkerEnabled(cfg.GetAlfredDataTypeAddressReservation(), cfg.GetMindEnable()),
-			MeshNeighborsDataType:      alfredWorkerEnabled(cfg.GetAlfredDataTypeMeshNeighbors(), cfg.GetMindEnable()),
+			AddressReservationDataType: alfredWorkerEnabled(cfg.GetAlfredDataTypeAddressReservation(), mindRunning),
+			MeshNeighborsDataType:      alfredWorkerEnabled(cfg.GetAlfredDataTypeMeshNeighbors(), mindRunning),
 			NodeExpiry:                 cfg.GetAlfredNodeExpiry(),
 			DB:                         db,
 		})
@@ -160,11 +167,11 @@ func Start(staticFS fs.FS) {
 	// MIND (mind.enable) runs beside ALFRED until ALFRED is removed; its
 	// gateway lookup, address claims and node info replace the ALFRED
 	// gateway, address reservation, node and neighbours workers, which are
-	// kept off above while it is enabled. It starts after the bat-hosts
+	// kept off above while it runs. It starts after the bat-hosts
 	// clear, since its viewer writes that file.
 	mindInfo := newMindNodeInfo(mindTopo, db, gps)
 
-	if startMind(ctx, cfg, batctlSnapshotter, mindInfo, meshgroup.NewStore(meshgroup.DefaultStoreDir), logger.GetLogger("mind")) {
+	if startMind(ctx, cfg, mindPlan, batctlSnapshotter, mindInfo, logger.GetLogger("mind")) {
 		log.Info().Msg("MIND enabled; ALFRED gateway, address reservation, node and neighbours workers stay off")
 	}
 

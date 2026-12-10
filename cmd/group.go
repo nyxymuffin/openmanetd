@@ -40,7 +40,12 @@ func NewGroupCommand() *cobra.Command {
 A node holds at most one group. A node with no group is in the mesh-wide
 default. Restart openmanetd after a change:
 
-  /etc/init.d/openmanetd restart`,
+  /etc/init.d/openmanetd restart
+
+To change a group's key, run 'group clear' and then 'group import' (or
+'group create') on each member and restart it. The cleared record is kept
+in previous.json, and MIND opens frames sealed with it for 21 minutes after
+the clear, so members can change over one at a time.`,
 	}
 
 	group.PersistentFlags().String("dir", meshgroup.DefaultStoreDir, "group key store directory")
@@ -249,6 +254,7 @@ func runGroupClear(c *cobra.Command, store *meshgroup.Store) error {
 
 	fmt.Fprintln(c.OutOrStdout(), "Group cleared; this node is in the mesh-wide default.")
 	fmt.Fprintln(c.OutOrStdout(), "Restart openmanetd to apply: /etc/init.d/openmanetd restart")
+	fmt.Fprintln(c.OutOrStdout(), "MIND keeps opening the old key's frames for 21 minutes after the clear, so members can change over one at a time.")
 
 	return nil
 }
