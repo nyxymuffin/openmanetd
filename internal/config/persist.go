@@ -558,23 +558,7 @@ func (c *Config) PersistCommsP25(radioID *int, fne *CommsFNE) error {
 		setScalarWithTag(m, "peerId", strconv.Itoa(fne.PeerID), "!!int")
 		setScalarWithTag(m, "identity", fne.Identity, "!!str")
 
-		tgs := findOrCreateMapping(m, "talkGroups")
-		tgs.Kind, tgs.Tag, tgs.Value, tgs.Content = yaml.MappingNode, "!!map", "", nil
-
-		keys := make([]string, 0, len(fne.TalkGroups))
-		for k := range fne.TalkGroups {
-			keys = append(keys, k)
-		}
-
-		slices.SortFunc(keys, func(a, b string) int { // numeric order: "2" before "10"
-			return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
-		})
-
-		for _, k := range keys {
-			tgs.Content = append(tgs.Content,
-				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: k},
-				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(fne.TalkGroups[k])})
-		}
+		setTalkGroupMap(m, "talkGroups", fne.TalkGroups, "!!int", func(v any) string { return fmt.Sprint(v) })
 	}, func() {
 		if radioID != nil {
 			c.v.Set("comms.radioId", *radioID)
@@ -642,4 +626,59 @@ func (c *Config) persistYAML(edit func(root *yaml.Node), set func()) error {
 	c.reload()
 
 	return nil
+}
+
+// PersistCommsEncryptedTalkGroups replaces comms.encryption.talkGroups
+// (talk group number to key ID); key IDs are written in hex.
+func (c *Config) PersistCommsEncryptedTalkGroups(groups map[string]any) error {
+	return c.persistYAML(func(root *yaml.Node) {
+		enc := findOrCreateMapping(findOrCreateMapping(root, "comms"), "encryption")
+		setTalkGroupMap(enc, "talkGroups", groups, "!!int", func(v any) string { return fmt.Sprintf("0x%04X", v) })
+	}, func() {
+		c.v.Set("comms.encryption.talkGroups", groups)
+	})
+}
+
+// PersistCommsTalkGroupName sets comms.talkGroupNames[tg]; an empty name
+// removes it.
+func (c *Config) PersistCommsTalkGroupName(tg int, name string) error {
+	names := c.GetCommsTalkGroupNames()
+	if name == "" {
+		delete(names, tg)
+	} else {
+		names[tg] = name
+	}
+
+	raw := make(map[string]any, len(names))
+	for k, v := range names {
+		raw[strconv.Itoa(k)] = v
+	}
+
+	return c.persistYAML(func(root *yaml.Node) {
+		setTalkGroupMap(findOrCreateMapping(root, "comms"), "talkGroupNames", raw, "!!str", func(v any) string { return fmt.Sprint(v) })
+	}, func() {
+		c.v.Set("comms.talkGroupNames", raw)
+	})
+}
+
+// setTalkGroupMap replaces parent[key] with a mapping of talk group numbers
+// (in numeric order) to values formatted by format and tagged tag.
+func setTalkGroupMap(parent *yaml.Node, key string, m map[string]any, tag string, format func(any) string) {
+	node := findOrCreateMapping(parent, key)
+	node.Kind, node.Tag, node.Value, node.Style, node.Content = yaml.MappingNode, "!!map", "", 0, nil
+
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+
+	slices.SortFunc(keys, func(a, b string) int { // numeric order: "2" before "10"
+		return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
+	})
+
+	for _, k := range keys {
+		node.Content = append(node.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: k},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: format(m[k])})
+	}
 }

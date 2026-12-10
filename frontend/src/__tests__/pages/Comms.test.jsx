@@ -13,7 +13,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act, fireEvent, within } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent, within, waitFor } from '@testing-library/react';
 import { MSG_TYPE, LINK_CUE, VOX_HANGTIME_MS } from '../../constants.js';
 import * as ws from '../../services/websocketService.js';
 import * as audio from '../../services/audioEngine.js';
@@ -85,6 +85,7 @@ vi.mock('../../services/commsApi.js', () => ({
   fetchP25Config: vi.fn(async () => null),
   updateP25Config: vi.fn(async () => ({ error: 'x' })),
   importKeyContainer: vi.fn(async () => ({ error: 'x' })),
+  setTalkGroupName: vi.fn(async () => ({ names: {} })),
 }));
 
 vi.mock('../../services/replayBuffer.js', () => ({
@@ -162,6 +163,61 @@ describe('TestCommsSecureChip', () => {
 
     const chip = await screen.findByText(/SECURE · KID 1234/);
     expect(chip.closest('.lat-chip').classList.contains('ok')).toBe(true);
+  });
+});
+
+describe('TestCommsChannelNames', () => {
+  let store;
+
+  beforeEach(() => {
+    store = new Map();
+    vi.stubGlobal('localStorage', {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+      clear: () => store.clear(),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('shows the names stored on the node', async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: { 2: 'Ops' } });
+
+    renderCommsPage();
+    expect((await screen.findAllByText('OPS')).length).toBeGreaterThan(0);
+  });
+
+  it('saves a rename on the node', async () => {
+    const { fetchCommsStatus, setTalkGroupName } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: {} });
+    setTalkGroupName.mockResolvedValue({ names: { 3: 'Fire' } });
+
+    renderCommsPage();
+    const label = (await screen.findAllByText('CH 3', { selector: '.ch-tile-alias, .ch-alias' }))[0];
+    fireEvent.doubleClick(label);
+    const input = screen.getByDisplayValue('Ch 3');
+    fireEvent.change(input, { target: { value: 'Fire' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect((await screen.findAllByText('FIRE')).length).toBeGreaterThan(0);
+    expect(setTalkGroupName).toHaveBeenCalledWith(3, 'Fire');
+  });
+
+  it('moves names kept in this browser onto the node once', async () => {
+    localStorage.setItem('channelAliases', JSON.stringify({ 1: 'Base', 2: 'Local Ops' }));
+    const { fetchCommsStatus, setTalkGroupName } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: { 2: 'Ops' } });
+    setTalkGroupName.mockResolvedValue({ names: { 1: 'Base', 2: 'Ops' } });
+
+    renderCommsPage();
+
+    await waitFor(() => expect(localStorage.getItem('channelAliases')).toBeNull());
+    expect(setTalkGroupName).toHaveBeenCalledTimes(1);
+    expect(setTalkGroupName).toHaveBeenCalledWith(1, 'Base'); // the node's name for 2 wins
   });
 });
 

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	commsv1 "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1"
 	"github.com/openmanet/openmanetd/internal/openmanet/server/handlers"
@@ -156,4 +157,69 @@ func TestImportKeyContainer(t *testing.T) {
 		_, err := svc.ImportKeyContainer(ctx, &commsv1.ImportKeyContainerRequest{Container: []byte(strings.Repeat("x", 64)), Password: "pw"})
 		requireCode(t, err, connect.CodeInvalidArgument)
 	})
+}
+
+func TestUpdateP25Config_encryptedTalkGroups(t *testing.T) {
+	svc, mgr, dir := newP25Service(t, true)
+	ctx := context.Background()
+	update := func(m map[uint32]uint32) (*commsv1.UpdateP25ConfigResponse, error) {
+		return svc.UpdateP25Config(ctx, &commsv1.UpdateP25ConfigRequest{
+			EncryptedTalkGroups: &commsv1.TalkGroupKeys{KeyIds: m},
+		})
+	}
+
+	_, err := update(map[uint32]uint32{2: 0x1234})
+	requireCode(t, err, connect.CodeInvalidArgument) // no key file yet
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "keys"),
+		[]byte("0x1234 "+strings.Repeat("ab", 32)+"\n"), 0o600))
+
+	_, err = update(map[uint32]uint32{2: 0x9999})
+	requireCode(t, err, connect.CodeInvalidArgument) // key ID not in the file
+
+	_, err = update(map[uint32]uint32{9: 0x1234})
+	requireCode(t, err, connect.CodeInvalidArgument) // talk group 9 does not exist
+	assert.Zero(t, mgr.getEnableCalls())
+
+	resp, err := update(map[uint32]uint32{2: 0x1234})
+	require.NoError(t, err)
+	assert.Equal(t, map[uint32]uint32{2: 0x1234}, resp.GetConfig().GetEncryptedTalkGroups())
+	assert.Equal(t, []uint32{0x1234}, resp.GetConfig().GetKeyIds())
+	assert.Equal(t, 1, mgr.getEnableCalls(), "comms restarted")
+
+	resp, err = update(map[uint32]uint32{})
+	require.NoError(t, err)
+	assert.Empty(t, resp.GetConfig().GetEncryptedTalkGroups(), "an empty map clears every talk group")
+
+	resp, err = svc.UpdateP25Config(ctx, &commsv1.UpdateP25ConfigRequest{RadioId: proto.Uint32(3)})
+	require.NoError(t, err)
+	assert.Empty(t, resp.GetConfig().GetEncryptedTalkGroups(), "an update without the map leaves it alone")
+}
+
+func TestSetTalkGroupName(t *testing.T) {
+	svc, mgr, _ := newP25Service(t, true)
+	ctx := context.Background()
+
+	resp, err := svc.SetTalkGroupName(ctx, &commsv1.SetTalkGroupNameRequest{Talkgroup: 2, Name: "  Ops  "})
+	require.NoError(t, err)
+	assert.Equal(t, map[int32]string{2: "Ops"}, resp.GetTalkgroupNames())
+
+	resp, err = svc.SetTalkGroupName(ctx, &commsv1.SetTalkGroupNameRequest{Talkgroup: 2, Name: ""})
+	require.NoError(t, err)
+	assert.Empty(t, resp.GetTalkgroupNames())
+
+	_, err = svc.SetTalkGroupName(ctx, &commsv1.SetTalkGroupNameRequest{Talkgroup: 9, Name: "x"})
+	requireCode(t, err, connect.CodeInvalidArgument)
+
+	_, err = svc.SetTalkGroupName(ctx, &commsv1.SetTalkGroupNameRequest{Talkgroup: 1, Name: "a\tb"})
+	requireCode(t, err, connect.CodeInvalidArgument)
+
+	assert.Zero(t, mgr.getEnableCalls(), "names never restart comms")
+
+	_, err = svc.SetTalkGroupName(ctx, &commsv1.SetTalkGroupNameRequest{Talkgroup: 3, Name: "Fire"})
+	require.NoError(t, err)
+
+	status, err := svc.GetCommsStatus(ctx, &emptypb.Empty{})
+	require.NoError(t, err)
+	assert.Equal(t, map[int32]string{3: "Fire"}, status.GetTalkgroupNames(), "every client sees the name")
 }

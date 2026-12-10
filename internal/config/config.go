@@ -3,6 +3,7 @@ package config
 import (
 	"math"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -245,6 +246,7 @@ type Config struct {
 	CommsExternalVocoder                      string
 	CommsKeyFile                              string
 	CommsEncryptedTalkGroups                  map[string]any
+	CommsTalkGroupNames                       map[string]any
 	CommsFNETalkGroups                        map[string]any
 	CommsFNEAddress                           string
 	CommsFNEIdentity                          string
@@ -486,6 +488,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	c.CommsExternalVocoder = c.v.GetString("comms.externalVocoder")
 	c.CommsKeyFile = c.v.GetString("comms.encryption.keyFile")
 	c.CommsEncryptedTalkGroups = c.v.GetStringMap("comms.encryption.talkGroups")
+	c.CommsTalkGroupNames = c.v.GetStringMap("comms.talkGroupNames")
 	c.CommsRadioID = c.v.GetInt("comms.radioId")
 	c.CommsFNEEnable = c.v.GetBool("comms.fne.enable")
 	c.CommsFNEAddress = c.v.GetString("comms.fne.address")
@@ -1430,6 +1433,26 @@ func (c *Config) GetCommsEncryptedTalkGroups() map[string]any {
 	defer c.mu.RUnlock()
 
 	return c.CommsEncryptedTalkGroups
+}
+
+// GetCommsTalkGroupNames returns comms.talkGroupNames, the operator names
+// of talk groups by 1-based number. Malformed entries are skipped.
+func (c *Config) GetCommsTalkGroupNames() map[int]string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	out := make(map[int]string, len(c.CommsTalkGroupNames))
+
+	for k, v := range c.CommsTalkGroupNames {
+		tg, err := strconv.Atoi(k)
+		name, ok := v.(string)
+
+		if err == nil && ok && tg > 0 && name != "" {
+			out[tg] = name
+		}
+	}
+
+	return out
 }
 
 // GetCommsRadioID returns comms.radioId, this node's 24-bit P25 radio ID

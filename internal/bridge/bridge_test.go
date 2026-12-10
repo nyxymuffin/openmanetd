@@ -197,6 +197,10 @@ func (m *mockCommsClient) ImportKeyContainer(_ context.Context, _ *commsv1.Impor
 	return nil, nil
 }
 
+func (m *mockCommsClient) SetTalkGroupName(_ context.Context, _ *commsv1.SetTalkGroupNameRequest) (*commsv1.SetTalkGroupNameResponse, error) {
+	return nil, nil
+}
+
 func (m *mockCommsClient) UpdateAudioMixer(_ context.Context, _ *commsv1.UpdateAudioMixerRequest) (*commsv1.UpdateAudioMixerResponse, error) {
 	return &commsv1.UpdateAudioMixerResponse{}, nil
 }

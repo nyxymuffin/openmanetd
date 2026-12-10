@@ -507,6 +507,13 @@ P25 encryption has no integrity check: a receiver with the right key ID
 but a different key plays noise, and frames are not protected against
 tampering or replay.
 
+### Talk group names
+
+`comms.talkGroupNames` (talk group number → name) is returned in
+`GetCommsStatus.talkgroup_names` and set with `SetTalkGroupName`, so every
+client shows the same names. Older UI builds kept names in the browser's
+`localStorage`; the Comms page moves those onto the node once.
+
 ### Key containers
 
 `comms.encryption.keyFile` is either a plain key file or a KFDtool /
@@ -556,8 +563,10 @@ The bridge (`fne_bridge.go`) runs on one goroutine:
 - The talk group is half duplex across the bridge: whichever side is
   talking keeps it, and the other side's frames are dropped and counted.
 
-`GetP25Config` / `UpdateP25Config` expose the radio ID and these settings
-to the UI. The FNE password and preshared key are write-only: the API reports
+`GetP25Config` / `UpdateP25Config` expose the radio ID, these settings and
+`comms.encryption.talkGroups` to the UI. With a plain key file, an update
+must name key IDs that are in it; a `.ekc` key file is only checked when
+comms starts. The FNE password and preshared key are write-only: the API reports
 only whether they are set, and `UpdateFNESecrets` rewrites the secret file
 atomically with mode 0600.
 

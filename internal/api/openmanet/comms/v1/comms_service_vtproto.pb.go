@@ -74,6 +74,9 @@ type CommsServiceClient interface {
 	// talk group keys with its AES-256 traffic keys, then restarts comms if
 	// it is running. The container password is not stored.
 	ImportKeyContainer(ctx context.Context, in *ImportKeyContainerRequest, opts ...grpc.CallOption) (*ImportKeyContainerResponse, error)
+	// Sets or clears a talk group's name, stored on the node and shown by
+	// every client.
+	SetTalkGroupName(ctx context.Context, in *SetTalkGroupNameRequest, opts ...grpc.CallOption) (*SetTalkGroupNameResponse, error)
 }
 
 type commsServiceClient struct {
@@ -308,6 +311,15 @@ func (c *commsServiceClient) ImportKeyContainer(ctx context.Context, in *ImportK
 	return out, nil
 }
 
+func (c *commsServiceClient) SetTalkGroupName(ctx context.Context, in *SetTalkGroupNameRequest, opts ...grpc.CallOption) (*SetTalkGroupNameResponse, error) {
+	out := new(SetTalkGroupNameResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.comms.v1.CommsService/SetTalkGroupName", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CommsServiceServer is the server API for CommsService service.
 // All implementations must embed UnimplementedCommsServiceServer
 // for forward compatibility
@@ -357,6 +369,9 @@ type CommsServiceServer interface {
 	// talk group keys with its AES-256 traffic keys, then restarts comms if
 	// it is running. The container password is not stored.
 	ImportKeyContainer(context.Context, *ImportKeyContainerRequest) (*ImportKeyContainerResponse, error)
+	// Sets or clears a talk group's name, stored on the node and shown by
+	// every client.
+	SetTalkGroupName(context.Context, *SetTalkGroupNameRequest) (*SetTalkGroupNameResponse, error)
 	mustEmbedUnimplementedCommsServiceServer()
 }
 
@@ -414,6 +429,9 @@ func (UnimplementedCommsServiceServer) UpdateP25Config(context.Context, *UpdateP
 }
 func (UnimplementedCommsServiceServer) ImportKeyContainer(context.Context, *ImportKeyContainerRequest) (*ImportKeyContainerResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ImportKeyContainer not implemented")
+}
+func (UnimplementedCommsServiceServer) SetTalkGroupName(context.Context, *SetTalkGroupNameRequest) (*SetTalkGroupNameResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetTalkGroupName not implemented")
 }
 func (UnimplementedCommsServiceServer) mustEmbedUnimplementedCommsServiceServer() {}
 
@@ -748,6 +766,24 @@ func _CommsService_ImportKeyContainer_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommsService_SetTalkGroupName_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetTalkGroupNameRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommsServiceServer).SetTalkGroupName(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/openmanet.comms.v1.CommsService/SetTalkGroupName",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommsServiceServer).SetTalkGroupName(ctx, req.(*SetTalkGroupNameRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CommsService_ServiceDesc is the grpc.ServiceDesc for CommsService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -810,6 +846,10 @@ var CommsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ImportKeyContainer",
 			Handler:    _CommsService_ImportKeyContainer_Handler,
+		},
+		{
+			MethodName: "SetTalkGroupName",
+			Handler:    _CommsService_SetTalkGroupName_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

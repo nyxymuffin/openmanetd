@@ -13,7 +13,7 @@ import { CHANNELS_DEF, LINK_CUE, MSG_TYPE, RX_WAVE_HISTORY, VOX_HANGTIME_MS } fr
 import { connect as wsConnect, disconnect as wsDisconnect, setCallbacks as wsSetCallbacks, sendToggle as wsSendToggle, sendByte as wsSendByte, send as wsSend, isOpen as wsIsOpen } from '../services/websocketService.js';
 import { initAudio, decodeAndPlay, resetEncoder, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
 import { isReady as whisperIsReady, initWhisper, feedAudio as whisperFeedAudio, checkSilenceAndTranscribe, checkWhisperAvailable } from '../services/whisperService.js';
-import { fetchCommsStatus } from '../services/commsApi.js';
+import { fetchCommsStatus, setTalkGroupName } from '../services/commsApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 import { useMeshStatus } from '../hooks/useMeshStatus.js';
 import { synthCue } from '../services/linkCues.js';
@@ -76,12 +76,10 @@ export default function CommsPage() {
   const voxActiveRef = useRef(false);
   const micLevelRef = useRef(0);
 
-  // Channel aliases
-  const [channelAliases, setChannelAliases] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('channelAliases')) || {};
-    } catch { return {}; }
-  });
+  // Channel names live on the node (commsStatus.channelNames); a rename
+  // shows at once from pendingNames until the node answers.
+  const [pendingNames, setPendingNames] = useState({});
+  const namesMigratedRef = useRef(false);
 
   // Replay availability
   const [replayAvailable, setReplayAvailable] = useState({});
@@ -129,6 +127,16 @@ export default function CommsPage() {
   const txEnabledRef = useRef(txEnabled);
   const voxEnabledRef = useRef(false);
   const scrollLockedRef = useRef(false);
+
+  const nodeNames = commsStatus?.channelNames;
+  const channelAliases = useMemo(() => {
+    const out = { ...(nodeNames ?? {}) };
+    for (const [ch, name] of Object.entries(pendingNames)) {
+      if (name) out[ch] = name;
+      else delete out[ch];
+    }
+    return out;
+  }, [nodeNames, pendingNames]);
 
   useEffect(() => { pttActiveRef.current = pttActive; }, [pttActive]);
   useEffect(() => { whisperEnabledRef.current = whisperEnabled; }, [whisperEnabled]);
@@ -577,19 +585,20 @@ export default function CommsPage() {
     });
   }, []);
 
-  const handleAliasChange = useCallback((ch, name) => {
-    setChannelAliases((prev) => {
-      const next = { ...prev };
-      const trimmed = name.trim();
-      if (trimmed && trimmed !== `Ch ${ch}`) {
-        next[ch] = trimmed;
-      } else {
-        delete next[ch];
-      }
-      localStorage.setItem('channelAliases', JSON.stringify(next));
-      return next;
+  // Saves a channel name on the node; "" or the default "Ch N" clears it.
+  const handleAliasChange = useCallback(async (ch, name) => {
+    const trimmed = name.trim();
+    const next = trimmed === `Ch ${ch}` ? '' : trimmed;
+    setPendingNames((p) => ({ ...p, [ch]: next }));
+    const res = await setTalkGroupName(ch, next);
+    if (res.error) addLog(`Could not rename Ch ${ch}: ${res.error}`, 'error');
+    else setCommsStatus((s) => (s ? { ...s, channelNames: res.names } : s));
+    setPendingNames((p) => {
+      const rest = { ...p };
+      delete rest[ch];
+      return rest;
     });
-  }, []);
+  }, [addLog]);
 
   // ---------------------------------------------------------------------------
   // Replay
@@ -659,6 +668,25 @@ export default function CommsPage() {
     setCommsStatus(data);
   }, []);
   useVisibleInterval(pollCommsStatus, COMMS_STATUS_POLL_INTERVAL);
+
+  // Older builds kept names in this browser only: move any the node does
+  // not have yet onto the node once, then forget the local copy.
+  useEffect(() => {
+    if (!nodeNames || namesMigratedRef.current) return;
+    namesMigratedRef.current = true;
+    let local;
+    try {
+      local = JSON.parse(localStorage.getItem('channelAliases')) || {};
+    } catch {
+      local = {};
+    }
+    const missing = Object.entries(local).filter(([ch, name]) => name && !nodeNames[ch]);
+    Promise.all(missing.map(([ch, name]) => setTalkGroupName(Number(ch), name))).then((results) => {
+      const last = results.findLast((r) => r.names);
+      if (last) setCommsStatus((s) => (s ? { ...s, channelNames: last.names } : s));
+      if (results.every((r) => !r.error)) localStorage.removeItem('channelAliases');
+    });
+  }, [nodeNames]);
 
   // ---------------------------------------------------------------------------
   // File TX PTT
@@ -909,7 +937,7 @@ export default function CommsPage() {
               </div>
               <DeviceAudioPanel />
               <LinkAlertsPanel onPreview={previewLinkCue} />
-              <P25Panel />
+              <P25Panel channelNames={channelAliases} />
             </>
           )}
         </div>

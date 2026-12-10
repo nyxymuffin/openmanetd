@@ -258,6 +258,13 @@
   align-items: center;
 }
 
+.comms-p25-enc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
 /* The native file picker is replaced by a .lat-btn that opens it. */
 .comms-p25-file {
   display: none;

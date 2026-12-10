@@ -23,6 +23,8 @@ function config(overrides = {}) {
     radioId: 1000,
     keyFile: '/etc/openmanetd/keys',
     keyFilePresent: false,
+    encryptedTalkGroups: {},
+    keyIds: [],
     fne: {
       enable: false, address: '', peerId: 0, identity: '', passwordSet: false, presharedKeySet: false, talkGroups: [],
     },
@@ -117,5 +119,34 @@ describe('P25Panel', () => {
     expect(importKeyContainer).toHaveBeenCalledWith(new Uint8Array([1, 2, 3, 4]), 'pw');
     await waitFor(() => expect(screen.getByText(/PRESENT/)).toBeTruthy());
     expect(screen.getByLabelText('Container password')).toHaveProperty('value', '');
+  });
+
+  it('binds talk groups to key IDs', async () => {
+    fetchP25Config.mockResolvedValue(config({ keyIds: [0x50, 0x1234], encryptedTalkGroups: { 2: 0x50 } }));
+    updateP25Config.mockResolvedValue({ config: config({ keyIds: [0x50, 0x1234], encryptedTalkGroups: { 3: 0x1234 } }) });
+    render(<P25Panel channelNames={{ 3: 'Fire' }} />);
+
+    expect(await screen.findByLabelText('CH 2')).toHaveProperty('value', '0050');
+    expect(screen.getByText(/Keys on this node: 0050, 1234/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('CH 2'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('CH 3 · Fire'), { target: { value: '0x1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save encryption' }));
+
+    await waitFor(() => expect(updateP25Config).toHaveBeenCalledWith({ encryptedTalkGroups: { 3: 0x1234 } }));
+    expect(await screen.findByLabelText('CH 3 · Fire')).toHaveProperty('value', '1234');
+    expect(screen.getByLabelText('CH 2')).toHaveProperty('value', '');
+  });
+
+  it('rejects a bad key ID without saving', async () => {
+    fetchP25Config.mockResolvedValue(config());
+    render(<P25Panel />);
+
+    fireEvent.change(await screen.findByLabelText('CH 1'), { target: { value: 'xyz' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save encryption' }));
+
+    expect(await screen.findByText(/CH 1: the key ID must be/)).toBeTruthy();
+    expect(screen.getByText(/import keys first/)).toBeTruthy();
+    expect(updateP25Config).not.toHaveBeenCalled();
   });
 });

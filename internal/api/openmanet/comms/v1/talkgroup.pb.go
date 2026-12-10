@@ -708,6 +708,107 @@ func (x *StreamTalkGroupEventsResponse) GetEvent() *TalkGroupEvent {
 	return nil
 }
 
+// SetTalkGroupNameRequest names a talk group; an empty name clears it.
+type SetTalkGroupNameRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1-based talk group number.
+	Talkgroup int32 `protobuf:"varint,1,opt,name=talkgroup,proto3" json:"talkgroup,omitempty"`
+	// The name; surrounding spaces are trimmed. Empty clears it.
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetTalkGroupNameRequest) Reset() {
+	*x = SetTalkGroupNameRequest{}
+	mi := &file_openmanet_comms_v1_talkgroup_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetTalkGroupNameRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetTalkGroupNameRequest) ProtoMessage() {}
+
+func (x *SetTalkGroupNameRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_talkgroup_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetTalkGroupNameRequest.ProtoReflect.Descriptor instead.
+func (*SetTalkGroupNameRequest) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_talkgroup_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *SetTalkGroupNameRequest) GetTalkgroup() int32 {
+	if x != nil {
+		return x.Talkgroup
+	}
+	return 0
+}
+
+func (x *SetTalkGroupNameRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// SetTalkGroupNameResponse carries every talk group name after the change.
+type SetTalkGroupNameResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Talk group names by 1-based talk group number.
+	TalkgroupNames map[int32]string `protobuf:"bytes,1,rep,name=talkgroup_names,json=talkgroupNames,proto3" json:"talkgroup_names,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SetTalkGroupNameResponse) Reset() {
+	*x = SetTalkGroupNameResponse{}
+	mi := &file_openmanet_comms_v1_talkgroup_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetTalkGroupNameResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetTalkGroupNameResponse) ProtoMessage() {}
+
+func (x *SetTalkGroupNameResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_talkgroup_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetTalkGroupNameResponse.ProtoReflect.Descriptor instead.
+func (*SetTalkGroupNameResponse) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_talkgroup_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *SetTalkGroupNameResponse) GetTalkgroupNames() map[int32]string {
+	if x != nil {
+		return x.TalkgroupNames
+	}
+	return nil
+}
+
 var File_openmanet_comms_v1_talkgroup_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_talkgroup_proto_rawDesc = "" +
@@ -748,7 +849,15 @@ const file_openmanet_comms_v1_talkgroup_proto_rawDesc = "" +
 	"\x06source\x18\x06 \x01(\x0e2(.openmanet.comms.v1.TalkGroupEventSourceR\x06source\x12*\n" +
 	"\x02at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x02at\"Y\n" +
 	"\x1dStreamTalkGroupEventsResponse\x128\n" +
-	"\x05event\x18\x01 \x01(\v2\".openmanet.comms.v1.TalkGroupEventR\x05event*\x84\x01\n" +
+	"\x05event\x18\x01 \x01(\v2\".openmanet.comms.v1.TalkGroupEventR\x05event\"_\n" +
+	"\x17SetTalkGroupNameRequest\x12'\n" +
+	"\ttalkgroup\x18\x01 \x01(\x05B\t\xbaH\x06\x1a\x04\x18@(\x01R\ttalkgroup\x12\x1b\n" +
+	"\x04name\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x18\x18R\x04name\"\xc8\x01\n" +
+	"\x18SetTalkGroupNameResponse\x12i\n" +
+	"\x0ftalkgroup_names\x18\x01 \x03(\v2@.openmanet.comms.v1.SetTalkGroupNameResponse.TalkgroupNamesEntryR\x0etalkgroupNames\x1aA\n" +
+	"\x13TalkgroupNamesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\x05R\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01*\x84\x01\n" +
 	"\x12TalkGroupEventKind\x12%\n" +
 	"!TALK_GROUP_EVENT_KIND_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eTALK_GROUP_EVENT_KIND_SELECTED\x10\x01\x12#\n" +
@@ -773,7 +882,7 @@ func file_openmanet_comms_v1_talkgroup_proto_rawDescGZIP() []byte {
 }
 
 var file_openmanet_comms_v1_talkgroup_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_openmanet_comms_v1_talkgroup_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_openmanet_comms_v1_talkgroup_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_openmanet_comms_v1_talkgroup_proto_goTypes = []any{
 	(TalkGroupEventKind)(0),               // 0: openmanet.comms.v1.TalkGroupEventKind
 	(TalkGroupEventSource)(0),             // 1: openmanet.comms.v1.TalkGroupEventSource
@@ -786,18 +895,22 @@ var file_openmanet_comms_v1_talkgroup_proto_goTypes = []any{
 	(*SelectTalkGroupResponse)(nil),       // 8: openmanet.comms.v1.SelectTalkGroupResponse
 	(*TalkGroupEvent)(nil),                // 9: openmanet.comms.v1.TalkGroupEvent
 	(*StreamTalkGroupEventsResponse)(nil), // 10: openmanet.comms.v1.StreamTalkGroupEventsResponse
-	(*timestamppb.Timestamp)(nil),         // 11: google.protobuf.Timestamp
+	(*SetTalkGroupNameRequest)(nil),       // 11: openmanet.comms.v1.SetTalkGroupNameRequest
+	(*SetTalkGroupNameResponse)(nil),      // 12: openmanet.comms.v1.SetTalkGroupNameResponse
+	nil,                                   // 13: openmanet.comms.v1.SetTalkGroupNameResponse.TalkgroupNamesEntry
+	(*timestamppb.Timestamp)(nil),         // 14: google.protobuf.Timestamp
 }
 var file_openmanet_comms_v1_talkgroup_proto_depIdxs = []int32{
 	0,  // 0: openmanet.comms.v1.TalkGroupEvent.kind:type_name -> openmanet.comms.v1.TalkGroupEventKind
 	1,  // 1: openmanet.comms.v1.TalkGroupEvent.source:type_name -> openmanet.comms.v1.TalkGroupEventSource
-	11, // 2: openmanet.comms.v1.TalkGroupEvent.at:type_name -> google.protobuf.Timestamp
+	14, // 2: openmanet.comms.v1.TalkGroupEvent.at:type_name -> google.protobuf.Timestamp
 	9,  // 3: openmanet.comms.v1.StreamTalkGroupEventsResponse.event:type_name -> openmanet.comms.v1.TalkGroupEvent
-	4,  // [4:4] is the sub-list for method output_type
-	4,  // [4:4] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	13, // 4: openmanet.comms.v1.SetTalkGroupNameResponse.talkgroup_names:type_name -> openmanet.comms.v1.SetTalkGroupNameResponse.TalkgroupNamesEntry
+	5,  // [5:5] is the sub-list for method output_type
+	5,  // [5:5] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_talkgroup_proto_init() }
@@ -811,7 +924,7 @@ func file_openmanet_comms_v1_talkgroup_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_comms_v1_talkgroup_proto_rawDesc), len(file_openmanet_comms_v1_talkgroup_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   9,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

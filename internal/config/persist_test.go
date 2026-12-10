@@ -834,3 +834,34 @@ comms:
 	require.NoError(t, c.PersistCommsP25(nil, nil), "nothing to change")
 	assert.Equal(t, 1234, c.GetCommsRadioID())
 }
+
+func TestPersistCommsTalkGroupNamesAndEncryption(t *testing.T) {
+	c := setupTestConfigFromYAML(t, "comms:\n  enable: true\n  encryption:\n    keyFile: /k\n    talkGroups:\n      5: 7\n")
+
+	require.NoError(t, c.PersistCommsTalkGroupName(2, "Ops"))
+	require.NoError(t, c.PersistCommsTalkGroupName(10, "Fire Ground"))
+	require.NoError(t, c.PersistCommsTalkGroupName(1, "Base"))
+	require.NoError(t, c.PersistCommsTalkGroupName(1, ""))
+	require.NoError(t, c.PersistCommsEncryptedTalkGroups(map[string]any{"2": 0x1234, "1": 80}))
+
+	raw, err := os.ReadFile(c.v.ConfigFileUsed())
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "talkGroupNames:\n        2: Ops\n        10: Fire Ground\n")
+	assert.Contains(t, string(raw), "talkGroups:\n            1: 0x0050\n            2: 0x1234\n")
+	assert.Contains(t, string(raw), "keyFile: /k")
+
+	v := viper.New()
+	v.SetConfigFile(c.v.ConfigFileUsed())
+	require.NoError(t, v.ReadInConfig())
+
+	for _, cfg := range []*Config{c, NewWithoutWatch(v)} {
+		assert.Equal(t, map[int]string{2: "Ops", 10: "Fire Ground"}, cfg.GetCommsTalkGroupNames())
+
+		enc := cfg.GetCommsEncryptedTalkGroups()
+		assert.Len(t, enc, 2)
+		assert.EqualValues(t, 0x1234, enc["2"])
+	}
+
+	require.NoError(t, c.PersistCommsEncryptedTalkGroups(map[string]any{}))
+	assert.Empty(t, c.GetCommsEncryptedTalkGroups())
+}

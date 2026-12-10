@@ -26,6 +26,8 @@ describe('P25Api', () => {
     radioId: 1000,
     keyFile: '/etc/openmanetd/keys',
     keyFilePresent: true,
+    encryptedTalkGroups: { 2: 0x1234 },
+    keyIds: [0x50, 0x1234],
     fne: {
       enable: true, address: 'fne:1', peerId: 9, identity: 'GW', passwordSet: true, presharedKeySet: false,
       talkGroups: { 2: 31338, 1: 31337 },
@@ -36,6 +38,8 @@ describe('P25Api', () => {
     radioId: 1000,
     keyFile: '/etc/openmanetd/keys',
     keyFilePresent: true,
+    encryptedTalkGroups: { 2: 0x1234 },
+    keyIds: [0x50, 0x1234],
     fne: {
       enable: true, address: 'fne:1', peerId: 9, identity: 'GW', passwordSet: true, presharedKeySet: false,
       talkGroups: [{ tg: 1, tgid: 31337 }, { tg: 2, tgid: 31338 }],
@@ -50,7 +54,7 @@ describe('P25Api', () => {
   it('fetchP25Config maps an empty config and errors', async () => {
     let api = await load({ getP25Config: () => ({}) });
     expect(await api.fetchP25Config()).toEqual({
-      radioId: 0, keyFile: '', keyFilePresent: false,
+      radioId: 0, keyFile: '', keyFilePresent: false, encryptedTalkGroups: {}, keyIds: [],
       fne: { enable: false, address: '', peerId: 0, identity: '', passwordSet: false, presharedKeySet: false, talkGroups: [] },
     });
 
@@ -73,6 +77,19 @@ describe('P25Api', () => {
     expect(seen.fne.talkGroups).toEqual({ 1: 31337, 2: 31338 });
     expect(seen.fnePassword).toBe('pw');
     expect(seen.fnePresharedKey).toBeUndefined();
+    expect(seen.encryptedTalkGroups).toBeUndefined();
+
+    await api.updateP25Config({ encryptedTalkGroups: { 2: 0x1234 } });
+    expect(seen.encryptedTalkGroups.keyIds).toEqual({ 2: 0x1234 });
+    expect(seen.fne).toBeUndefined();
+  });
+
+  it('setTalkGroupName returns the names or the error', async () => {
+    let api = await load({ setTalkGroupName: (req) => ({ talkgroupNames: { [req.talkgroup]: req.name } }) });
+    expect(await api.setTalkGroupName(2, 'Ops')).toEqual({ names: { 2: 'Ops' } });
+
+    api = await load({ setTalkGroupName: () => { throw new ConnectError('talk group 9 does not exist', Code.InvalidArgument); } });
+    expect(await api.setTalkGroupName(9, 'x')).toEqual({ error: 'talk group 9 does not exist' });
   });
 
   it('updateP25Config returns the server message', async () => {

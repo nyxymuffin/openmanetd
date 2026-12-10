@@ -96,9 +96,13 @@ type GetCommsStatusResponse struct {
 	PtimeMs int32 `protobuf:"varint,6,opt,name=ptime_ms,json=ptimeMs,proto3" json:"ptime_ms,omitempty"`
 	// Round-trip time to the comms peer group in milliseconds, measured from
 	// RTCP SR/RR reports. Zero when no measurement is available.
-	RoundTripMs   int32 `protobuf:"varint,7,opt,name=round_trip_ms,json=roundTripMs,proto3" json:"round_trip_ms,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RoundTripMs int32 `protobuf:"varint,7,opt,name=round_trip_ms,json=roundTripMs,proto3" json:"round_trip_ms,omitempty"`
+	// Operator names for talk groups, by 1-based talk group number. Set on
+	// the node with SetTalkGroupName, so every client shows the same names.
+	// Talk groups without a name are absent.
+	TalkgroupNames map[int32]string `protobuf:"bytes,8,rep,name=talkgroup_names,json=talkgroupNames,proto3" json:"talkgroup_names,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetCommsStatusResponse) Reset() {
@@ -178,6 +182,13 @@ func (x *GetCommsStatusResponse) GetRoundTripMs() int32 {
 		return x.RoundTripMs
 	}
 	return 0
+}
+
+func (x *GetCommsStatusResponse) GetTalkgroupNames() map[int32]string {
+	if x != nil {
+		return x.TalkgroupNames
+	}
+	return nil
 }
 
 // LinkState is a point-in-time reading of mesh connectivity.
@@ -279,7 +290,7 @@ var File_openmanet_comms_v1_status_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_status_proto_rawDesc = "" +
 	"\n" +
-	"\x1fopenmanet/comms/v1/status.proto\x12\x12openmanet.comms.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"openmanet/comms/v1/talkgroup.proto\"\xb6\x02\n" +
+	"\x1fopenmanet/comms/v1/status.proto\x12\x12openmanet.comms.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"openmanet/comms/v1/talkgroup.proto\"\xe2\x03\n" +
 	"\x16GetCommsStatusResponse\x12)\n" +
 	"\x10active_talkgroup\x18\x01 \x01(\x05R\x0factiveTalkgroup\x121\n" +
 	"\x14available_talkgroups\x18\x02 \x03(\x05R\x13availableTalkgroups\x12M\n" +
@@ -287,7 +298,11 @@ const file_openmanet_comms_v1_status_proto_rawDesc = "" +
 	"\bcallsign\x18\x04 \x01(\tR\bcallsign\x12\x14\n" +
 	"\x05codec\x18\x05 \x01(\tR\x05codec\x12\x19\n" +
 	"\bptime_ms\x18\x06 \x01(\x05R\aptimeMs\x12\"\n" +
-	"\rround_trip_ms\x18\a \x01(\x05R\vroundTripMs\"\xce\x02\n" +
+	"\rround_trip_ms\x18\a \x01(\x05R\vroundTripMs\x12g\n" +
+	"\x0ftalkgroup_names\x18\b \x03(\v2>.openmanet.comms.v1.GetCommsStatusResponse.TalkgroupNamesEntryR\x0etalkgroupNames\x1aA\n" +
+	"\x13TalkgroupNamesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\x05R\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xce\x02\n" +
 	"\tLinkState\x126\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x1e.openmanet.comms.v1.LinkStatusR\x06status\x12'\n" +
 	"\x0freachable_nodes\x18\x02 \x01(\x05R\x0ereachableNodes\x12A\n" +
@@ -316,26 +331,28 @@ func file_openmanet_comms_v1_status_proto_rawDescGZIP() []byte {
 }
 
 var file_openmanet_comms_v1_status_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_openmanet_comms_v1_status_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_openmanet_comms_v1_status_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_openmanet_comms_v1_status_proto_goTypes = []any{
 	(LinkStatus)(0),                // 0: openmanet.comms.v1.LinkStatus
 	(*GetCommsStatusResponse)(nil), // 1: openmanet.comms.v1.GetCommsStatusResponse
 	(*LinkState)(nil),              // 2: openmanet.comms.v1.LinkState
-	(*TalkGroupState)(nil),         // 3: openmanet.comms.v1.TalkGroupState
-	(*timestamppb.Timestamp)(nil),  // 4: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),    // 5: google.protobuf.Duration
+	nil,                            // 3: openmanet.comms.v1.GetCommsStatusResponse.TalkgroupNamesEntry
+	(*TalkGroupState)(nil),         // 4: openmanet.comms.v1.TalkGroupState
+	(*timestamppb.Timestamp)(nil),  // 5: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),    // 6: google.protobuf.Duration
 }
 var file_openmanet_comms_v1_status_proto_depIdxs = []int32{
-	3, // 0: openmanet.comms.v1.GetCommsStatusResponse.talkgroup_states:type_name -> openmanet.comms.v1.TalkGroupState
-	0, // 1: openmanet.comms.v1.LinkState.status:type_name -> openmanet.comms.v1.LinkStatus
-	4, // 2: openmanet.comms.v1.LinkState.isolated_since:type_name -> google.protobuf.Timestamp
-	5, // 3: openmanet.comms.v1.LinkState.last_outage:type_name -> google.protobuf.Duration
-	5, // 4: openmanet.comms.v1.LinkState.isolated_for:type_name -> google.protobuf.Duration
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	4, // 0: openmanet.comms.v1.GetCommsStatusResponse.talkgroup_states:type_name -> openmanet.comms.v1.TalkGroupState
+	3, // 1: openmanet.comms.v1.GetCommsStatusResponse.talkgroup_names:type_name -> openmanet.comms.v1.GetCommsStatusResponse.TalkgroupNamesEntry
+	0, // 2: openmanet.comms.v1.LinkState.status:type_name -> openmanet.comms.v1.LinkStatus
+	5, // 3: openmanet.comms.v1.LinkState.isolated_since:type_name -> google.protobuf.Timestamp
+	6, // 4: openmanet.comms.v1.LinkState.last_outage:type_name -> google.protobuf.Duration
+	6, // 5: openmanet.comms.v1.LinkState.isolated_for:type_name -> google.protobuf.Duration
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_status_proto_init() }
@@ -350,7 +367,7 @@ func file_openmanet_comms_v1_status_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_comms_v1_status_proto_rawDesc), len(file_openmanet_comms_v1_status_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

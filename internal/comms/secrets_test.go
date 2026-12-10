@@ -84,3 +84,18 @@ func TestImportKeyContainer(t *testing.T) {
 	_, _, err = ImportKeyContainer(vector, "correct horse battery", keyFile+".ekc")
 	assert.ErrorIs(t, err, ErrBadSecret, "never overwrite a container path")
 }
+
+func TestKeyIDs(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "keys")
+	require.NoError(t, os.WriteFile(plain, []byte("0x1234 "+testKeyHex+"\n7 "+testKeyHex+"\n"), 0o600))
+
+	ids, ok := KeyIDs(plain)
+	assert.True(t, ok)
+	assert.Equal(t, []uint16{7, 0x1234}, ids)
+
+	for name, path := range map[string]string{"missing": filepath.Join(dir, "none"), "container": filepath.Join(dir, "k.ekc")} {
+		_, ok := KeyIDs(path)
+		assert.False(t, ok, name)
+	}
+}

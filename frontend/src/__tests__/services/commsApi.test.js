@@ -36,6 +36,7 @@ describe('TestFetchCommsStatus', () => {
             ptimeMs: 20,
             roundTripMs: 18,
             callsign: 'NODE-A',
+            talkgroupNames: { 2: 'Ops' },
           };
         },
       });
@@ -51,6 +52,7 @@ describe('TestFetchCommsStatus', () => {
       rttMs: 18,
       callsign: 'NODE-A',
       secureChannels: {},
+      channelNames: { 2: 'Ops' },
     });
   });
 
@@ -98,6 +100,7 @@ describe('TestFetchCommsStatus', () => {
       rttMs: 0,
       callsign: '',
       secureChannels: {},
+      channelNames: {},
     });
   });
 

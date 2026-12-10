@@ -159,3 +159,39 @@ func writeSecretFile(path string, data []byte) error {
 
 	return nil
 }
+
+// ValidateEncryptedTalkGroups checks a comms.encryption.talkGroups map the
+// way comms does at start.
+func ValidateEncryptedTalkGroups(raw map[string]any) ([]TalkGroupKey, error) {
+	return parseEncryptedTalkGroups(raw)
+}
+
+// KeyIDs lists the key IDs in a plain key file, sorted. ok is false when
+// they cannot be known without unlocking: the file is missing, unreadable,
+// malformed or a .ekc container.
+func KeyIDs(keyFile string) (ids []uint16, ok bool) {
+	if IsEKC(keyFile) {
+		return nil, false
+	}
+
+	f, err := os.Open(keyFile) //nolint:gosec // G304: operator-configured path
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+
+	keys, err := readKeyFile(f)
+	if err != nil {
+		return nil, false
+	}
+
+	for kid, k := range keys {
+		ids = append(ids, kid)
+
+		clear(k)
+	}
+
+	slices.Sort(ids)
+
+	return ids, true
+}

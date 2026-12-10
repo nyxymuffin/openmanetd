@@ -47,11 +47,16 @@ comms:
   # container is slow on MIPS routers (PBKDF2), so the Comms page's
   # "Import keys" is usually better: it unlocks the container once and
   # writes the keys to keyFile, without storing the password.
-  # Keys never appear in logs, snapshots or API responses.
+  # Keys never appear in logs, snapshots or API responses. The talk group
+  # to key ID map can also be set on the Comms page (P25 / FNE Gateway).
   # encryption:
   #   keyFile: /etc/openmanetd/keys
   #   talkGroups:
   #     2: 0x1234
+  # Talk group names shown by every client (the Comms page renames them).
+  # talkGroupNames:
+  #   1: Base
+  #   2: Ops
   # This node's 24-bit P25 radio ID (1-16777215), sent with its voice so
   # an FNE gateway (and dispatch behind it) can show who is talking. 0 or
   # unset sends none; the gateway then uses its own.

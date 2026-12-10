@@ -476,3 +476,27 @@ func TestValidation_ImportKeyContainerRequest(t *testing.T) {
 		assert.Error(t, v.Validate(req), name)
 	}
 }
+
+func TestValidation_SetTalkGroupNameRequest(t *testing.T) {
+	v := newValidator(t)
+
+	assert.NoError(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 1, Name: ""}))
+	assert.NoError(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 64, Name: strings.Repeat("n", 24)}))
+	assert.Error(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 0}))
+	assert.Error(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 65}))
+	assert.Error(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 1, Name: strings.Repeat("n", 25)}))
+}
+
+func TestValidation_TalkGroupKeys(t *testing.T) {
+	v := newValidator(t)
+
+	assert.NoError(t, v.Validate(&commsv1.UpdateP25ConfigRequest{EncryptedTalkGroups: &commsv1.TalkGroupKeys{KeyIds: map[uint32]uint32{1: 1, 64: 65535}}}))
+
+	for name, m := range map[string]map[uint32]uint32{
+		"key ID 0":       {1: 0},
+		"key ID too big": {1: 65536},
+		"talk group 0":   {0: 1},
+	} {
+		assert.Error(t, v.Validate(&commsv1.UpdateP25ConfigRequest{EncryptedTalkGroups: &commsv1.TalkGroupKeys{KeyIds: m}}), name)
+	}
+}

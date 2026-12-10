@@ -51,3 +51,22 @@ export function buildRequest(form, password, pskHex, clearPsk) {
   }
   return { req };
 }
+
+// Formats a key ID the way P25 tools show it: 4 hex digits.
+export function keyIdHex(id) {
+  return id.toString(16).toUpperCase().padStart(4, '0');
+}
+
+// Validates per-channel key ID text ({ [ch]: '1234' | '0x1234' | '' }); a
+// blank channel is clear. Returns { map: { [ch]: keyId } } or { error }.
+export function buildEncryption(rows) {
+  const map = {};
+  for (const [ch, text] of Object.entries(rows)) {
+    const t = text.trim().replace(/^0x/i, '');
+    if (t === '') continue;
+    const id = /^[0-9a-fA-F]{1,4}$/.test(t) ? parseInt(t, 16) : 0;
+    if (id === 0) return { error: `CH ${ch}: the key ID must be 1–FFFF in hex.` };
+    map[Number(ch)] = id;
+  }
+  return { map };
+}

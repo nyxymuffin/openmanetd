@@ -67,3 +67,22 @@ describe('P25Form', () => {
     expect(hexToBytes('0'.repeat(63))).toBeNull();
   });
 });
+
+describe('P25Encryption', () => {
+  it('maps hex key IDs and skips clear channels', async () => {
+    const { buildEncryption } = await import('../../utils/p25Form.js');
+    expect(buildEncryption({ 1: '', 2: '1234', 3: '0x50', 4: ' ffff ' })).toEqual({ map: { 2: 0x1234, 3: 0x50, 4: 0xffff } });
+    expect(buildEncryption({})).toEqual({ map: {} });
+  });
+
+  it.each(['0', '0x0000', '12345', 'zz', '-1'])('rejects %s', async (text) => {
+    const { buildEncryption } = await import('../../utils/p25Form.js');
+    expect(buildEncryption({ 2: text }).error).toMatch(/CH 2/);
+  });
+
+  it('formats key IDs', async () => {
+    const { keyIdHex } = await import('../../utils/p25Form.js');
+    expect(keyIdHex(0x50)).toBe('0050');
+    expect(keyIdHex(0xffff)).toBe('FFFF');
+  });
+});

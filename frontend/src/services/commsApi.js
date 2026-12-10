@@ -25,6 +25,7 @@ const UPDATE_TIMEOUT_MS = 10000;
 //     rttMs: number,            // 0 when no measurement available
 //     callsign: string,
 //     secureChannels: { [ch]: '1234' }, // encrypted talk groups → hex key ID
+//     channelNames: { [ch]: string },   // names stored on the node
 //   }
 // Maps the encrypted talk groups in TalkGroupState[] to { ch: hex key ID },
 // written the way P25 tools show key IDs (4 hex digits).
@@ -47,6 +48,7 @@ export async function fetchCommsStatus() {
       rttMs: resp.roundTripMs ?? 0,
       callsign: resp.callsign ?? '',
       secureChannels: secureChannels(resp.talkgroupStates),
+      channelNames: { ...(resp.talkgroupNames ?? {}) },
     };
   } catch {
     return null;
@@ -154,6 +156,7 @@ function errorText(err) {
 
 // Maps P25Config onto
 //   { radioId, keyFile, keyFilePresent,
+//     encryptedTalkGroups: { [tg]: keyId }, keyIds: number[] (sorted),
 //     fne: { enable, address, peerId, identity, passwordSet, presharedKeySet,
 //            talkGroups: [{ tg, tgid }] sorted by tg } }.
 // Secrets are never returned, only whether they are set.
@@ -166,6 +169,10 @@ function mapP25Config(c) {
     radioId: c?.radioId ?? 0,
     keyFile: c?.keyFile ?? '',
     keyFilePresent: c?.keyFilePresent === true,
+    encryptedTalkGroups: Object.fromEntries(
+      Object.entries(c?.encryptedTalkGroups ?? {}).map(([tg, kid]) => [Number(tg), Number(kid)]),
+    ),
+    keyIds: [...(c?.keyIds ?? [])].map(Number),
     fne: {
       enable: fne?.enable === true,
       address: fne?.address ?? '',
@@ -188,11 +195,12 @@ export async function fetchP25Config() {
   }
 }
 
-// Saves { radioId?, fne?, fnePassword?, fnePresharedKey? }. fne has the
-// mapP25Config shape (secret flags ignored); fnePassword and
-// fnePresharedKey (Uint8Array) are sent only when given, and empty clears
-// them. Returns { config } or { error }.
-export async function updateP25Config({ radioId, fne, fnePassword, fnePresharedKey }) {
+// Saves { radioId?, fne?, fnePassword?, fnePresharedKey?,
+// encryptedTalkGroups? }. fne has the mapP25Config shape (secret flags
+// ignored); fnePassword and fnePresharedKey (Uint8Array) are sent only when
+// given, and empty clears them. encryptedTalkGroups ({ [tg]: keyId })
+// replaces the whole map. Returns { config } or { error }.
+export async function updateP25Config({ radioId, fne, fnePassword, fnePresharedKey, encryptedTalkGroups }) {
   const req = {};
   if (radioId !== undefined) req.radioId = radioId;
   if (fne !== undefined) {
@@ -206,6 +214,7 @@ export async function updateP25Config({ radioId, fne, fnePassword, fnePresharedK
   }
   if (fnePassword !== undefined) req.fnePassword = fnePassword;
   if (fnePresharedKey !== undefined) req.fnePresharedKey = fnePresharedKey;
+  if (encryptedTalkGroups !== undefined) req.encryptedTalkGroups = { keyIds: encryptedTalkGroups };
   try {
     const resp = await commsClient.updateP25Config(req, { timeoutMs: UPDATE_TIMEOUT_MS });
     return { config: mapP25Config(resp.config) };
@@ -220,6 +229,17 @@ export async function importKeyContainer(container, password) {
   try {
     const resp = await commsClient.importKeyContainer({ container, password }, { timeoutMs: IMPORT_TIMEOUT_MS });
     return { keyIds: resp.keyIds.map(Number), skipped: resp.skipped };
+  } catch (err) {
+    return { error: errorText(err) };
+  }
+}
+
+// Names a talk group on the node (empty clears it). Returns
+// { names: { [ch]: string } } or { error }.
+export async function setTalkGroupName(ch, name) {
+  try {
+    const resp = await commsClient.setTalkGroupName({ talkgroup: ch, name }, { timeoutMs: UPDATE_TIMEOUT_MS });
+    return { names: { ...resp.talkgroupNames } };
   } catch (err) {
     return { error: errorText(err) };
   }

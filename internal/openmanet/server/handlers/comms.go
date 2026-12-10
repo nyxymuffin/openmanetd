@@ -188,7 +188,8 @@ func (c *CommsService) GetCommsStatus(_ context.Context, _ *emptypb.Empty) (*com
 		PtimeMs:             ptimeMs,
 		// TODO(api-plan): populate round_trip_ms from RTCP SR/RR once the
 		// RTP session tracks receiver reports.
-		RoundTripMs: 0,
+		RoundTripMs:    0,
+		TalkgroupNames: talkGroupNamesToProto(c.Cfg),
 	}, nil
 }
 
