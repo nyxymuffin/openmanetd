@@ -215,7 +215,7 @@ func (r *BLOS) createOrConfigureBatmanInterface() error {
 		if err := network.SetNetworkConfigWithReader(defaultBatmanInterfaceName, &network.UCINetwork{
 			Proto:  "batadv_hardif",
 			Device: defaultVxLanDeviceName,
-			Master: r.cfg.AlfredBatInterface,
+			Master: r.cfg.GetBatmanInterface(),
 		}, r.uciNetworkConfig); err != nil {
 			return err
 		}

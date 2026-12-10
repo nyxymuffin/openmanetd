@@ -14,10 +14,24 @@ import (
 
 // Default configuration values
 const (
-	DefaultMeshNetInterface   string = "br-ahwlan"
-	DefaultDBFile             string = "/etc/openmanetd/openmanetd.db"
-	DefaultAlfredMode         string = "primary"
-	DefaultAlfredBatInterface string = "bat0"
+	DefaultMeshNetInterface string = "br-ahwlan"
+	DefaultDBFile           string = "/etc/openmanetd/openmanetd.db"
+	DefaultAlfredMode       string = "primary"
+	// DefaultBatmanInterface is the batman-adv soft interface every
+	// subsystem reads (BLOS, status, topology, the mesh-info services).
+	// Key batman.interface; the older alfred.batInterface is still read as
+	// a fallback alias when batman.interface is unset.
+	DefaultBatmanInterface string = "bat0"
+	// DefaultMindEnable keeps MIND off until it replaces ALFRED. Key
+	// mind.enable.
+	DefaultMindEnable bool = false
+	// DefaultMindInterface is the interface MIND's packet socket binds.
+	// Key mind.interface.
+	DefaultMindInterface string = "br-ahwlan"
+	// DefaultMindNodeExpiry is how long a silent peer stays in mesh_nodes
+	// when MIND fills it. Zero disables expiry. Key mind.nodeExpiry, a Go
+	// duration string ("24h").
+	DefaultMindNodeExpiry time.Duration = 24 * time.Hour
 	// DefaultBatmanMulticastForceflood controls batman-adv's multicast mode
 	// through the bat0 `multicast_mode` UCI option, which the kernel defines
 	// as the negation of forceflood: true writes multicast_mode=0 and every
@@ -228,7 +242,8 @@ type Config struct {
 	OpenMANETFrontendTLSHostPort              string
 	CommsNanoPTTDeviceName                    string
 	AlfredMode                                string
-	AlfredBatInterface                        string
+	BatmanInterface                           string
+	MindInterface                             string
 	OpenMANETFrontendTLSCertFile              string
 	MeshNetInterface                          string
 	CommsNanoPTTDevicePath                    string
@@ -256,6 +271,7 @@ type Config struct {
 	CommsAudioAGCControl                      string
 	onChangeCallbacks                         []func(*Config)
 	AlfredNodeExpiry                          time.Duration
+	MindNodeExpiry                            time.Duration
 	BLOSStatusWorkerInterval                  int
 	MeshTopologyDeltaSampleInterval           int
 	MeshTopologyMaxDeltaSamples               int
@@ -289,6 +305,7 @@ type Config struct {
 	CommsAudioAGCSet                          bool
 	CommsLinkAlertsNoPeersBlock               bool
 	CommsLinkAlertsRestoredTone               bool
+	MindEnable                                bool
 	CommsLinkAlertsRestoredAfter              time.Duration
 	CommsLinkAlertsPeerTimeout                time.Duration
 	ResetDBOnStart                            bool
@@ -419,11 +436,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 		c.AlfredMode = DefaultAlfredMode
 	}
 
-	if val := c.v.GetString("alfred.batInterface"); val != "" {
-		c.AlfredBatInterface = val
-	} else {
-		c.AlfredBatInterface = DefaultAlfredBatInterface
-	}
+	c.BatmanInterface = batmanInterface(c.v)
 
 	if val := c.v.GetString("alfred.socketPath"); val != "" {
 		c.AlfredSocketPath = val
@@ -469,6 +482,21 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	}
 
 	c.AlfredNodeExpiry = parseDurationOrDefault(c.v.GetString("alfred.nodeExpiry"), DefaultAlfredNodeExpiry)
+
+	// Load MIND configuration
+	if c.v.IsSet("mind.enable") {
+		c.MindEnable = c.v.GetBool("mind.enable")
+	} else {
+		c.MindEnable = DefaultMindEnable
+	}
+
+	if val := c.v.GetString("mind.interface"); val != "" {
+		c.MindInterface = val
+	} else {
+		c.MindInterface = DefaultMindInterface
+	}
+
+	c.MindNodeExpiry = parseDurationOrDefault(c.v.GetString("mind.nodeExpiry"), DefaultMindNodeExpiry)
 
 	// Load comms configuration
 	if c.v.IsSet("comms.enable") {
@@ -959,12 +987,13 @@ func (c *Config) GetAlfredMode() string {
 	return c.AlfredMode
 }
 
-// GetAlfredBatInterface returns the batman-adv interface name for Alfred.
-func (c *Config) GetAlfredBatInterface() string {
+// GetBatmanInterface returns the batman-adv soft interface name (key
+// batman.interface, falling back to alfred.batInterface, then bat0).
+func (c *Config) GetBatmanInterface() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.AlfredBatInterface
+	return c.BatmanInterface
 }
 
 // GetAlfredSocketPath returns the Alfred socket path.
@@ -1025,6 +1054,31 @@ func (c *Config) GetAlfredDataTypeMeshNeighbors() bool {
 	defer c.mu.RUnlock()
 
 	return c.AlfredDataTypeMeshNeighbors
+}
+
+// GetMindEnable returns whether MIND runs.
+func (c *Config) GetMindEnable() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.MindEnable
+}
+
+// GetMindInterface returns the interface MIND's packet socket binds.
+func (c *Config) GetMindInterface() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.MindInterface
+}
+
+// GetMindNodeExpiry returns how long a silent peer stays in mesh_nodes
+// when MIND fills it. Zero disables expiry.
+func (c *Config) GetMindNodeExpiry() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.MindNodeExpiry
 }
 
 // GetAlfredNodeExpiry returns how long a silent peer stays in mesh_nodes
@@ -1645,6 +1699,21 @@ func (c *Config) GetTerminalShell() string {
 // the value is empty, unparsable, or negative. "0" is an explicit,
 // accepted zero. The config package has no logger, so a bad value is
 // defaulted silently; the config tests pin that.
+// batmanInterface resolves batman.interface. alfred.batInterface is an
+// alias kept for configs written before the key moved: it applies only
+// when batman.interface is unset or empty.
+func batmanInterface(v *viper.Viper) string {
+	if val := v.GetString("batman.interface"); val != "" {
+		return val
+	}
+
+	if val := v.GetString("alfred.batInterface"); val != "" {
+		return val
+	}
+
+	return DefaultBatmanInterface
+}
+
 func parseDurationOrDefault(raw string, def time.Duration) time.Duration {
 	if raw == "" {
 		return def

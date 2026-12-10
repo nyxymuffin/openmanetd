@@ -34,7 +34,6 @@ type ManagementConfig struct {
 	uciDHCPConfig                           *network.UCIDHCPConfigReader
 	uciNetworkConfig                        *network.UCINetworkConfigReader
 	boardConfigInfo                         *board.Board
-	WirelessConfig                          *WirelessConfig
 	alfredClient                            *alfred.Client
 	SocketPath                              string
 	AlfredMode                              string
@@ -51,7 +50,6 @@ type ManagementConfig struct {
 	PositionDataType           bool
 	AddressReservationDataType bool
 	MeshNeighborsDataType      bool
-	BatmanMulticastForceflood  bool
 	GatewayDataType            bool
 }
 
@@ -59,12 +57,6 @@ func NewManager(cfg ManagementConfig) (*ManagementConfig, error) {
 	boardConfigInfo, err := board.NewBoardConfigInfo()
 	if err != nil {
 		cfg.Log.Error().Err(err).Msg("Failed to load board configuration")
-	}
-
-	// Init nl80211 wirelsss client
-	wirelessConfig, err := NewWirelessConfig()
-	if err != nil {
-		cfg.Log.Error().Err(err).Msg("Failed to load wireless configuration")
 	}
 
 	return &ManagementConfig{
@@ -78,9 +70,7 @@ func NewManager(cfg ManagementConfig) (*ManagementConfig, error) {
 		PositionDataType:           cfg.PositionDataType,
 		AddressReservationDataType: cfg.AddressReservationDataType,
 		MeshNeighborsDataType:      cfg.MeshNeighborsDataType,
-		BatmanMulticastForceflood:  cfg.BatmanMulticastForceflood,
 		NodeExpiry:                 cfg.NodeExpiry,
-		WirelessConfig:             wirelessConfig,
 		DB:                         cfg.DB,
 		GPS:                        cfg.GPS,
 
@@ -96,23 +86,10 @@ func NewManager(cfg ManagementConfig) (*ManagementConfig, error) {
 	}, nil
 }
 
+// Start opens the ALFRED client and starts the enabled ALFRED workers. The
+// device settings (MTU, forceflood, batmesh1) are not ALFRED work and run
+// from DeviceSettings.Apply before this, whatever alfred.enable says.
 func (m *ManagementConfig) Start(ctx context.Context) {
-	if err := m.setTransportInterfaceMTU(); err != nil {
-		m.Log.Error().Err(err).Msg("Failed to set MTU for transport interface")
-	}
-
-	if err := m.configureBatmanForceflood(ctx); err != nil {
-		m.Log.Error().Err(err).Msg("Failed to configure batman-adv multicast forceflood")
-	}
-
-	if err := m.setupBatMesh1Interface(ctx); err != nil {
-		m.Log.Error().Err(err).Msg("Failed to setup batmesh1 interface")
-	}
-
-	if err := m.reconcileBatMesh1Options(ctx); err != nil {
-		m.Log.Error().Err(err).Msg("Failed to reconcile batmesh1 tuning options")
-	}
-
 	client, err := alfred.NewClient(alfred.WithSocketPath(m.SocketPath))
 	if err != nil {
 		m.Log.Fatal().Err(err).Msg("Failed to create Alfred client")

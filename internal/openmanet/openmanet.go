@@ -60,7 +60,7 @@ func Start(staticFS fs.FS) {
 	// the shared cache via the snapshotter's typed accessors.
 	batctlSnapshotter := handlers.NewBatctlSnapshotter(
 		logger.GetLogger("batctl-snapshot"),
-		cfg.GetAlfredBatInterface(),
+		cfg.GetBatmanInterface(),
 		handlers.DefaultBatctlSnapshotInterval,
 	)
 	batctlSnapshotter.Start(ctx)
@@ -107,32 +107,39 @@ func Start(staticFS fs.FS) {
 		}
 	}
 
-	// Initialize and start management module
-	if cfg.GetAlfredEnable() {
-		manager, err = mgmt.NewManager(mgmt.ManagementConfig{
+	// Device settings (transport MTU, batman-adv forceflood, batmesh1) are
+	// not mesh-info work: they apply whatever alfred.enable and mind.enable
+	// say, then the ALFRED workers start only when alfred.enable is set.
+	deviceSettings := mgmt.NewDeviceSettings(
+		logger.GetLogger("mgmt"),
+		cfg.GetBatmanInterface(),
+		cfg.GetBatmanMulticastForceflood(),
+	)
+
+	manager = startManagement(ctx, cfg.GetAlfredEnable(), deviceSettings, func(ctx context.Context) *mgmt.ManagementConfig {
+		alfredManager, newErr := mgmt.NewManager(mgmt.ManagementConfig{
 			Log:                        logger.GetLogger("mgmt"),
 			GPS:                        gps,
 			AlfredMode:                 cfg.GetAlfredMode(),
 			IFace:                      cfg.GetMeshNetInterface(),
-			BatInterface:               cfg.GetAlfredBatInterface(),
+			BatInterface:               cfg.GetBatmanInterface(),
 			SocketPath:                 cfg.GetAlfredSocketPath(),
 			GatewayDataType:            cfg.GetAlfredDataTypeGateway(),
 			NodeDataType:               cfg.GetAlfredDataTypeNode(),
 			PositionDataType:           cfg.GetAlfredDataTypePosition(),
 			AddressReservationDataType: cfg.GetAlfredDataTypeAddressReservation(),
 			MeshNeighborsDataType:      cfg.GetAlfredDataTypeMeshNeighbors(),
-			BatmanMulticastForceflood:  cfg.GetBatmanMulticastForceflood(),
 			NodeExpiry:                 cfg.GetAlfredNodeExpiry(),
 			DB:                         db,
 		})
-		if err != nil {
-			log.Fatal().Err(err).Msg("Failed to initialize management workers")
+		if newErr != nil {
+			log.Fatal().Err(newErr).Msg("Failed to initialize management workers")
 		}
 
-		manager.Start(ctx)
-	} else {
-		log.Info().Msg("Alfred integration disabled; skipping management workers")
-	}
+		alfredManager.Start(ctx)
+
+		return alfredManager
+	}, log)
 
 	// Clear the batman-adv hosts file on startup
 	// to remove any stale entries
@@ -174,8 +181,8 @@ func Start(staticFS fs.FS) {
 
 	// One TTL-bounded wireless cache serves both the API handlers and
 	// the instrumentation snapshotter, so the snapshot adds no netlink
-	// polling of its own. manager is nil when alfred is disabled.
-	wifiProvider := buildWifiProvider(manager)
+	// polling of its own. It is nil when nl80211 init failed.
+	wifiProvider := buildWifiProvider(deviceSettings.WirelessConfig)
 
 	// Wire the instrumentation snapshot registry and conditionally spawn
 	// the periodic worker. The registry is always constructed (cheap) but
@@ -500,25 +507,53 @@ func resolveGOMAXPROCS(cfgVal int, prof board.ExecutionProfile) int {
 	return prof.GOMAXPROCS
 }
 
+// deviceSettingsApplier is the part of mgmt.DeviceSettings startManagement
+// needs.
+type deviceSettingsApplier interface {
+	Apply(ctx context.Context)
+}
+
+// startManagement applies the device settings on every start, then starts
+// the ALFRED workers through startAlfred only when alfredEnabled. It returns
+// the ALFRED manager, or nil when ALFRED is disabled. Before MIND the
+// settings ran inside the ALFRED manager's Start, so alfred.enable=false
+// skipped them.
+func startManagement(
+	ctx context.Context,
+	alfredEnabled bool,
+	settings deviceSettingsApplier,
+	startAlfred func(context.Context) *mgmt.ManagementConfig,
+	log zerolog.Logger,
+) *mgmt.ManagementConfig {
+	settings.Apply(ctx)
+
+	if !alfredEnabled {
+		log.Info().Msg("Alfred integration disabled; skipping management workers")
+
+		return nil
+	}
+
+	return startAlfred(ctx)
+}
+
 // buildWifiProvider constructs the TTL-bounded wireless cache shared by
 // the API handlers, the instrumentation snapshotter, and the netlink
 // interface classifier (interfaceProvider.WifiInterfaces), or returns nil
-// when alfred is disabled (manager is nil) or when mgmt.NewManager
-// tolerated a failed nl80211 init (manager.WirelessConfig is nil, e.g.
-// the family is absent or the driver isn't loaded). NewManager logs
-// and continues in that case rather than failing startup, so wrapping
+// when mgmt.NewDeviceSettings tolerated a failed nl80211 init (its
+// WirelessConfig is nil, e.g. the family is absent or the driver isn't
+// loaded). NewDeviceSettings logs and continues in that case rather than failing startup, so wrapping
 // a nil WirelessConfig here would hand the cache a nil *wifi.Client
 // and panic on the first Refresh; returning nil instead leaves the API
 // and the snapshot with no wifi provider, same as before this cache
 // existed. Building the cache once here and handing the same pointer
 // to both consumers means the snapshot adds no netlink polling of its
 // own.
-func buildWifiProvider(manager *mgmt.ManagementConfig) *handlers.CachedWirelessProvider {
-	if manager == nil || manager.WirelessConfig == nil {
+func buildWifiProvider(wirelessConfig *mgmt.WirelessConfig) *handlers.CachedWirelessProvider {
+	if wirelessConfig == nil {
 		return nil
 	}
 
-	return handlers.NewCachedWirelessProvider(manager.WirelessConfig, handlers.DefaultWirelessCacheTTL)
+	return handlers.NewCachedWirelessProvider(wirelessConfig, handlers.DefaultWirelessCacheTTL)
 }
 
 // startMeshNeighborsSnapshotter constructs and starts the

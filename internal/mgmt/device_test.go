@@ -336,8 +336,16 @@ func makeIwinfoWithHardware(device, hardwareName string) *fakeIwinfo {
 
 // ── helper ───────────────────────────────────────────────────────────────────
 
-// newTestManagementConfig returns a minimal ManagementConfig suitable for unit
+// newTestDeviceSettings returns a minimal DeviceSettings suitable for unit
 // tests. The logger is discarded so tests stay silent.
+func newTestDeviceSettings() *DeviceSettings {
+	return &DeviceSettings{
+		Log: zerolog.Nop(),
+	}
+}
+
+// newTestManagementConfig returns a minimal ManagementConfig suitable for
+// unit tests of the ALFRED workers. The logger is discarded.
 func newTestManagementConfig() *ManagementConfig {
 	return &ManagementConfig{
 		Log: zerolog.Nop(),
@@ -347,10 +355,10 @@ func newTestManagementConfig() *ManagementConfig {
 // ── tests ────────────────────────────────────────────────────────────────────
 
 func TestSetTransportInterfaceMTU_NilWirelessConfigReturnsError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.WirelessConfig = nil
 
-	// NewManager keeps running when nl80211 init fails; Start must not
+	// NewDeviceSettings keeps running when nl80211 init fails; Apply must not
 	// dereference the nil client on the way to the MTU pass.
 	err := m.setTransportInterfaceMTU()
 	if err == nil {
@@ -359,7 +367,7 @@ func TestSetTransportInterfaceMTU_NilWirelessConfigReturnsError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_AlreadyConfigured(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("1")
 
@@ -378,7 +386,7 @@ func TestSetupBatMesh1Interface_AlreadyConfigured(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_OpenMANETCheckError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	// Seed an invalid value to cause a parse error inside IsBatMesh1ConfiguredWithReader.
 	_ = openmanet.AddSection("openmanetd", "config", "openmanet")
@@ -398,7 +406,7 @@ func TestSetupBatMesh1Interface_OpenMANETCheckError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_IwinfoError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -416,7 +424,7 @@ func TestSetupBatMesh1Interface_IwinfoError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_WirelessStatusError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -430,7 +438,7 @@ func TestSetupBatMesh1Interface_WirelessStatusError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_DeviceSectionsError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -447,7 +455,7 @@ func TestSetupBatMesh1Interface_DeviceSectionsError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_HardwareMatch_MT7915(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -468,7 +476,7 @@ func TestSetupBatMesh1Interface_HardwareMatch_MT7915(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_HardwareMatch_MT7916(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -489,7 +497,7 @@ func TestSetupBatMesh1Interface_HardwareMatch_MT7916(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_NoMeshIface(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -512,7 +520,7 @@ func TestSetupBatMesh1Interface_NoMeshIface(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_IfaceSectionsError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -531,7 +539,7 @@ func TestSetupBatMesh1Interface_IfaceSectionsError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_No2gDevice(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -553,7 +561,7 @@ func TestSetupBatMesh1Interface_No2gDevice(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_Success(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -652,7 +660,7 @@ func TestSetupBatMesh1Interface_Success(t *testing.T) {
 // otherwise survive the rewrite and the daemon would mark batmesh1 as
 // configured over a permanently-disabled link.
 func TestSetupBatMesh1Interface_ClearsStaleDisabledOnLinkSection(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -679,7 +687,7 @@ func TestSetupBatMesh1Interface_ClearsStaleDisabledOnLinkSection(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_doesNotTouchUnrelated2gRadio(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -714,7 +722,7 @@ func TestSetupBatMesh1Interface_doesNotTouchUnrelated2gRadio(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_MultipleSupportedRadiosIsSafeNoOp(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -737,7 +745,7 @@ func TestSetupBatMesh1Interface_MultipleSupportedRadiosIsSafeNoOp(t *testing.T) 
 }
 
 func TestSetupBatMesh1Interface_SetIfaceError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -759,7 +767,7 @@ func TestSetupBatMesh1Interface_SetIfaceError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_SetDeviceError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -785,7 +793,7 @@ func TestSetupBatMesh1Interface_SetDeviceError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_SetConfiguredError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 	openmanet.commitErr = errors.New("openmanet commit failure")
@@ -807,7 +815,7 @@ func TestSetupBatMesh1Interface_SetConfiguredError(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_IdempotentWhenAlreadyConfigured(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("1")
 
@@ -824,7 +832,7 @@ func TestSetupBatMesh1Interface_IdempotentWhenAlreadyConfigured(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_LeavesEnabledAPAlone(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -857,7 +865,7 @@ func TestSetupBatMesh1Interface_LeavesEnabledAPAlone(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_DisabledAPOnRadioGetsLinkAlongside(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -883,7 +891,7 @@ func TestSetupBatMesh1Interface_DisabledAPOnRadioGetsLinkAlongside(t *testing.T)
 }
 
 func TestSetupBatMesh1Interface_NeverWritesDefaultSection(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -903,7 +911,7 @@ func TestSetupBatMesh1Interface_NeverWritesDefaultSection(t *testing.T) {
 }
 
 func TestSetupBatMesh1Interface_OptionSetMatchesMeshLink(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()
 	openmanet.seedBatMesh1Configured("0")
 
@@ -937,7 +945,7 @@ func TestSetupBatMesh1Interface_OptionSetMatchesMeshLink(t *testing.T) {
 // ── configureBatmanForceflood tests ─────────────────────────────────────────
 
 func TestConfigureBatmanForceflood_Enabled(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.BatInterface = "bat0"
 	m.BatmanMulticastForceflood = true
 
@@ -971,7 +979,7 @@ func TestConfigureBatmanForceflood_Enabled(t *testing.T) {
 }
 
 func TestConfigureBatmanForceflood_Disabled(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.BatInterface = "bat0"
 	m.BatmanMulticastForceflood = false
 
@@ -994,7 +1002,7 @@ func TestConfigureBatmanForceflood_Disabled(t *testing.T) {
 }
 
 func TestConfigureBatmanForceflood_CommitError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.BatInterface = "bat0"
 	m.BatmanMulticastForceflood = true
 
@@ -1014,7 +1022,7 @@ func TestConfigureBatmanForceflood_CommitError(t *testing.T) {
 }
 
 func TestConfigureBatmanForceflood_ReloadError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.BatInterface = "bat0"
 	m.BatmanMulticastForceflood = true
 
@@ -1039,7 +1047,7 @@ func TestConfigureBatmanForceflood_ReloadError(t *testing.T) {
 // write must be a no-op — no UCI commit, no reload_config — so a reboot
 // does not bounce the network stack for a value that is already there.
 func TestConfigureBatmanForceflood_UnchangedSkipsCommitAndReload(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.BatInterface = "bat0"
 	m.BatmanMulticastForceflood = true // maps to multicast_mode "0"
 
@@ -1068,7 +1076,7 @@ func TestConfigureBatmanForceflood_UnchangedSkipsCommitAndReload(t *testing.T) {
 // of D1: when the persisted value differs from the configured one, the
 // daemon rewrites it, commits exactly once, and reloads.
 func TestConfigureBatmanForceflood_ChangedCommitsAndReloads(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	m.BatInterface = "bat0"
 	m.BatmanMulticastForceflood = true // maps to multicast_mode "0"
 
@@ -1144,7 +1152,7 @@ func assertPolicyAbsent(t *testing.T, wireless *fakeWirelessReader, section stri
 }
 
 func TestReconcileBatMesh1Options_AddsMissingAndReloadsOnce(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1169,7 +1177,7 @@ func TestReconcileBatMesh1Options_AddsMissingAndReloadsOnce(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_NoOpWhenPresent(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1196,7 +1204,7 @@ func TestReconcileBatMesh1Options_NoOpWhenPresent(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_AddsOnlyMissingAndKeepsOperatorValue(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1225,7 +1233,7 @@ func TestReconcileBatMesh1Options_AddsOnlyMissingAndKeepsOperatorValue(t *testin
 }
 
 func TestReconcileBatMesh1Options_SkipsUnsupportedRadio(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HT20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1246,7 +1254,7 @@ func TestReconcileBatMesh1Options_SkipsUnsupportedRadio(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_IgnoresPrimaryLinkAndAPs(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio4", "s1g", "42", "")
 	wireless.seedMeshIface("default_radio4", "radio4", "halowmesh", "secret")
@@ -1273,7 +1281,7 @@ func TestReconcileBatMesh1Options_IgnoresPrimaryLinkAndAPs(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_SkipsDisabledSection(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE40")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1299,7 +1307,7 @@ func TestReconcileBatMesh1Options_SkipsDisabledSection(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_SetTypeError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1318,7 +1326,7 @@ func TestReconcileBatMesh1Options_SetTypeError(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_ReloadError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1337,7 +1345,7 @@ func TestReconcileBatMesh1Options_ReloadError(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_IfaceSectionsError(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := &sectionErrorReader{ConfigReader: newFakeWirelessReader(), sectionType: "wifi-iface", err: errors.New("uci read failed")}
 	reload := &reloadRecorder{}
 
@@ -1349,7 +1357,7 @@ func TestReconcileBatMesh1Options_IfaceSectionsError(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_WirelessStatusError_SkipsThisStart(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1371,7 +1379,7 @@ func TestReconcileBatMesh1Options_WirelessStatusError_SkipsThisStart(t *testing.
 }
 
 func TestReconcileBatMesh1Options_IwinfoError_SkipsThisStart(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")
@@ -1393,7 +1401,7 @@ func TestReconcileBatMesh1Options_IwinfoError_SkipsThisStart(t *testing.T) {
 }
 
 func TestReconcileBatMesh1Options_SkipsUnresolvedHardware(t *testing.T) {
-	m := newTestManagementConfig()
+	m := newTestDeviceSettings()
 	wireless := newFakeWirelessReader()
 	wireless.seedWifiDevice("radio1", "2g", "8", "HE20")
 	wireless.seedBatMesh1Iface("batmesh1_radio1", "radio1")

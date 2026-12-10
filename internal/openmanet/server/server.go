@@ -220,7 +220,7 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		OrigProvider:      cfg.MeshOrigProvider,
 		NeighborsProvider: cfg.MeshNeighborsProvider,
 		DeltaTracker:      cfg.MeshDeltaTracker,
-		BatInterface:      cfg.Cfg.GetAlfredBatInterface(),
+		BatInterface:      cfg.Cfg.GetBatmanInterface(),
 		StatusSvc:         statusSvc,
 		NodeSvc:           nodeSvc,
 		MeshSvc:           meshSvc,

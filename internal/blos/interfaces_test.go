@@ -274,7 +274,7 @@ func (*runningTailscaleClient) EditPrefs(_ context.Context, _ *ipn.MaskedPrefs) 
 // the reboot.
 func TestBLOS_ConfigureInterfaces_ReturnsAfterReboot(t *testing.T) {
 	v := viper.New()
-	v.Set("alfred.batInterface", "bat0")
+	v.Set("batman.interface", "bat0")
 
 	cfg := config.NewWithoutWatch(v)
 

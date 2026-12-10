@@ -26,11 +26,11 @@ const (
 // the error is logged and the process continues with the remaining interfaces.
 // A successful MTU update is also logged at the Info level.
 //
-// Returns an error if WirelessConfig is nil (NewManager tolerated a failed
+// Returns an error if WirelessConfig is nil (NewDeviceSettings tolerated a failed
 // nl80211 init) or if the mesh interfaces cannot be retrieved from
 // WirelessConfig, otherwise returns nil even if individual interface MTU
 // updates fail.
-func (m *ManagementConfig) setTransportInterfaceMTU() error {
+func (m *DeviceSettings) setTransportInterfaceMTU() error {
 	if m.WirelessConfig == nil {
 		return errors.New("wireless config unavailable (nl80211 init failed); skipping transport MTU pass")
 	}
@@ -78,13 +78,13 @@ func (m *ManagementConfig) setTransportInterfaceMTU() error {
 }
 
 // setEthernetInterfaceMTU sets the MTU (Maximum Transmission Unit) for the
-// primary and secondary Ethernet interfaces defined in the ManagementConfig.
+// primary and secondary Ethernet interfaces.
 // It attempts to set the MTU for both DefaultEthernetInterfaceName and
 // DefaultSecondaryEthernetInterfaceName to defaultEthernetInterfaceMTU. If setting
 // the MTU for an interface fails, the error is logged and the process continues
 // with the remaining interface. A successful MTU update is also logged at the
 // Info level.
-func (m *ManagementConfig) setEthernetInterfaceMTU() {
+func (m *DeviceSettings) setEthernetInterfaceMTU() {
 	ethernetInterfaces := []string{network.DefaultEthernetInterfaceName, network.DefaultSecondaryEthernetInterfaceName}
 
 	for _, ifaceName := range ethernetInterfaces {
@@ -108,7 +108,7 @@ func (m *ManagementConfig) setEthernetInterfaceMTU() {
 // setupBatMesh1Interface configures a new 2.4 GHz batman-adv batmesh1 wireless
 // interface if it has not already been configured. It creates concrete UCI and
 // iwinfo dependencies and delegates to setupBatMesh1InterfaceWithDeps.
-func (m *ManagementConfig) setupBatMesh1Interface(ctx context.Context) error {
+func (m *DeviceSettings) setupBatMesh1Interface(ctx context.Context) error {
 	return m.setupBatMesh1InterfaceWithDeps(
 		ctx,
 		m.uciOpenMANETConfig,
@@ -136,7 +136,7 @@ func (m *ManagementConfig) setupBatMesh1Interface(ctx context.Context) error {
 //     section can never collide with the AP section on the same radio.
 //  6. Updates the matched 2g radio with the secondary-link channel and
 //     width, then marks batmesh1 as configured.
-func (m *ManagementConfig) setupBatMesh1InterfaceWithDeps(
+func (m *DeviceSettings) setupBatMesh1InterfaceWithDeps(
 	ctx context.Context,
 	openmanetReader network.OpenMANETConfigReader,
 	wirelessReader network.ConfigReader,
@@ -312,7 +312,7 @@ func radioHostsEnabledAP(radio string, reader network.ConfigReader) bool {
 // or wireless-status lookup failure is logged at Warn and skips the pass
 // for this start, matching the settings handler and the boot fallback;
 // UCI read/write and reload failures are returned.
-func (m *ManagementConfig) reconcileBatMesh1Options(ctx context.Context) error {
+func (m *DeviceSettings) reconcileBatMesh1Options(ctx context.Context) error {
 	return m.reconcileBatMesh1OptionsWithDeps(
 		ctx,
 		network.NewUCIWirelessConfigReader(),
@@ -326,7 +326,7 @@ func (m *ManagementConfig) reconcileBatMesh1Options(ctx context.Context) error {
 // reconcileBatMesh1Options. Hardware lookups run lazily, only once a
 // batmesh1 mesh section is found, so nodes without a secondary link pay
 // no iwinfo/ubus round trip.
-func (m *ManagementConfig) reconcileBatMesh1OptionsWithDeps(
+func (m *DeviceSettings) reconcileBatMesh1OptionsWithDeps(
 	ctx context.Context,
 	wirelessReader network.ConfigReader,
 	iwinfoProvider iwinfo.IwinfoProvider,
@@ -447,7 +447,7 @@ func resolveRadioHardware(
 // network reload applies the change. The write is change-only: when bat0
 // already carries the wanted value nothing is committed and no reload is
 // issued.
-func (m *ManagementConfig) configureBatmanForceflood(ctx context.Context) error {
+func (m *DeviceSettings) configureBatmanForceflood(ctx context.Context) error {
 	return m.configureBatmanForcefloodWithDeps(
 		ctx,
 		network.NewUCINetworkConfigReader(),
@@ -458,7 +458,7 @@ func (m *ManagementConfig) configureBatmanForceflood(ctx context.Context) error 
 // configureBatmanForcefloodWithDeps is the testable implementation.
 // Dependencies are injected so the function can be unit-tested without a
 // real OpenWrt environment.
-func (m *ManagementConfig) configureBatmanForcefloodWithDeps(
+func (m *DeviceSettings) configureBatmanForcefloodWithDeps(
 	ctx context.Context,
 	reader network.ConfigReader,
 	reloadFn func(context.Context) error,
