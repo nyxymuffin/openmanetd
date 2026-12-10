@@ -662,7 +662,22 @@ func TestHalfDuplexDecayLoop_KeepsCacheWhileGateActive(t *testing.T) {
 func TestReceiveLoop_StampsLastRemoteRx(t *testing.T) {
 	cfg := &CommsConfig{Log: zerolog.Nop(), Loopback: true}
 
-	raw := makeRTPBytes(t, 0)
+	w := &mockWriter{}
+
+	sess, err := rtp.NewSession(0x1234, w, &mockWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = sess.Close() })
+
+	sess.SetSourceRID(1001)
+
+	if err = sess.Send([]byte{0xAA, 0xBB}, nil); err != nil || len(w.Packets) == 0 {
+		t.Fatalf("send: %v", err)
+	}
+
+	raw := w.Packets[0]
 	reader := newMockReader(mockPacket{data: raw, src: netip.MustParseAddrPort("1.2.3.4:5004")})
 	pc := &PortChannel{
 		cfg:      McastPortConfig{Send: true, Receive: true},
@@ -700,6 +715,10 @@ func TestReceiveLoop_StampsLastRemoteRx(t *testing.T) {
 
 	if pc.RxGate.LastUnixNano() == 0 {
 		t.Error("expected rxGate to be marked after receiving a remote packet")
+	}
+
+	if got := pc.heardRID.Load(); got != 1001 {
+		t.Errorf("heard radio ID: got %d, want 1001", got)
 	}
 }
 
@@ -1020,6 +1039,7 @@ func TestWebPlayoutLoop_ForwardsRawOpus(t *testing.T) {
 	})
 	rt.WebBridge = bridge
 	bridge.AddConsumer() // this test reads RxFrames directly
+	pc.heardRID.Store(1001)
 
 	jb := rtp.NewJitterBuffer(1, 16)
 	jb.Push(0, []byte{0xAA, 0xBB, 0xCC})
@@ -1034,6 +1054,10 @@ func TestWebPlayoutLoop_ForwardsRawOpus(t *testing.T) {
 	case frame := <-bridge.RxFrames():
 		if d := frame.Data(); len(d) != 3 || d[0] != 0xAA || d[1] != 0xBB || d[2] != 0xCC {
 			t.Errorf("unexpected frame data: %v", d)
+		}
+
+		if rid := frame.RadioID(); rid != 1001 {
+			t.Errorf("frame radio ID: got %d, want 1001", rid)
 		}
 
 		frame.Release()

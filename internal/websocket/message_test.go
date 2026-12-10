@@ -11,6 +11,7 @@ func TestEncodeDecodeAudioRX(t *testing.T) {
 		SSRC:    0x12345678,
 		Seq:     0x0A0B,
 		SrcIP:   [4]byte{192, 168, 1, 42},
+		RadioID: 16777215,
 		Payload: []byte{0xDE, 0xAD, 0xBE, 0xEF},
 	}
 
@@ -44,6 +45,10 @@ func TestEncodeDecodeAudioRX(t *testing.T) {
 
 	if decoded.SrcIP != original.SrcIP {
 		t.Errorf("SrcIP = %v, want %v", decoded.SrcIP, original.SrcIP)
+	}
+
+	if decoded.RadioID != original.RadioID {
+		t.Errorf("RadioID = %d, want %d", decoded.RadioID, original.RadioID)
 	}
 
 	if !bytes.Equal(decoded.Payload, original.Payload) {

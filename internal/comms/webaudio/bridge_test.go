@@ -71,7 +71,7 @@ func TestBridge_PushRxFrame_Delivered(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
 	data := []byte{0xCA, 0xFE}
-	bridge.PushRxFrame(1, data)
+	bridge.PushRxFrame(1, data, 0)
 
 	select {
 	case got := <-bridge.RxFrames():
@@ -86,20 +86,27 @@ func TestBridge_PushRxFrame_Delivered(t *testing.T) {
 }
 
 // TestBridge_PushRxFrame_CarriesChannel pins the talk group identity
-// contract: the channel byte handed to PushRxFrame must ride the frame to
+// contract: the channel byte and radio ID handed to PushRxFrame ride the frame to
 // the consumer so the RPC layer can tell the browser which talk group the
 // audio belongs to. The zero Frame reports channel 0 (unknown).
 func TestBridge_PushRxFrame_CarriesChannel(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
-	bridge.PushRxFrame(2, []byte{0xCA})
-	bridge.PushRxFrame(5, []byte{0xFE})
+	bridge.PushRxFrame(2, []byte{0xCA}, 0)
+	bridge.PushRxFrame(5, []byte{0xFE}, 1001)
 
-	for _, want := range []byte{2, 5} {
+	for _, want := range []struct {
+		ch  byte
+		rid uint32
+	}{{2, 0}, {5, 1001}} {
 		select {
 		case got := <-bridge.RxFrames():
-			if ch := got.Channel(); ch != want {
-				t.Errorf("frame channel: got %d, want %d", ch, want)
+			if ch := got.Channel(); ch != want.ch {
+				t.Errorf("frame channel: got %d, want %d", ch, want.ch)
+			}
+
+			if rid := got.RadioID(); rid != want.rid {
+				t.Errorf("frame radio ID: got %d, want %d", rid, want.rid)
 			}
 
 			got.Release()
@@ -122,7 +129,7 @@ func TestBridge_PushRxFrame_CopiesPayload(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
 	data := []byte{0x11, 0x22}
-	bridge.PushRxFrame(1, data)
+	bridge.PushRxFrame(1, data, 0)
 
 	// Caller reuses its buffer immediately.
 	data[0] = 0xEE
@@ -141,14 +148,14 @@ func TestBridge_PushRxFrame_DropsOnFull(t *testing.T) {
 
 	// Fill the channel.
 	for range cap(bridge.rxFrames) {
-		bridge.PushRxFrame(1, []byte{0x00})
+		bridge.PushRxFrame(1, []byte{0x00}, 0)
 	}
 
 	// This push must not block.
 	done := make(chan struct{})
 
 	go func() {
-		bridge.PushRxFrame(1, []byte{0xFF})
+		bridge.PushRxFrame(1, []byte{0xFF}, 0)
 		close(done)
 	}()
 
@@ -167,7 +174,7 @@ func TestBridge_PushRxFrame_DropsOnFull(t *testing.T) {
 func TestBridge_PushRxFrame_OversizedCountsBoth(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
-	bridge.PushRxFrame(1, make([]byte, maxFrameBytes+1))
+	bridge.PushRxFrame(1, make([]byte, maxFrameBytes+1), 0)
 
 	if got := bridge.RxPushIn.Load(); got != 1 {
 		t.Errorf("RxPushIn: got %d, want 1 (every invocation counts)", got)
@@ -207,7 +214,7 @@ func TestBridge_PushRxFrame_DropsOldestOnFull(t *testing.T) {
 
 	// Frames 0..depth fill the channel and then force one eviction.
 	for i := range depth + 1 {
-		bridge.PushRxFrame(1, []byte{byte(i)})
+		bridge.PushRxFrame(1, []byte{byte(i)}, 0)
 	}
 
 	if got := bridge.RxPushDrop.Load(); got != 1 {
@@ -237,8 +244,8 @@ func TestBridge_AddConsumer_FlushesStaleFrames(t *testing.T) {
 	bridge := NewBridge(zerolog.Nop(), func(_ []byte) {})
 
 	bridge.AddConsumer()
-	bridge.PushRxFrame(1, []byte{0x01})
-	bridge.PushRxFrame(1, []byte{0x02})
+	bridge.PushRxFrame(1, []byte{0x01}, 0)
+	bridge.PushRxFrame(1, []byte{0x02}, 0)
 	bridge.RemoveConsumer() // consumer detached with frames still queued
 
 	bridge.AddConsumer() // hours later, a new browser attaches
@@ -251,7 +258,7 @@ func TestBridge_AddConsumer_FlushesStaleFrames(t *testing.T) {
 
 	// A second consumer attaching while the first is still active must NOT
 	// flush frames the active consumer is about to read.
-	bridge.PushRxFrame(1, []byte{0x03})
+	bridge.PushRxFrame(1, []byte{0x03}, 0)
 	bridge.AddConsumer()
 
 	select {
@@ -274,12 +281,12 @@ func TestBridge_PushRxFrame_ZeroAlloc(t *testing.T) {
 	data := make([]byte, codec.IMBEFrameBytes)
 
 	// Warm the pool.
-	bridge.PushRxFrame(1, data)
+	bridge.PushRxFrame(1, data, 0)
 	f := <-bridge.RxFrames()
 	f.Release()
 
 	allocs := testing.AllocsPerRun(100, func() {
-		bridge.PushRxFrame(1, data)
+		bridge.PushRxFrame(1, data, 0)
 
 		got := <-bridge.RxFrames()
 		got.Release()
@@ -299,11 +306,11 @@ func TestBridge_PushRxFrame_DropRecyclesBuffer(t *testing.T) {
 	data := make([]byte, codec.IMBEFrameBytes)
 
 	for range cap(bridge.rxFrames) {
-		bridge.PushRxFrame(1, data)
+		bridge.PushRxFrame(1, data, 0)
 	}
 
 	allocs := testing.AllocsPerRun(100, func() {
-		bridge.PushRxFrame(1, data)
+		bridge.PushRxFrame(1, data, 0)
 	})
 
 	if allocs != 0 {

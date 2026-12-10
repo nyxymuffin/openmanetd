@@ -531,6 +531,12 @@ sends then carries it in RFC 8285 one-byte header extension ID
 `rtp.RIDExtensionID` (2), 3 bytes big-endian. Nodes that do not know the
 extension ignore it.
 
+Web mode passes the talker's radio ID to the browser: `StreamAudioRx`
+frames carry `radio_id`, and the websocket RX frame carries it in bytes
+12–15, after the source IP. The Comms page shows it beside the receiving
+channel. It is the port's latest radio ID, so when talkers change it can
+lead the buffered audio by a few frames.
+
 ### DVM FNE gateway
 
 One node per mesh can set `comms.fne.enable` to bridge mapped talk groups

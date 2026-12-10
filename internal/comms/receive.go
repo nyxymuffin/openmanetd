@@ -297,6 +297,8 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 			continue
 		}
 
+		pc.heardRID.Store(rtp.SourceRID(&pkt))
+
 		// Pass the pion payload directly to the jitter buffer; push()
 		// performs its own defensive copy so a separate copy here is
 		// unnecessary — the receive buffer (buf) is reused on the next
@@ -521,7 +523,7 @@ func (cfg *CommsConfig) webPlayoutLoop(ctx context.Context, pc *PortChannel, jit
 			// PushRxFrame copies into a bridge-pooled buffer, so the
 			// jitter payload can be released immediately — the whole
 			// hand-off is allocation-free.
-			rt.WebBridge.PushRxFrame(webChannel, payload)
+			rt.WebBridge.PushRxFrame(webChannel, payload, pc.heardRID.Load())
 			jitter.ReleasePayload(payload)
 		}
 	}

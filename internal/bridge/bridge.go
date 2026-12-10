@@ -444,13 +444,14 @@ func (b *Bridge) receiveAudioRX(ctx context.Context) error {
 				Msg("audio RX progress")
 		}
 
-		// The WS binary protocol adds channel/SSRC/srcIP. The channel is
-		// the talkgroup the daemon received the frame on — the hub uses
-		// it to honor per-channel RX toggles and the UI uses it to
-		// attribute RX activity. SSRC/srcIP are not in the protobuf and
-		// remain zero.
+		// The WS binary protocol adds channel/SSRC/srcIP/radio ID. The
+		// channel is the talkgroup the daemon received the frame on — the
+		// hub uses it to honor per-channel RX toggles and the UI uses it
+		// to attribute RX activity, as it does the radio ID. SSRC/srcIP
+		// are not in the protobuf and remain zero.
 		msg := websocket.AudioRXMessage{
 			Channel: wsChannel(frame.Talkgroup),
+			RadioID: frame.RadioId,
 			Seq:     uint16(frame.Sequence),
 			Payload: frame.OpusData, // proto field name predates IMBE
 		}

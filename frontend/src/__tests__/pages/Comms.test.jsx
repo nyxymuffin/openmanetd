@@ -699,3 +699,26 @@ describe('TestCommsLeaveWhileKeyed', () => {
     expect(ws.disconnect).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('TestCommsRxRadioId', () => {
+  it("shows the talker's radio ID next to the receiving channel", async () => {
+    renderCommsPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Start listening' }));
+    await screen.findByText(/AUDIO ON/i);
+    const { onPcm } = audio.initAudio.mock.calls.at(-1)[1];
+
+    act(() => {
+      cb().rxAudio(2, '10.0.1.5', new Uint8Array(11), 1001);
+      onPcm(new Float32Array(160), 2, '10.0.1.5');
+    });
+    const tag = () => document.querySelector('.rx-wave-src')?.textContent ?? '';
+    expect(tag()).toMatch(/· RID 1001$/);
+
+    act(() => {
+      cb().rxAudio(3, '10.0.1.6', new Uint8Array(11), 0);
+      onPcm(new Float32Array(160), 3, '10.0.1.6');
+    });
+    expect(tag()).not.toMatch(/RID/);
+    expect(tag()).not.toBe('');
+  });
+});

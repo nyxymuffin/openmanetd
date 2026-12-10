@@ -15,7 +15,8 @@
 //   Bytes 2-5: SSRC (4 bytes, not used by the UI but forwarded by the backend)
 //   Bytes 6-7: sequence number (2 bytes, big-endian)
 //   Bytes 8-11: source IP address (4 bytes, one per octet)
-//   Bytes 12+: IMBE audio payload (one 11-byte codeword)
+//   Bytes 12-15: talker's P25 radio ID (big-endian, 0 = unknown)
+//   Bytes 16+: IMBE audio payload (one 11-byte codeword)
 //
 // Client->server messages are simpler:
 //   TX_AUDIO:  [0x02][11-byte IMBE codeword]
@@ -39,7 +40,7 @@ let pttPress = 0;
 // Using a callback pattern rather than events keeps the API simple and avoids
 // the need for an EventEmitter polyfill.
 let onStatusChange = null; // (status: 'connected'|'connecting'|'disconnected') => void
-let onRxAudio = null;      // (ch, srcIP, audioData) => void
+let onRxAudio = null;      // (ch, srcIP, audioData, radioId) => void
 let onError = null;        // (msg) => void
 let onLog = null;          // (msg, cls) => void
 let onLinkCue = null;      // (cue) => void
@@ -109,16 +110,16 @@ export function connect() {
     const v = new Uint8Array(evt.data);
 
     // Parse RX_AUDIO messages.
-    // Layout: [0x01][ch][ssrc(4)][seq(2)][srcIP(4)][imbe...]
-    // Minimum length: 1 + 1 + 4 + 2 + 4 + 1 = 13 bytes (at least 1 payload byte)
-    if (v[0] === MSG_TYPE.RX_AUDIO && v.length > 12) {
+    // Layout: [0x01][ch][ssrc(4)][seq(2)][srcIP(4)][radioId(4)][imbe...]
+    // Minimum length: 16-byte header + at least 1 payload byte.
+    if (v[0] === MSG_TYPE.RX_AUDIO && v.length > 16) {
       const ch = v[1];
       // Extract source IP from bytes 8-11 as a dotted-quad string.
       const srcIP = `${v[8]}.${v[9]}.${v[10]}.${v[11]}`;
-      // Audio payload starts at byte 12.
-      const audioData = v.slice(12);
+      const radioId = new DataView(evt.data).getUint32(12);
+      const audioData = v.slice(16);
 
-      if (onRxAudio) onRxAudio(ch, srcIP, audioData);
+      if (onRxAudio) onRxAudio(ch, srcIP, audioData, radioId);
     } else if (v[0] === MSG_TYPE.LINK_CUE && v.length >= 2) {
       // [0x0B][cue][press?]: mesh link alert, see LINK_CUE in constants.js.
       const stale = v[1] === LINK_CUE.NO_PEERS && v.length >= 3 && v[2] !== pttPress;

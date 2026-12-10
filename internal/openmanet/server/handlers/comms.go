@@ -503,6 +503,7 @@ func (c *CommsService) StreamAudioRx(ctx context.Context, _ *commsv1.StreamAudio
 				OpusData:  frame.Data(),
 				Sequence:  seq,
 				Talkgroup: int32(frame.Channel()),
+				RadioId:   frame.RadioID(),
 			})
 
 			frame.Release()

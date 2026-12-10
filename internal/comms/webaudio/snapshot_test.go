@@ -23,9 +23,9 @@ func TestBridge_Snapshot_ReadsCounters(t *testing.T) {
 	t.Parallel()
 
 	b := webaudio.NewBridge(zerolog.Nop(), nil)
-	b.PushRxFrame(1, []byte{0x01})
-	b.PushRxFrame(1, []byte{0x02})
-	b.PushRxFrame(1, []byte{0x03})
+	b.PushRxFrame(1, []byte{0x01}, 0)
+	b.PushRxFrame(1, []byte{0x02}, 0)
+	b.PushRxFrame(1, []byte{0x03}, 0)
 
 	var dst webaudio.BridgeSnapshot
 
@@ -56,7 +56,7 @@ func TestBridge_Snapshot_ConsumerFields(t *testing.T) {
 
 func TestBridge_Snapshot_ZeroAlloc(t *testing.T) {
 	b := webaudio.NewBridge(zerolog.Nop(), nil)
-	b.PushRxFrame(1, []byte{0x01})
+	b.PushRxFrame(1, []byte{0x01}, 0)
 
 	var dst webaudio.BridgeSnapshot
 

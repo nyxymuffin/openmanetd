@@ -704,7 +704,7 @@ func TestIntegration_StreamAudioRx_CarriesTalkgroup(t *testing.T) {
 			case <-prodCtx.Done():
 				return
 			case <-ticker.C:
-				bridge.PushRxFrame(3, []byte{0xAA, 0xBB})
+				bridge.PushRxFrame(3, []byte{0xAA, 0xBB}, 1001)
 			}
 		}
 	}()
@@ -716,6 +716,7 @@ func TestIntegration_StreamAudioRx_CarriesTalkgroup(t *testing.T) {
 	require.True(t, stream.Receive(), "expected an RX frame, got stream end: %v", stream.Err())
 	msg := stream.Msg()
 	assert.Equal(t, int32(3), msg.GetTalkgroup())
+	assert.Equal(t, uint32(1001), msg.GetRadioId())
 	assert.Equal(t, []byte{0xAA, 0xBB}, msg.GetOpusData())
 }
 

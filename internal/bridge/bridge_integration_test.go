@@ -263,6 +263,7 @@ func (h *streamingCommsHandler) StreamAudioRx(
 				OpusData:  []byte{0xAA, 0xBB},
 				Sequence:  seq,
 				Talkgroup: h.talkgroup,
+				RadioId:   1001,
 			}); err != nil {
 				return err
 			}
@@ -355,6 +356,10 @@ func TestIntegration_AudioRXCarriesTalkgroupChannel(t *testing.T) {
 
 		if got := data[1]; got != 2 {
 			t.Fatalf("WS audio frame channel byte: got %d, want 2 (talkgroup lost in transit)", got)
+		}
+
+		if got, err := ws.DecodeAudioRX(data); err != nil || got.RadioID != 1001 {
+			t.Fatalf("WS audio frame radio ID: got %d (%v), want 1001", got.RadioID, err)
 		}
 
 		return // frame arrived with the right channel byte

@@ -104,6 +104,7 @@ export default function CommsPage() {
   // RX tracking
   const rxLastTimeRef = useRef({});
   const rxLastSourceRef = useRef(null); // { ch, ip, ts } most recent RX
+  const rxRadioIdRef = useRef({});      // { [ch]: talker's radio ID, 0 = unknown }
   const [rxSource, setRxSource] = useState(null);
 
   // RX waveform — buffer + write position are refs so audio frames (~50/s)
@@ -180,7 +181,7 @@ export default function CommsPage() {
 
         rxLastTimeRef.current[ch] = Date.now();
         rxLastSourceRef.current = { ch, ip: srcIP, ts: Date.now() };
-        setRxSource({ ch, ip: srcIP });
+        setRxSource({ ch, ip: srcIP, rid: rxRadioIdRef.current[ch] || 0 });
 
         setReplayAvailable((prev) => (prev[ch] ? prev : { ...prev, [ch]: true }));
 
@@ -303,8 +304,9 @@ export default function CommsPage() {
           });
         }
       },
-      rxAudio: (ch, srcIP, audioData) => {
+      rxAudio: (ch, srcIP, audioData, radioId) => {
         rxLastTimeRef.current[ch] = Date.now();
+        rxRadioIdRef.current[ch] = radioId;
         decodeAndPlay(audioData, ch, srcIP);
       },
       error: (msg) => addLog(msg, 'err'),
@@ -778,7 +780,7 @@ export default function CommsPage() {
     if (!rxSource) return null;
     const label = (channelAliases[rxSource.ch] || '').toUpperCase()
       || `CH ${rxSource.ch}`;
-    return label;
+    return rxSource.rid ? `${label} · RID ${rxSource.rid}` : label;
   }, [rxSource, channelAliases]);
 
   // Expire rxSource if no audio for 2 seconds.

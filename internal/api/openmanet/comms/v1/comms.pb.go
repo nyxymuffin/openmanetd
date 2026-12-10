@@ -243,7 +243,9 @@ type StreamAudioRxResponse struct {
 	// 1-based talk group channel this frame was received on. 0 when the
 	// server predates this field or the receiving port has no talk group
 	// mapping; consumers should treat 0 as channel 1 for compatibility.
-	Talkgroup     int32 `protobuf:"varint,4,opt,name=talkgroup,proto3" json:"talkgroup,omitempty"`
+	Talkgroup int32 `protobuf:"varint,4,opt,name=talkgroup,proto3" json:"talkgroup,omitempty"`
+	// P25 radio ID of the talker; 0 when the sender included none.
+	RadioId       uint32 `protobuf:"varint,5,opt,name=radio_id,json=radioId,proto3" json:"radio_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -302,6 +304,13 @@ func (x *StreamAudioRxResponse) GetCallsign() string {
 func (x *StreamAudioRxResponse) GetTalkgroup() int32 {
 	if x != nil {
 		return x.Talkgroup
+	}
+	return 0
+}
+
+func (x *StreamAudioRxResponse) GetRadioId() uint32 {
+	if x != nil {
+		return x.RadioId
 	}
 	return 0
 }
@@ -660,12 +669,13 @@ const file_openmanet_comms_v1_comms_proto_rawDesc = "" +
 	"\x0eblocked_reason\x18\x02 \x01(\x0e2\".openmanet.comms.v1.PTTBlockReasonR\rblockedReason\"O\n" +
 	"\x14StreamAudioTxRequest\x12\x1b\n" +
 	"\topus_data\x18\x01 \x01(\fR\bopusData\x12\x1a\n" +
-	"\bsequence\x18\x02 \x01(\rR\bsequence\"\x8a\x01\n" +
+	"\bsequence\x18\x02 \x01(\rR\bsequence\"\xa5\x01\n" +
 	"\x15StreamAudioRxResponse\x12\x1b\n" +
 	"\topus_data\x18\x01 \x01(\fR\bopusData\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\rR\bsequence\x12\x1a\n" +
 	"\bcallsign\x18\x03 \x01(\tR\bcallsign\x12\x1c\n" +
-	"\ttalkgroup\x18\x04 \x01(\x05R\ttalkgroup\"@\n" +
+	"\ttalkgroup\x18\x04 \x01(\x05R\ttalkgroup\x12\x19\n" +
+	"\bradio_id\x18\x05 \x01(\rR\aradioId\"@\n" +
 	"\x15StreamAudioTxResponse\x12'\n" +
 	"\x0fframes_received\x18\x01 \x01(\rR\x0eframesReceived\"\x16\n" +
 	"\x14StreamAudioRxRequest\"\xc2\x02\n" +

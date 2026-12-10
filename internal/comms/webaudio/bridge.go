@@ -42,6 +42,7 @@ type Frame struct {
 	b   *Bridge
 	buf *[]byte
 	n   int
+	rid uint32
 	ch  byte
 }
 
@@ -58,6 +59,11 @@ func (f Frame) Data() []byte {
 // on, or 0 when the producing port had no talk group mapping.
 func (f Frame) Channel() byte {
 	return f.ch
+}
+
+// RadioID returns the talker's P25 radio ID, 0 when unknown.
+func (f Frame) RadioID() uint32 {
+	return f.rid
 }
 
 // Release returns the frame's pooled buffer to the bridge. Safe on the
@@ -197,11 +203,13 @@ func (b *Bridge) RxFrames() <-chan Frame {
 }
 
 // PushRxFrame delivers a raw IMBE payload for the web client, tagged with
-// the 1-based talk group channel it was received on (0 = unknown). The
+// the 1-based talk group channel it was received on (0 = unknown) and the
+// talker's radio ID (0 = unknown; the port's latest, so it can lead the
+// buffered audio by a few frames when talkers change). The
 // payload is copied into a pooled buffer, so the caller's slice may be
 // reused the moment the call returns. Non-blocking; if the channel is full
 // the frame is dropped and its buffer recycled.
-func (b *Bridge) PushRxFrame(ch byte, payload []byte) {
+func (b *Bridge) PushRxFrame(ch byte, payload []byte, rid uint32) {
 	if b == nil {
 		return
 	}
@@ -223,7 +231,7 @@ func (b *Bridge) PushRxFrame(ch byte, payload []byte) {
 	bufPtr := b.framePool.Get().(*[]byte) //nolint:forcetypeassert
 	copy((*bufPtr)[:len(payload)], payload)
 
-	f := Frame{b: b, buf: bufPtr, n: len(payload), ch: ch}
+	f := Frame{b: b, buf: bufPtr, n: len(payload), ch: ch, rid: rid}
 
 	select {
 	case b.rxFrames <- f:

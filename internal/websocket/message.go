@@ -7,7 +7,7 @@ import (
 
 // Opcodes for the binary WebSocket protocol.
 const (
-	OpcodeAudioRX  byte = 0x01 // Server→Client: [0x01][ch][ssrc 4B][seq 2B][srcIP 4B][IMBE codeword...]
+	OpcodeAudioRX  byte = 0x01 // Server→Client: [0x01][ch][ssrc 4B][seq 2B][srcIP 4B][radioID 4B][IMBE codeword...]
 	OpcodeAudioTX  byte = 0x02 // Client→Server: [0x02][IMBE codeword...]
 	OpcodeTXToggle byte = 0x03 // Client→Server: [0x03][ch][on/off]
 	OpcodeRXToggle byte = 0x04 // Client→Server: [0x04][ch][on/off]
@@ -34,12 +34,13 @@ func EncodeLinkCue(cue byte, press ...byte) []byte {
 }
 
 // AudioRXHeader is the fixed-size portion of an AudioRX message.
-const AudioRXHeaderSize = 1 + 1 + 4 + 2 + 4 // opcode + ch + ssrc + seq + srcIP = 12
+const AudioRXHeaderSize = 1 + 1 + 4 + 2 + 4 + 4 // opcode + ch + ssrc + seq + srcIP + radioID = 16
 
 // AudioRXMessage represents a decoded audio RX frame from the mesh.
 type AudioRXMessage struct {
 	Payload []byte
 	SSRC    uint32
+	RadioID uint32 // talker's P25 radio ID, 0 when unknown
 	Seq     uint16
 	SrcIP   [4]byte
 	Channel byte
@@ -63,7 +64,8 @@ func DecodeAudioRX(data []byte) (AudioRXMessage, error) {
 	msg.SSRC = binary.BigEndian.Uint32(data[2:6])
 	msg.Seq = binary.BigEndian.Uint16(data[6:8])
 	copy(msg.SrcIP[:], data[8:12])
-	msg.Payload = data[12:]
+	msg.RadioID = binary.BigEndian.Uint32(data[12:16])
+	msg.Payload = data[16:]
 
 	return msg, nil
 }
@@ -76,7 +78,8 @@ func EncodeAudioRX(dst []byte, msg AudioRXMessage) int {
 	binary.BigEndian.PutUint32(dst[2:6], msg.SSRC)
 	binary.BigEndian.PutUint16(dst[6:8], msg.Seq)
 	copy(dst[8:12], msg.SrcIP[:])
-	copy(dst[12:], msg.Payload)
+	binary.BigEndian.PutUint32(dst[12:16], msg.RadioID)
+	copy(dst[16:], msg.Payload)
 
 	return AudioRXHeaderSize + len(msg.Payload)
 }

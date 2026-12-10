@@ -110,7 +110,9 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	RxGate control.HalfDuplexGate
 	// mutedRxAt is the unix nanos of the last peer RTP that arrived while the
 	// port was muted. RxGate skips those; the link check counts both.
-	mutedRxAt         atomic.Int64
+	mutedRxAt atomic.Int64
+	// heardRID is the radio ID of the last admitted voice frame (0 = none).
+	heardRID          atomic.Uint32
 	ConsecutivePLC    int
 	PlaybackUnderruns atomic.Int64
 	RxPkts            atomic.Int64
