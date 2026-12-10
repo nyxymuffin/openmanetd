@@ -1,6 +1,7 @@
 [submodule "proto"]
 	path = proto
-	url = git@github.com:OpenMANET/protobufs.git
+	url = https://github.com/nyxymuffin/protobufs.git
+	branch = snepcomms
 [submodule "internal/alfred"]
 	path = internal/alfred
 	url = git@github.com:OpenMANET/go-alfred.git
