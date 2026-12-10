@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 	"github.com/openmanet/openmanetd/internal/mind"
 )
 
@@ -61,6 +64,7 @@ type followerFixture struct {
 	node  *fakeNode
 	asker *fakeGatewayAsker
 	clock *fakeClock
+	group meshgroup.GroupID // read by Poll on the test goroutine only
 }
 
 func newFollowerFixture(t *testing.T) *followerFixture {
@@ -74,6 +78,7 @@ func newFollowerFixture(t *testing.T) *followerFixture {
 		Route:     x.node.Route,
 		DNS:       x.node.DNS,
 		Clock:     x.clock,
+		Group:     func() meshgroup.GroupID { return x.group },
 		Log:       zerolog.Nop(),
 		Interface: "br-ahwlan",
 	})
@@ -187,6 +192,49 @@ func TestGatewayFollower_groupMismatchMovesOn(t *testing.T) {
 	x.clock.Advance(mind.GatewayPoll)
 	x.poll(t)
 	assert.Equal(t, a, x.asker.Asked()[len(x.asker.Asked())-2])
+}
+
+func TestGatewayFollower_groupChangeForgetsOldScope(t *testing.T) {
+	x := newFollowerFixture(t)
+	a, b := mustMAC(t, gwA), mustMAC(t, gwB)
+
+	// No group: B is marked not-my-group, A answers and is followed.
+	x.asker.Set(b, nil, mind.ErrGroupMismatch)
+	x.asker.Set(a, gwAnswer(1), nil)
+	x.node.SetGateways(makeGateway(gwB, 900, 0, true), makeGateway(gwA, 100, 0, false))
+	x.poll(t)
+	assert.Equal(t, []mind.MAC{b, a}, x.asker.Asked())
+	assert.Equal(t, a, x.f.Status().Gateway)
+
+	// The node joins B's group. A's cached answer and B's mark are from
+	// the old scope: B is asked again this round and followed.
+	x.group = meshgroup.GroupID{0x12, 0x34}
+	x.asker.Set(b, gwAnswer(2), nil)
+	x.clock.Advance(mind.GatewayPoll)
+	x.poll(t)
+
+	assert.Equal(t, []mind.MAC{b, a, b}, x.asker.Asked())
+	assert.Equal(t, b, x.f.Status().Gateway)
+
+	routes := x.node.Routes()
+	assert.Equal(t, "10.41.0.2", routes[len(routes)-1].gw)
+}
+
+func TestGatewayFollower_groupChangeReasksCurrentGateway(t *testing.T) {
+	x := newFollowerFixture(t)
+	a := mustMAC(t, gwA)
+	x.node.SetGateways(makeGateway(gwA, 900, 0, true))
+	x.asker.Set(a, gwAnswer(1), nil)
+	x.poll(t)
+
+	x.clock.Advance(mind.GatewayPoll)
+	x.poll(t)
+	assert.Len(t, x.asker.Asked(), 1, "fresh answer, same group: not asked")
+
+	x.group = meshgroup.GroupID{0x12, 0x34}
+	x.clock.Advance(mind.GatewayPoll)
+	x.poll(t)
+	assert.Len(t, x.asker.Asked(), 2, "group changed: asked again in the new scope")
 }
 
 func TestGatewayFollower_silentGatewaySkipped(t *testing.T) {
@@ -378,6 +426,7 @@ type gatewayResponderFixture struct {
 	claims     *fakeClaimHolder
 	configured bool
 	confErr    error
+	hostname   string
 	addrs      []netip.Addr
 }
 
@@ -387,6 +436,7 @@ func newGatewayResponderFixture(t *testing.T) *gatewayResponderFixture {
 	x := &gatewayResponderFixture{
 		claims:     &fakeClaimHolder{space: mind.SpaceGateway, slot: 4, held: true},
 		configured: true,
+		hostname:   "gw-node",
 		addrs:      addrs("fe80::1", "10.41.0.5", "10.41.254.9"),
 	}
 
@@ -397,7 +447,7 @@ func newGatewayResponderFixture(t *testing.T) *gatewayResponderFixture {
 		Claims:         x.claims,
 		DHCPConfigured: func() (bool, error) { return x.configured, x.confErr },
 		Addrs:          func(string) ([]netip.Addr, error) { return x.addrs, nil },
-		Hostname:       func() (string, error) { return "gw-node", nil },
+		Hostname:       func() (string, error) { return x.hostname, nil },
 		ConfigVersion:  func() uint32 { return 7 },
 		Interface:      "br-ahwlan",
 		Subnet:         subnet,
@@ -451,6 +501,10 @@ func TestGatewayResponder_gates(t *testing.T) {
 		},
 		{name: "no IPv4 address", gateway: true, setup: func(x *gatewayResponderFixture) { x.addrs = addrs("fe80::1") }},
 		{
+			name: "held slot is a node slot", gateway: true,
+			setup: func(x *gatewayResponderFixture) { x.claims.space, x.claims.slot = mind.SpaceNode, 4 },
+		},
+		{
 			name: "held slot outside its space", gateway: true, wantErr: true,
 			setup: func(x *gatewayResponderFixture) { x.claims.slot = mind.GatewaySlots },
 		},
@@ -477,6 +531,44 @@ func TestGatewayResponder_gates(t *testing.T) {
 			reply, err := x.g.Handle(t.Context(), mind.Request{})
 			require.NoError(t, err)
 			assert.Nil(t, reply.Body, "a closed gate sends nothing")
+		})
+	}
+}
+
+func TestGatewayResponder_hostnameFitsProto(t *testing.T) {
+	tests := []struct {
+		name     string
+		hostname string
+		want     string
+	}{
+		{name: "short", hostname: "gw-node", want: "gw-node"},
+		{name: "long ASCII", hostname: strings.Repeat("a", 70), want: strings.Repeat("a", 63)},
+		// 62 ASCII bytes then a 3-byte rune: a 63-byte cut would split it.
+		{name: "rune across the limit", hostname: strings.Repeat("a", 62) + "网网", want: strings.Repeat("a", 62)},
+		{name: "multi-byte runes", hostname: strings.Repeat("é", 40), want: strings.Repeat("é", 31)},
+		{name: "invalid UTF-8", hostname: "gw\xff-node", want: "gw-node"},
+	}
+
+	codec := newCodec(t)
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newGatewayResponderFixture(t)
+			x.hostname = tc.hostname
+
+			require.NoError(t, x.g.Refresh(true))
+
+			reply, err := x.g.Handle(t.Context(), mind.Request{})
+			require.NoError(t, err)
+
+			body, ok := reply.Body.(*mindv1.GatewayResponse)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, body.GetHostname())
+			assert.True(t, utf8.ValidString(body.GetHostname()))
+			assert.LessOrEqual(t, len(body.GetHostname()), 63)
+
+			_, err = codec.Encode(mind.TypeGatewayResponse, body)
+			require.NoError(t, err, "the answer still encodes")
 		})
 	}
 }
@@ -517,4 +609,34 @@ func TestUCIDNS_commitsOnlyOnChange(t *testing.T) {
 	r.setErr = errors.New("uci")
 
 	assert.Error(t, dns.Set(addrs("10.41.0.3")))
+}
+
+func TestUCIDNS_reloadsBeforeComparingAndCommitting(t *testing.T) {
+	r := newFakeConfigReader()
+	dns := mind.UCIDNS{Reader: r, Section: "ahwlan"}
+
+	require.NoError(t, dns.Set(addrs("10.41.0.1")))
+	assert.Equal(t, 1, r.CommitCalls())
+
+	// Another writer changes the file: the wizard moves the address and
+	// someone points DNS elsewhere.
+	r.WriteOnDisk("network", "ahwlan", "ipaddr", "10.41.0.9")
+	r.WriteOnDisk("network", "ahwlan", "dns", "9.9.9.9")
+
+	require.NoError(t, dns.Set(addrs("10.41.0.1")))
+	assert.Equal(t, 2, r.CommitCalls(), "the on-disk value differs, so it is rewritten")
+
+	assert.Equal(t, []string{"10.41.0.1"}, r.OnDisk("network", "ahwlan", "dns"))
+	assert.Equal(t, []string{"10.41.0.9"}, r.OnDisk("network", "ahwlan", "ipaddr"),
+		"the other writer's change survives the commit")
+
+	// The file already holds the wanted value: nothing to commit.
+	r.WriteOnDisk("network", "ahwlan", "dns", "10.41.0.2")
+	require.NoError(t, dns.Set(addrs("10.41.0.2")))
+	assert.Equal(t, 2, r.CommitCalls())
+
+	r.reloadErr = errors.New("unreadable")
+
+	require.Error(t, dns.Set(addrs("10.41.0.3")))
+	assert.Equal(t, 2, r.CommitCalls())
 }

@@ -124,7 +124,7 @@ func Start(staticFS fs.FS) {
 			IFace:                      cfg.GetMeshNetInterface(),
 			BatInterface:               cfg.GetBatmanInterface(),
 			SocketPath:                 cfg.GetAlfredSocketPath(),
-			GatewayDataType:            cfg.GetAlfredDataTypeGateway(),
+			GatewayDataType:            alfredGatewayEnabled(cfg.GetAlfredDataTypeGateway(), cfg.GetMindEnable()),
 			NodeDataType:               cfg.GetAlfredDataTypeNode(),
 			PositionDataType:           cfg.GetAlfredDataTypePosition(),
 			AddressReservationDataType: cfg.GetAlfredDataTypeAddressReservation(),
@@ -140,6 +140,13 @@ func Start(staticFS fs.FS) {
 
 		return alfredManager
 	}, log)
+
+	// MIND (mind.enable) runs beside ALFRED until ALFRED is removed; its
+	// gateway lookup replaces the ALFRED gateway workers, which are kept
+	// off above while it is enabled.
+	if startMind(ctx, cfg, logger.GetLogger("mind")) {
+		log.Info().Msg("MIND enabled; ALFRED gateway workers stay off")
+	}
 
 	// Clear the batman-adv hosts file on startup
 	// to remove any stale entries

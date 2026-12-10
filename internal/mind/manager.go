@@ -93,7 +93,12 @@ type Manager struct {
 	gwResp    *GatewayResponder
 	follower  *GatewayFollower
 	seen      *SeenSet
+	// ready is closed once serve has handed the requester its first
+	// transport, so the first gateway round does not run before a socket
+	// is open.
+	ready     chan struct{}
 	deps      Deps
+	readyOnce sync.Once
 }
 
 // New builds the manager. It returns nil, nil when MIND is disabled; a nil
@@ -112,7 +117,7 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 		return nil, err
 	}
 
-	m := &Manager{deps: deps, log: deps.Log, seen: NewSeenSet()}
+	m := &Manager{deps: deps, log: deps.Log, seen: NewSeenSet(), ready: make(chan struct{})}
 
 	m.requester, err = NewRequester(RequesterConfig{
 		Keys: deps.Keys, Codec: codec, Rand: deps.Rand, Clock: deps.Clock, Self: deps.Self, Boot: deps.Boot,
@@ -160,6 +165,7 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 		DNS:       deps.DNS,
 		Clock:     deps.Clock,
 		Rand:      jitterRand,
+		Group:     deps.Keys.Group,
 		Log:       deps.Log,
 		Interface: deps.Interface,
 	})
@@ -296,7 +302,9 @@ func (m *Manager) Responder() *Responder { return m.responder }
 
 // Run runs MIND until ctx is canceled: the socket and responder on one
 // goroutine (re-opened with backoff when it fails or its interface is
-// recreated), and the gateway poll every GatewayPoll on the caller's. It
+// recreated), and the gateway poll every GatewayPoll on the caller's. The
+// first gateway round waits until a socket is open, so a boot does not
+// spend its first round on ErrNoTransport and wait a whole poll. It
 // returns once both have stopped. A nil manager returns at once.
 func (m *Manager) Run(ctx context.Context) {
 	if m == nil {
@@ -311,6 +319,12 @@ func (m *Manager) Run(ctx context.Context) {
 
 	defer wg.Wait()
 	defer cancel()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-m.ready:
+	}
 
 	for {
 		m.gatewayTick(ctx)
@@ -341,7 +355,12 @@ func (m *Manager) gatewayTick(ctx context.Context) {
 		m.log.Warn().Err(err).Msg("mind: gateway gates")
 	}
 
-	if err := m.follower.Poll(ctx, gateway); err != nil && ctx.Err() == nil {
+	switch err := m.follower.Poll(ctx, gateway); {
+	case err == nil, ctx.Err() != nil:
+	case errors.Is(err, ErrNoTransport):
+		// The socket is being re-opened; serveLoop logs why.
+		m.log.Debug().Err(err).Msg("mind: gateway follower")
+	default:
 		m.log.Warn().Err(err).Msg("mind: gateway follower")
 	}
 }
@@ -390,6 +409,8 @@ func (m *Manager) serveLoop(ctx context.Context) {
 func (m *Manager) serve(ctx context.Context, t Transport) (bool, error) {
 	m.requester.SetTransport(t)
 	defer m.requester.SetTransport(nil)
+
+	m.readyOnce.Do(func() { close(m.ready) })
 
 	sessCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

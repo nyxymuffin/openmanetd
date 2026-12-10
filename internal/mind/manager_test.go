@@ -144,36 +144,33 @@ func TestManager_gatewayLookupEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	runManager(t, client)
 
-	<-clientT.reading
-
-	// The client's first poll may have run before its socket was open
-	// (ErrNoTransport); then its next poll, 10 s on, asks. Advance its
-	// clock only while no answer has arrived, giving each round a moment
-	// of real time to cross the in-memory bridge.
-	for range 10 {
-		select {
-		case r := <-clientNode.routed:
-			assert.Equal(t, routeCall{gw: "10.41.0.1", iface: "br-ahwlan"}, r)
-			assert.Equal(t, [][]netip.Addr{addrs("10.41.0.1")}, clientNode.DNSCalls())
-			assert.Equal(t, gwMAC, client.Follower().Status().Gateway)
-			assert.Empty(t, gwNode.Routes(), "a gateway does not follow")
-
-			return
-		case <-time.After(200 * time.Millisecond): // bound on one round, not a delay
-		}
-
-		clientClock.BlockUntil(t, 1)
-		clientClock.Advance(mind.GatewayPoll)
-		gwClock.Advance(time.Second) // keeps the gateway's rate-limit windows moving
-	}
-
-	t.Fatal("client never routed via the gateway")
+	// The client's first round runs once its socket is open, so it asks
+	// the gateway straight away; no clock moves, so the request's try
+	// timer cannot expire before the answer crosses the bridge.
+	r := <-clientNode.routed
+	assert.Equal(t, routeCall{gw: "10.41.0.1", iface: "br-ahwlan"}, r)
+	assert.Equal(t, [][]netip.Addr{addrs("10.41.0.1")}, clientNode.DNSCalls())
+	assert.Equal(t, gwMAC, client.Follower().Status().Gateway)
+	assert.Empty(t, gwNode.Routes(), "a gateway does not follow")
 }
 
 func TestManager_reopensSocketAfterListenFailure(t *testing.T) {
 	clock, node := newFakeClock(), newFakeNode()
 	deps := baseDeps(t, mustMAC(t, "02:00:00:00:00:01"), clock, node)
-	deps.GatewayMode = func(context.Context) (bool, error) { return false, errors.New("no batctl") }
+
+	var ticks atomic.Int32
+
+	ticked := make(chan struct{}, 1) // the first gateway round; later ones are dropped
+	deps.GatewayMode = func(context.Context) (bool, error) {
+		ticks.Add(1)
+
+		select {
+		case ticked <- struct{}{}:
+		default:
+		}
+
+		return false, errors.New("no batctl")
+	}
 
 	var listens atomic.Int32
 
@@ -194,10 +191,13 @@ func TestManager_reopensSocketAfterListenFailure(t *testing.T) {
 	require.NoError(t, err)
 	runManager(t, m)
 
-	clock.BlockUntil(t, 2) // the poll timer and the 1 s backoff
+	clock.BlockUntil(t, 1) // the 1 s backoff; the gateway round waits for the socket
+	assert.Zero(t, ticks.Load(), "no gateway round before a socket is open")
+
 	clock.Advance(time.Second)
 
 	<-opened
+	<-ticked
 	assert.Equal(t, int32(2), listens.Load())
 }
 

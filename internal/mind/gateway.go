@@ -13,10 +13,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
 	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 	"github.com/openmanet/openmanetd/internal/network"
 )
 
@@ -37,7 +39,9 @@ const (
 	// not asked again.
 	NotMyGroup = 600 * time.Second
 
-	// maxHostnameLen is GatewayResponse.hostname's limit in mind.proto.
+	// maxHostnameLen is GatewayResponse.hostname's limit in mind.proto
+	// (string.max_len, which counts characters). The responder cuts to 63
+	// bytes on a rune boundary, which is within it either way.
 	maxHostnameLen = 63
 )
 
@@ -187,6 +191,10 @@ type FollowerDeps struct {
 	Clock Clock
 	// Rand draws the 0-2 s jitter; nil means no jitter (tests).
 	Rand io.Reader
+	// Group returns the node's current group (Keyring.Group); nil means no
+	// group. When it changes, the follower forgets every answer and skip
+	// mark, which were learned in the old scope.
+	Group func() meshgroup.GroupID
 	// Log reports route and DNS failures.
 	Log zerolog.Logger
 	// Interface is the interface the default route goes on (br-ahwlan).
@@ -211,8 +219,9 @@ type GatewayFollower struct { //nolint:govet // fieldalignment: mu sits directly
 	notMine map[MAC]time.Time // until when a GROUP_MISMATCH gateway is skipped
 	silent  map[MAC]time.Time // until when a silent gateway is skipped
 	cache   map[MAC]GatewayAnswer
-	routeIP netip.Addr   // next hop last given to Route
-	dnsSet  []netip.Addr // servers last applied through DNS
+	routeIP netip.Addr        // next hop last given to Route
+	dnsSet  []netip.Addr      // servers last applied through DNS
+	group   meshgroup.GroupID // group the state above was learned in
 
 	mu      sync.Mutex // protects the fields below
 	current MAC
@@ -277,6 +286,8 @@ func (f *GatewayFollower) Poll(ctx context.Context, self bool) error {
 	if err != nil {
 		return fmt.Errorf("mind: read gateways: %w", err)
 	}
+
+	f.regroup()
 
 	order := RankGateways(gws)
 	f.prune(f.deps.Clock.Now(), order)
@@ -401,6 +412,29 @@ func (f *GatewayFollower) apply(gw MAC, ans GatewayAnswer) {
 	f.current, f.answer, f.follows = gw, ans, true
 }
 
+// regroup drops the cached answers and skip marks when the node's group
+// has changed since the last round. An answer or GROUP_MISMATCH from the
+// old scope says nothing about the new one: without this a node that has
+// just joined a group would keep routing through another group's gateway
+// until its answer aged out, and skip its own group's gateways for
+// NotMyGroup. The gateway being followed is then asked again, in the new
+// scope, this round.
+func (f *GatewayFollower) regroup() {
+	var g meshgroup.GroupID
+	if f.deps.Group != nil {
+		g = f.deps.Group()
+	}
+
+	if g == f.group {
+		return
+	}
+
+	f.group = g
+	clear(f.cache)
+	clear(f.notMine)
+	clear(f.silent)
+}
+
 func (f *GatewayFollower) skipped(gw MAC) bool {
 	_, notMine := f.notMine[gw]
 	_, silent := f.silent[gw]
@@ -483,7 +517,17 @@ type UCIDNS struct {
 
 // Set writes servers as a space-separated network.<section>.dns option
 // (netifd accepts a list there), unless UCI already holds that value.
+//
+// The reader is reloaded from disk first. A go-uci tree caches each config
+// it has loaded and Commit writes the whole cached file back, so without
+// the reload a long-lived reader would compare against stale values and
+// revert whatever another writer (the setup wizard, the address claimant)
+// changed in /etc/config/network since.
 func (u UCIDNS) Set(servers []netip.Addr) error {
+	if err := u.Reader.ReloadConfig(); err != nil {
+		return fmt.Errorf("mind: reload network config: %w", err)
+	}
+
 	parts := make([]string, len(servers))
 	for i, s := range servers {
 		parts[i] = s.String()
@@ -590,6 +634,13 @@ func (g *GatewayResponder) build(gateway bool) (*mindv1.GatewayResponse, string,
 		return nil, "no claim held", nil
 	}
 
+	// Gateways keep their own G0-G127 range (spec, Address slots). A node
+	// slot held when gw_mode turned to server is renumbered by the claims
+	// role; until then the gateway does not hand out its node address.
+	if space != SpaceGateway {
+		return nil, "held slot is not a gateway slot", nil
+	}
+
 	configured, err := g.deps.DHCPConfigured()
 	if err != nil {
 		return nil, "dhcpconfigured unreadable", fmt.Errorf("mind: gateway gate: %w", err)
@@ -621,9 +672,7 @@ func (g *GatewayResponder) build(gateway bool) (*mindv1.GatewayResponse, string,
 		hostname = ""
 	}
 
-	if len(hostname) > maxHostnameLen {
-		hostname = hostname[:maxHostnameLen]
-	}
+	hostname = trimHostname(hostname)
 
 	var version uint32
 	if g.deps.ConfigVersion != nil {
@@ -638,6 +687,23 @@ func (g *GatewayResponder) build(gateway bool) (*mindv1.GatewayResponse, string,
 		DnsServers:    [][]byte{ip[:]}, // the gateway runs dnsmasq, as ALFRED clients assumed
 		ConfigVersion: version,
 	}, "", nil
+}
+
+// trimHostname makes a hostname fit GatewayResponse.hostname: valid UTF-8
+// (proto3 strings must be, or encoding the answer fails on every request)
+// and at most maxHostnameLen bytes, cut on a rune boundary.
+func trimHostname(h string) string {
+	h = strings.ToValidUTF8(h, "")
+	if len(h) <= maxHostnameLen {
+		return h
+	}
+
+	n := maxHostnameLen
+	for n > 0 && !utf8.RuneStart(h[n]) {
+		n--
+	}
+
+	return h[:n]
 }
 
 // Handle answers GW_REQ with the refreshed answer, or sends nothing while

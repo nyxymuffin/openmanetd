@@ -3,6 +3,7 @@ package mind_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"sync"
@@ -401,16 +402,38 @@ func (f *fakeClaimHolder) HeldClaim() (mind.Space, uint32, bool) {
 	return f.space, f.slot, f.held
 }
 
-// fakeConfigReader is an in-memory UCI tree (network.ConfigReader).
+// fakeConfigReader is an in-memory UCI tree (network.ConfigReader) that
+// behaves like go-uci's: reads and writes go to a cached copy, Commit
+// writes the whole cache to "disk", and ReloadConfig re-reads the cache
+// from disk.
 type fakeConfigReader struct {
 	mu          sync.Mutex
-	values      map[string][]string // "config.section.option"
+	values      map[string][]string // the cached tree, "config.section.option"
+	disk        map[string][]string // the files
 	commitCalls int
 	setErr      error
+	reloadErr   error
 }
 
 func newFakeConfigReader() *fakeConfigReader {
-	return &fakeConfigReader{values: make(map[string][]string)}
+	return &fakeConfigReader{values: make(map[string][]string), disk: make(map[string][]string)}
+}
+
+// WriteOnDisk changes the file behind the reader's back, as another
+// writer would.
+func (f *fakeConfigReader) WriteOnDisk(config, section, option string, values ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.disk[config+"."+section+"."+option] = values
+}
+
+// OnDisk reads the file.
+func (f *fakeConfigReader) OnDisk(config, section, option string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.disk[config+"."+section+"."+option]
 }
 
 func (f *fakeConfigReader) Get(config, section, option string) ([]string, bool) {
@@ -448,11 +471,23 @@ func (f *fakeConfigReader) Commit() error {
 	defer f.mu.Unlock()
 
 	f.commitCalls++
+	f.disk = maps.Clone(f.values)
 
 	return nil
 }
 
-func (f *fakeConfigReader) ReloadConfig() error { return nil }
+func (f *fakeConfigReader) ReloadConfig() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.reloadErr != nil {
+		return f.reloadErr
+	}
+
+	f.values = maps.Clone(f.disk)
+
+	return nil
+}
 
 func (f *fakeConfigReader) CommitCalls() int {
 	f.mu.Lock()
