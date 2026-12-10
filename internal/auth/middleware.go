@@ -13,6 +13,9 @@ type ctxKey int
 const (
 	ctxKeyUsername ctxKey = iota
 	ctxKeySession
+	// ctxKeyPeerUID holds an agent socket peer's credentials, written by
+	// NewAgentConnContext and read by AgentSocketHandler.
+	ctxKeyPeerUID
 )
 
 // SessionCookieName is the name of the HTTP session cookie.

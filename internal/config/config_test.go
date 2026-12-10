@@ -2987,3 +2987,30 @@ func TestDefaultAlfredNodeExpiry_Is24h(t *testing.T) {
 		t.Errorf("DefaultAlfredNodeExpiry = %v, want 24h (ledger D4)", DefaultAlfredNodeExpiry)
 	}
 }
+
+func TestGetAuthAgentSocket(t *testing.T) {
+	tests := []struct {
+		name     string
+		setValue *string
+		want     string
+	}{
+		{name: "returns configured path", setValue: strPtr("/var/run/openmanetd/agent.sock"), want: "/var/run/openmanetd/agent.sock"},
+		{name: "off when empty string", setValue: strPtr(""), want: ""},
+		{name: "off when not set", setValue: nil, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			if tt.setValue != nil {
+				v.Set("auth.agentSocket", *tt.setValue)
+			}
+
+			cfg := NewWithoutWatch(v)
+
+			if got := cfg.GetAuthAgentSocket(); got != tt.want {
+				t.Errorf("GetAuthAgentSocket() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

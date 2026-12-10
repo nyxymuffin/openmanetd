@@ -272,6 +272,7 @@ type Config struct {
 	CommsAudioMicControl                      string
 	CommsAudioAGCControl                      string
 	CommsInterface                            string
+	AuthAgentSocket                           string
 	onChangeCallbacks                         []func(*Config)
 	AlfredNodeExpiry                          time.Duration
 	MindNodeExpiry                            time.Duration
@@ -860,6 +861,9 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	} else {
 		c.AuthEnable = DefaultAuthEnable
 	}
+
+	// Empty (the default) leaves the agent socket closed.
+	c.AuthAgentSocket = c.v.GetString("auth.agentSocket")
 
 	if val := c.v.GetInt("auth.sessionMaxAge"); val > 0 {
 		c.AuthSessionMaxAgeSecs = val
@@ -1657,6 +1661,15 @@ func (c *Config) GetAuthEnable() bool {
 	defer c.mu.RUnlock()
 
 	return c.AuthEnable
+}
+
+// GetAuthAgentSocket returns the path of the local agent socket, or "" when
+// it is off.
+func (c *Config) GetAuthAgentSocket() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.AuthAgentSocket
 }
 
 // GetAuthSessionMaxAgeSecs returns the session lifetime in seconds.

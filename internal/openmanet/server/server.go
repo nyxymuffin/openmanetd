@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"net/http"
 	"time"
@@ -43,10 +44,13 @@ import (
 )
 
 type APIServer struct {
-	Cfg                   *config.Config
-	Log                   zerolog.Logger
-	DB                    *models.Queries
-	ApiServer             *http.Server
+	Cfg       *config.Config
+	Log       zerolog.Logger
+	DB        *models.Queries
+	ApiServer *http.Server
+	// AgentServer serves the API on the local agent socket; the daemon
+	// starts it only when auth.agentSocket is set.
+	AgentServer           *http.Server
 	Wifi                  mgmt.WirelessProvider
 	GPS                   *gpsd.GPSService
 	BLOSManager           blos.BLOSLifecycle
@@ -62,14 +66,14 @@ type APIServer struct {
 	MeshNeighborsProvider batmanadv.MeshNeighborsProvider
 	// MeshWatcher is told when the mesh pages poll (MIND's viewer); nil
 	// when MIND is off.
-	MeshWatcher           handlers.MeshWatcher
-	BatctlSnapshotter     *handlers.BatctlSnapshotter
-	SystemSnapshotter     *handlers.SystemSnapshotter
-	Logread               logs.LogProvider
-	Dmesg                 logs.LogProvider
-	SessionStore          *auth.SessionStore
-	Authenticator         auth.Authenticator
-	Sysupgrade            *sysupgrade.Manager
+	MeshWatcher       handlers.MeshWatcher
+	BatctlSnapshotter *handlers.BatctlSnapshotter
+	SystemSnapshotter *handlers.SystemSnapshotter
+	Logread           logs.LogProvider
+	Dmesg             logs.LogProvider
+	SessionStore      *auth.SessionStore
+	Authenticator     auth.Authenticator
+	Sysupgrade        *sysupgrade.Manager
 	// TimeSync is nil when mesh time sync is disabled.
 	TimeSync handlers.TimeSyncStateProvider
 	// Setup wizard dependencies. Each is constructed in
@@ -342,15 +346,38 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		ErrorLog: logger.StandardLogger(cfg.Log),
 	}
 
+	// The agent socket serves the same services to an on-box agent running
+	// as the daemon's user: no CORS (no browser can reach a Unix socket) and
+	// no session; AgentSocketHandler checks the peer's uid instead.
+	agentServer := &http.Server{
+		Handler:        auth.AgentSocketHandler(cfg.Log.With().Str("service", "agent-socket").Logger(), api),
+		Protocols:      p,
+		ConnContext:    auth.NewAgentConnContext(cfg.Log.With().Str("service", "agent-socket").Logger()),
+		ReadTimeout:    30 * time.Second,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 1 << 16, // 64 KB
+		// No WriteTimeout, as on the API server: streaming RPCs need it.
+		ErrorLog: logger.StandardLogger(cfg.Log),
+	}
+
 	return &APIServer{
-		Log:       cfg.Log,
-		DB:        cfg.DB,
-		ApiServer: &server,
+		Log:         cfg.Log,
+		DB:          cfg.DB,
+		ApiServer:   &server,
+		AgentServer: agentServer,
 	}
 }
 
+// Stop shuts down the API server and the agent socket server together, so
+// a long agent stream cannot use up the API server's drain time.
 func (s *APIServer) Stop(ctx context.Context) error {
-	return s.ApiServer.Shutdown(ctx)
+	agentErr := make(chan error, 1) // one result; the sender never blocks
+
+	go func() { agentErr <- s.AgentServer.Shutdown(ctx) }()
+
+	apiErr := s.ApiServer.Shutdown(ctx)
+
+	return errors.Join(apiErr, <-agentErr)
 }
 
 func withCORS(handler http.Handler) http.Handler {
