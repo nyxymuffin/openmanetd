@@ -417,70 +417,162 @@ func DeleteDefaultRoute(gateway net.IP, iface string) error {
 	return nil
 }
 
-// ReplaceDefaultRoute replaces the existing default route with a new gateway.
-// It finds the current default route and replaces it atomically with a new one
-// using the specified gateway IP address. The interface and metric from the
-// existing default route are preserved.
-//
-// Parameters:
-//   - newGateway: The IP address of the new default gateway
-//   - iface: The name of the network interface to use
-//
-// Returns an error if:
-//   - No default route currently exists
-//   - The interface of the existing route cannot be found
-//   - The route replacement fails
-//
-// Example:
-//
-//	err := ReplaceDefaultRoute(net.ParseIP("192.168.1.254"))
-//	if err != nil {
-//	    log.Fatalf("Failed to replace default route: %v", err)
-//	}
-//	fmt.Println("Default gateway changed to 192.168.1.254")
-//
-// Note: This operation requires appropriate privileges (typically root/CAP_NET_ADMIN).
-// The function preserves the existing route's interface and metric while only changing
-// the gateway address.
-func ReplaceDefaultRoute(newGateway net.IP, iface string) error {
-	// Get the current default route
-	currentRoute, err := GetDefaultRoute()
-	if err != nil && !errors.Is(err, ErrNoDefaultRouteFound) {
-		return fmt.Errorf("failed to get current default route: %w", err)
-	}
+// defaultRouteMetric is the metric ReplaceDefaultRouteWith gives a default
+// route it adds when none exists on the interface yet.
+const defaultRouteMetric = 10
 
-	// If no default route exists, add a new one with the specified gateway
-	if errors.Is(err, ErrNoDefaultRouteFound) {
-		return AddDefaultRoute(newGateway, iface, 10)
-	}
+// RouteHandle is the netlink access ReplaceDefaultRouteWith needs.
+// *netlink.Handle satisfies it, as does SystemRoutes.
+type RouteHandle interface {
+	LinkByName(name string) (netlink.Link, error)
+	RouteListFiltered(family int, filter *netlink.Route, filterMask uint64) ([]netlink.Route, error)
+	RouteAdd(route *netlink.Route) error
+	RouteReplace(route *netlink.Route) error
+}
 
-	// If the current route's gateway matches the new gateway, no action is needed
-	if currentRoute.Gateway.Equal(newGateway) {
-		return nil
-	}
+// SystemRoutes is a RouteHandle on the host's network namespace.
+type SystemRoutes struct{}
 
-	// Get the interface
-	link, err := netlink.LinkByName(currentRoute.Interface)
+// LinkByName looks up a link by name.
+func (SystemRoutes) LinkByName(name string) (netlink.Link, error) {
+	l, err := netlink.LinkByName(name)
 	if err != nil {
-		return fmt.Errorf("failed to get interface %s: %w", currentRoute.Interface, err)
+		return nil, fmt.Errorf("link %s: %w", name, err)
 	}
 
-	// Create the new default route with the new gateway
-	route := &netlink.Route{
-		LinkIndex: link.Attrs().Index,
-		Gw:        newGateway,
-		Priority:  currentRoute.Metric,
-		Protocol:  currentRoute.Protocol,
-		Scope:     currentRoute.Scope,
-		Table:     unix.RT_TABLE_MAIN,
+	return l, nil
+}
+
+// RouteListFiltered lists the routes matching filter.
+func (SystemRoutes) RouteListFiltered(family int, filter *netlink.Route, filterMask uint64) ([]netlink.Route, error) {
+	routes, err := netlink.RouteListFiltered(family, filter, filterMask)
+	if err != nil {
+		return nil, fmt.Errorf("list routes: %w", err)
 	}
 
-	// Replace the route atomically
-	if err := netlink.RouteReplace(route); err != nil {
-		return fmt.Errorf("failed to replace default route: %w", err)
+	return routes, nil
+}
+
+// RouteAdd adds a route.
+func (SystemRoutes) RouteAdd(route *netlink.Route) error {
+	if err := netlink.RouteAdd(route); err != nil {
+		return fmt.Errorf("add route: %w", err)
 	}
 
 	return nil
+}
+
+// RouteReplace adds or replaces a route.
+func (SystemRoutes) RouteReplace(route *netlink.Route) error {
+	if err := netlink.RouteReplace(route); err != nil {
+		return fmt.Errorf("replace route: %w", err)
+	}
+
+	return nil
+}
+
+// ReplaceDefaultRoute points the IPv4 default route on iface at newGateway,
+// in the main table. See ReplaceDefaultRouteWith.
+//
+// Note: This operation requires appropriate privileges (typically root/CAP_NET_ADMIN).
+func ReplaceDefaultRoute(newGateway net.IP, iface string) error {
+	return ReplaceDefaultRouteWith(SystemRoutes{}, newGateway, iface)
+}
+
+// ReplaceDefaultRouteWith points the IPv4 default route on iface at
+// newGateway, in the main table, through h.
+//
+// Only default routes on iface are considered. When one exists (the lowest
+// metric if several), it is replaced atomically with the new gateway,
+// keeping its metric, protocol and scope, and nothing is written when it
+// already points at newGateway. When none exists on iface, a default route
+// is added with metric 10, or the next metric no other default route uses,
+// so it never collides with a WAN default route.
+//
+// Default routes on other interfaces are never touched. Earlier versions
+// rebuilt the lowest-metric default route on that route's own interface,
+// whatever iface said, which could point a WAN default route at a mesh
+// gateway.
+func ReplaceDefaultRouteWith(h RouteHandle, newGateway net.IP, iface string) error {
+	gw := newGateway.To4()
+	if gw == nil {
+		return fmt.Errorf("default route via %v: not an IPv4 address", newGateway)
+	}
+
+	link, err := h.LinkByName(iface)
+	if err != nil {
+		return fmt.Errorf("failed to get interface %s: %w", iface, err)
+	}
+
+	index := link.Attrs().Index
+
+	routes, err := h.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: unix.RT_TABLE_MAIN}, netlink.RT_FILTER_TABLE)
+	if err != nil {
+		return fmt.Errorf("failed to list routes: %w", err)
+	}
+
+	var current *netlink.Route
+
+	used := make(map[int]bool, len(routes))
+
+	for i := range routes {
+		r := &routes[i]
+		if !isDefaultRoute(r) {
+			continue
+		}
+
+		used[r.Priority] = true
+
+		if r.LinkIndex == index && r.Gw != nil && (current == nil || r.Priority < current.Priority) {
+			current = r
+		}
+	}
+
+	if current == nil {
+		metric := defaultRouteMetric
+		for used[metric] {
+			metric++
+		}
+
+		route := &netlink.Route{LinkIndex: index, Gw: gw, Priority: metric, Table: unix.RT_TABLE_MAIN}
+		if addErr := h.RouteAdd(route); addErr != nil {
+			return fmt.Errorf("failed to add default route via %s on %s: %w", gw, iface, addErr)
+		}
+
+		return nil
+	}
+
+	if current.Gw.Equal(gw) {
+		return nil
+	}
+
+	route := &netlink.Route{
+		LinkIndex: index,
+		Gw:        gw,
+		Priority:  current.Priority,
+		Protocol:  current.Protocol,
+		Scope:     current.Scope,
+		Table:     unix.RT_TABLE_MAIN,
+	}
+
+	if err := h.RouteReplace(route); err != nil {
+		return fmt.Errorf("failed to replace default route via %s on %s: %w", gw, iface, err)
+	}
+
+	return nil
+}
+
+// isDefaultRoute reports whether r is an IPv4 default route (0.0.0.0/0).
+// Depending on the kernel and netlink library version, its destination is
+// nil or a zero-length prefix.
+func isDefaultRoute(r *netlink.Route) bool {
+	if r.Dst == nil {
+		return true
+	}
+
+	ones, _ := r.Dst.Mask.Size()
+
+	return ones == 0 && r.Dst.IP.IsUnspecified()
 }
 
 // FlushRoutes removes all routes from the specified network interface.
