@@ -139,13 +139,8 @@ func TestListNodes_NullPosition(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, resp.GetNodes(), 1)
 
-	// Current implementation always creates a Position{} struct even for null
-	// DB values — position fields will be zero-valued.
-	pos := resp.GetNodes()[0].GetPosition()
-	require.NotNil(t, pos, "Position struct is always created by ListNodes")
-	assert.Equal(t, float64(0), pos.GetLatitude())
-	assert.Equal(t, float64(0), pos.GetLongitude())
-	assert.Equal(t, float32(0), pos.GetAltitude())
+	// A node without a fix has no position, rather than one at 0,0.
+	assert.Nil(t, resp.GetNodes()[0].GetPosition())
 }
 
 func TestGetNode_ConnectErrorCode(t *testing.T) {
@@ -201,4 +196,36 @@ func TestListNodes_OrderByHostname(t *testing.T) {
 	assert.Equal(t, "alpha", resp.GetNodes()[0].GetHostname())
 	assert.Equal(t, "bravo", resp.GetNodes()[1].GetHostname())
 	assert.Equal(t, "charlie", resp.GetNodes()[2].GetHostname())
+}
+
+func TestNodeService_watchCalls(t *testing.T) {
+	svc, db := newNodeService(t)
+	ctx := context.Background()
+
+	_, err := db.CreateMeshNode(ctx, models.CreateMeshNodeParams{MacAddr: "02:00:00:00:00:01", Hostname: "a", IpAddr: "10.41.1.1"})
+	require.NoError(t, err)
+
+	watcher := &fakeMeshWatcher{}
+	svc.Watcher = watcher
+
+	_, err = svc.ListNodes(ctx, &emptypb.Empty{})
+	require.NoError(t, err)
+
+	_, err = svc.GetNode(ctx, &serviceproto.GetNodeRequest{Hostname: "a"})
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, watcher.Calls(), "both node RPCs count as watching")
+}
+
+func TestMeshTopologyService_watchCalls(t *testing.T) {
+	watcher := &fakeMeshWatcher{}
+	svc := &handlers.MeshTopologyService{Log: zerolog.Nop(), Watcher: watcher}
+
+	_, err := svc.GetMeshSnapshot(context.Background(), &emptypb.Empty{})
+	require.NoError(t, err)
+
+	_, err = svc.GetMeshTopology(context.Background(), &emptypb.Empty{})
+	require.Error(t, err, "no vis provider")
+
+	assert.Equal(t, 2, watcher.Calls(), "both mesh page RPCs count as watching")
 }

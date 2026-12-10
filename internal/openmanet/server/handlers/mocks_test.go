@@ -478,3 +478,23 @@ func (r *diskWirelessReader) ReloadConfig() error {
 
 	return nil
 }
+
+// fakeMeshWatcher counts watching calls.
+type fakeMeshWatcher struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeMeshWatcher) Watch() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls++
+}
+
+func (f *fakeMeshWatcher) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.calls
+}

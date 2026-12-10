@@ -283,8 +283,9 @@ func (c *Claimant) HeldClaim() (Space, uint32, bool) {
 }
 
 // HandleLink answers LINK_REQ with the held slot, which is what the yield
-// check reads. It is a HandlerFunc. Neighbor edges and BLOS originators
-// join the answer with node info (piece 5).
+// check reads. It is a HandlerFunc. The manager uses it only when the node
+// info role is off; otherwise Viewer.HandleLink answers, with the
+// neighbour edges and BLOS originators as well.
 func (c *Claimant) HandleLink(_ context.Context, _ Request) (Reply, error) {
 	resp := &mindv1.LinkResponse{}
 

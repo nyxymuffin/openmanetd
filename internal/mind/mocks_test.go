@@ -899,3 +899,178 @@ func (f *fakeObserver) Headers() []mind.Header {
 
 	return append([]mind.Header(nil), f.headers...)
 }
+
+// fakeInfoAsker answers node info pulls from canned replies and records
+// every pull. A target with no canned reply gets ErrNoReply.
+type fakeInfoAsker struct {
+	mu        sync.Mutex
+	links     map[mind.MAC]*mindv1.LinkResponse
+	nodes     map[mind.MAC]*mindv1.NodeResponse
+	nodeErr   map[mind.MAC]error
+	linkCalls []mind.MAC
+	nodeCalls []mind.MAC
+}
+
+func newFakeInfoAsker() *fakeInfoAsker {
+	return &fakeInfoAsker{
+		links:   make(map[mind.MAC]*mindv1.LinkResponse),
+		nodes:   make(map[mind.MAC]*mindv1.NodeResponse),
+		nodeErr: make(map[mind.MAC]error),
+	}
+}
+
+func (f *fakeInfoAsker) SetLink(mac mind.MAC, r *mindv1.LinkResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.links[mac] = r
+}
+
+func (f *fakeInfoAsker) SetNode(mac mind.MAC, r *mindv1.NodeResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.nodes[mac] = r
+}
+
+func (f *fakeInfoAsker) SetNodeErr(mac mind.MAC, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.nodeErr[mac] = err
+}
+
+func (f *fakeInfoAsker) AskLink(_ context.Context, dst mind.MAC) (*mindv1.LinkResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.linkCalls = append(f.linkCalls, dst)
+	if r, ok := f.links[dst]; ok {
+		return r, nil
+	}
+
+	return nil, mind.ErrNoReply
+}
+
+func (f *fakeInfoAsker) AskNode(_ context.Context, dst mind.MAC) (*mindv1.NodeResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.nodeCalls = append(f.nodeCalls, dst)
+	if err, ok := f.nodeErr[dst]; ok {
+		return nil, err
+	}
+
+	if r, ok := f.nodes[dst]; ok {
+		return r, nil
+	}
+
+	return nil, mind.ErrNoReply
+}
+
+// Calls returns the pulls so far and forgets them.
+func (f *fakeInfoAsker) Calls() (links, nodes []mind.MAC) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	links, nodes = f.linkCalls, f.nodeCalls
+	f.linkCalls, f.nodeCalls = nil, nil
+
+	return links, nodes
+}
+
+// fakeNodeStore records mesh_nodes writes.
+type fakeNodeStore struct {
+	mu        sync.Mutex
+	rows      []mind.NodeRow
+	expires   []time.Duration
+	expireErr error
+	expired   chan struct{} // buffered 4: one signal per sweep the tests wait for
+}
+
+func newFakeNodeStore() *fakeNodeStore { return &fakeNodeStore{expired: make(chan struct{}, 4)} }
+
+func (f *fakeNodeStore) UpsertNode(_ context.Context, row mind.NodeRow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.rows = append(f.rows, row)
+
+	return nil
+}
+
+func (f *fakeNodeStore) ExpireNodes(_ context.Context, olderThan time.Duration) error {
+	f.mu.Lock()
+	f.expires = append(f.expires, olderThan)
+	err := f.expireErr
+	f.mu.Unlock()
+
+	select {
+	case f.expired <- struct{}{}:
+	default:
+	}
+
+	return err
+}
+
+func (f *fakeNodeStore) Rows() []mind.NodeRow {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]mind.NodeRow(nil), f.rows...)
+}
+
+func (f *fakeNodeStore) Expires() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]time.Duration(nil), f.expires...)
+}
+
+// fakeBatHosts records /tmp/bat-hosts writes.
+type fakeBatHosts struct {
+	mu     sync.Mutex
+	writes [][]byte
+}
+
+func (f *fakeBatHosts) Write(data []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.writes = append(f.writes, append([]byte(nil), data...))
+
+	return nil
+}
+
+func (f *fakeBatHosts) Writes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, 0, len(f.writes))
+	for _, w := range f.writes {
+		out = append(out, string(w))
+	}
+
+	return out
+}
+
+// fakeLinks serves a batman-adv table the tests change.
+type fakeLinks struct {
+	mu    sync.Mutex
+	links mind.LocalLinks
+	err   error
+}
+
+func (f *fakeLinks) Set(l mind.LocalLinks) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.links = l
+}
+
+func (f *fakeLinks) Links(context.Context) (mind.LocalLinks, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.links, f.err
+}

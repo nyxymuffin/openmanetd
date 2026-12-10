@@ -8,9 +8,13 @@ import (
 
 	"github.com/rs/zerolog"
 
+	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/config"
+	"github.com/openmanet/openmanetd/internal/database/models"
+	"github.com/openmanet/openmanetd/internal/gpsd"
 	"github.com/openmanet/openmanetd/internal/mind"
+	"github.com/openmanet/openmanetd/internal/openmanet/server/handlers"
 )
 
 // mindBootRetry is how long MIND's start waits before asking batman-adv
@@ -19,19 +23,21 @@ const mindBootRetry = 10 * time.Second
 
 // alfredWorkerEnabled reports whether an ALFRED worker that MIND replaces
 // runs: the gateway workers (type 100 send and receive), replaced by
-// MIND's gateway lookup, and the address reservation worker (type 102),
-// replaced by MIND's address claims. They never run beside MIND: a node
-// runs exactly one of the two.
+// MIND's gateway lookup; the address reservation worker (type 102),
+// replaced by MIND's address claims; and the node and neighbours workers
+// (types 102 and 103), replaced by MIND's node info. They never run
+// beside MIND: a node runs exactly one of the two.
 func alfredWorkerEnabled(dataType, mindEnabled bool) bool {
 	return dataType && !mindEnabled
 }
 
 // startMind starts the MIND manager on its own goroutine when mind.enable
 // is set, and reports whether it did; the manager runs until ctx ends.
-// origs is the cached batctl oj reader the claims role reads. The
+// snap is the cached batctl reader the claims and node info roles read;
+// info carries the node info role's shared pieces. The
 // group keyring is left empty (mesh scope) until the group key store is
 // wired to it.
-func startMind(ctx context.Context, cfg *config.Config, origs batmanadv.OriginatorProvider, log zerolog.Logger) bool {
+func startMind(ctx context.Context, cfg *config.Config, snap mindBatman, info mindNodeInfo, log zerolog.Logger) bool {
 	if !cfg.GetMindEnable() {
 		return false
 	}
@@ -71,7 +77,7 @@ func startMind(ctx context.Context, cfg *config.Config, origs batmanadv.Originat
 				return mindGateways(gws), nil
 			},
 			Originators: func(context.Context) ([]mind.MAC, error) {
-				list, oErr := origs.GetOriginators()
+				list, oErr := snap.GetOriginators()
 				if oErr != nil {
 					return nil, fmt.Errorf("mind: batctl oj: %w", oErr)
 				}
@@ -86,6 +92,14 @@ func startMind(ctx context.Context, cfg *config.Config, origs batmanadv.Originat
 
 				return mc.IsGatewayMode(), nil
 			},
+			Links:         func(context.Context) (mind.LocalLinks, error) { return mindLinks(snap) },
+			Position:      info.Position,
+			Topology:      info.Topology,
+			Watch:         info.Watch,
+			Nodes:         info.Nodes,
+			WriteBatHosts: mind.FileWriter(batmanadv.BatHostsFilePath),
+			BatInterface:  batIface,
+			NodeExpiry:    cfg.GetMindNodeExpiry(),
 		},
 	}
 
@@ -218,4 +232,163 @@ func mindOriginators(rows []batmanadv.Originator) []mind.MAC {
 	}
 
 	return out
+}
+
+// mindBatman is the cached batctl oj, nj and mj reader MIND reads
+// (handlers.BatctlSnapshotter).
+type mindBatman interface {
+	GetOriginators() ([]batmanadv.Originator, error)
+	GetMeshNeighbors() (*batmanadv.Neighbors, error)
+	GetMeshConfig(iface string) (*batmanadv.MeshConfig, error)
+}
+
+// mindNodeInfo is what MIND's node info role shares with the rest of the
+// daemon: the topology the handlers' providers read, the watch tracker the
+// mesh handlers call, mesh_nodes, and the GNSS fix.
+type mindNodeInfo struct {
+	Topology *mind.Topology
+	Watch    *mind.WatchTracker
+	Nodes    mind.NodeStore
+	// Position returns the GNSS fix; nil when gnss is off or unsupported.
+	Position func() (mind.Position, bool)
+}
+
+// newMindNodeInfo builds the shared pieces for mind.enable around topo,
+// which the batctl snapshotter already serves vis from; db and gps may be
+// nil. A nil topo (MIND off) gives the zero value.
+func newMindNodeInfo(topo *mind.Topology, db *models.Queries, gps *gpsd.GPSService) mindNodeInfo {
+	if topo == nil {
+		return mindNodeInfo{}
+	}
+
+	info := mindNodeInfo{Topology: topo, Watch: mind.NewWatchTracker(nil)}
+
+	if db != nil {
+		info.Nodes = mind.SQLNodeStore{Q: db}
+	}
+
+	if gps != nil {
+		info.Position = func() (mind.Position, bool) {
+			p := gps.GetPosition()
+			if p.Mode < 2 { // 0 and 1 are no fix
+				return mind.Position{}, false
+			}
+
+			return mind.Position{Latitude: p.Latitude, Longitude: p.Longitude, Altitude: p.Altitude}, true
+		}
+	}
+
+	return info
+}
+
+// mindLinks converts the cached batctl tables to MIND's. Neighbors come
+// from nj; under BATMAN_IV their TQ comes from the originator row whose
+// originator and best next hop are the neighbour (nj carries none). Only
+// the best oj row per originator is kept. A failed nj or oj read fails it;
+// a failed mj read leaves the algorithm unspecified.
+func mindLinks(snap mindBatman) (mind.LocalLinks, error) {
+	neighbors, err := snap.GetMeshNeighbors()
+	if err != nil {
+		return mind.LocalLinks{}, fmt.Errorf("mind: batctl nj: %w", err)
+	}
+
+	origs, err := snap.GetOriginators()
+	if err != nil {
+		return mind.LocalLinks{}, fmt.Errorf("mind: batctl oj: %w", err)
+	}
+
+	var out mind.LocalLinks
+
+	if mc, mcErr := snap.GetMeshConfig(""); mcErr == nil && mc != nil {
+		switch mc.AlgoName {
+		case batmanadv.AlgorithmBATMANIV:
+			out.Algorithm = mindv1.Algorithm_ALGORITHM_BATMAN_IV
+		case batmanadv.AlgorithmBATMANV:
+			out.Algorithm = mindv1.Algorithm_ALGORITHM_BATMAN_V
+		}
+	}
+
+	tq := make(map[mind.MAC]uint32, len(origs))
+	out.Originators = make([]mind.LocalOriginator, 0, len(origs))
+
+	for i := range origs {
+		o := &origs[i]
+		if !o.Best {
+			continue
+		}
+
+		orig, oErr := mind.ParseMAC(o.OrigAddress)
+		next, nErr := mind.ParseMAC(o.BestNeigh)
+
+		if oErr != nil || nErr != nil {
+			continue
+		}
+
+		out.Originators = append(out.Originators, mind.LocalOriginator{Originator: orig, NextHop: next, Interface: o.HardIfname})
+
+		if orig == next && o.TQ > 0 {
+			tq[orig] = uint32(min(o.TQ, 255)) //nolint:gosec // clamped to 0-255
+		}
+	}
+
+	if neighbors != nil {
+		out.Neighbors = make([]mind.LocalNeighbor, 0, len(*neighbors))
+
+		for _, n := range *neighbors {
+			mac, mErr := mind.ParseMAC(n.NeighAddress)
+			if mErr != nil {
+				continue
+			}
+
+			out.Neighbors = append(out.Neighbors, mind.LocalNeighbor{
+				MAC:            mac,
+				Interface:      n.HardIfname,
+				ThroughputKbps: uint32(max(n.Throughput, 0)),    //nolint:gosec // clamped below at 0
+				LastSeenMs:     uint32(max(n.LastSeenMsecs, 0)), //nolint:gosec // clamped below at 0
+				TQ:             tq[mac],
+			})
+		}
+	}
+
+	return out, nil
+}
+
+// watcher returns the watch tracker as the handlers' MeshWatcher, or a nil
+// interface when MIND is off: a typed nil would make the handlers call
+// Watch on nil.
+func (i mindNodeInfo) watcher() handlers.MeshWatcher {
+	if i.Watch == nil {
+		return nil
+	}
+
+	return i.Watch
+}
+
+// newMindProviders builds the MIND topology and its providers when MIND is
+// enabled, and points the batctl snapshotter's vis at it, so batadv-vis is
+// no longer forked every refresh. It returns nils when MIND is off.
+func newMindProviders(enabled bool, snap *handlers.BatctlSnapshotter) (*mind.Topology, *mindTopology) {
+	if !enabled {
+		return nil, nil
+	}
+
+	topo := mind.NewTopology(nil)
+	provider := newMindTopology(topo)
+	snap.FetchVis = provider.GetMeshVis
+
+	return topo, provider
+}
+
+// meshProviders picks the topology handler's providers: MIND's when it
+// runs, the ALFRED snapshotter and the batctl snapshotter's vis otherwise.
+func meshProviders(
+	alfredNeighbors batmanadv.MeshNeighborsProvider,
+	batctlVis batmanadv.VisProvider,
+	mindProvider *mindTopology,
+) (batmanadv.MeshNeighborsProvider, batmanadv.VisProvider) {
+	if mindProvider != nil {
+		return mindProvider, mindProvider
+	}
+
+	return alfredNeighbors, batctlVis
 }

@@ -324,3 +324,21 @@ func TestRequester_errors(t *testing.T) {
 	_, err = mind.NewRequester(mind.RequesterConfig{Self: f.self})
 	require.Error(t, err)
 }
+
+func TestRequester_doOnceSendsOneTry(t *testing.T) {
+	f := newRequesterFixture(t, nil, nil)
+
+	out := make(chan doResult, 1) // one result
+
+	go func() {
+		resp, err := f.req.DoOnce(t.Context(), f.gw, mind.TypeLinkRequest, &mindv1.LinkRequest{})
+		out <- doResult{resp: resp, err: err}
+	}()
+
+	f.nextFrame(t)
+	f.clock.BlockUntil(t, 1)
+	f.clock.Advance(mind.RequestTimeout)
+
+	require.ErrorIs(t, wait(t, out).err, mind.ErrNoReply)
+	assert.Len(t, f.tr.Written(), 1, "node pulls are not retried")
+}

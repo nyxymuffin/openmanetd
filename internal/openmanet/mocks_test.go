@@ -2,10 +2,13 @@ package openmanet
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 
 	"github.com/vishvananda/netlink"
+
+	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 )
 
 // callLog records the order calls arrive in across several fakes.
@@ -71,4 +74,27 @@ func (f *fakeLinkHandle) Sets() int {
 	defer f.mu.Unlock()
 
 	return f.sets
+}
+
+// fakeMindBatman serves canned batctl tables.
+type fakeMindBatman struct {
+	origs     []batmanadv.Originator
+	neighbors *batmanadv.Neighbors
+	meshCfg   *batmanadv.MeshConfig
+	neighErr  error
+	origErr   error
+}
+
+func (f *fakeMindBatman) GetOriginators() ([]batmanadv.Originator, error) { return f.origs, f.origErr }
+
+func (f *fakeMindBatman) GetMeshNeighbors() (*batmanadv.Neighbors, error) {
+	return f.neighbors, f.neighErr
+}
+
+func (f *fakeMindBatman) GetMeshConfig(string) (*batmanadv.MeshConfig, error) {
+	if f.meshCfg == nil {
+		return nil, errors.New("no mesh config")
+	}
+
+	return f.meshCfg, nil
 }

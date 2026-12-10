@@ -83,11 +83,36 @@ type Deps struct {
 	// Listen opens the MIND transport on an interface. Optional: Listen
 	// (the packet socket).
 	Listen func(ifname string) (Transport, error)
+	// Links reads batman-adv's neighbour and originator tables for node
+	// info. It turns on the node info role (LINK_REQ and NODE_REQ answers,
+	// viewer and neighbour pulls); nil leaves it off, which only tests of
+	// the other roles do: production wiring must set it.
+	Links func(ctx context.Context) (LocalLinks, error)
+	// Interfaces lists the node's interfaces for NODE_RESP. Optional:
+	// SystemInterfaces.
+	Interfaces func(batIface string, prefer []string) ([]LocalInterface, error)
+	// Position returns the GNSS fix; nil means none (no gnss).
+	Position func() (Position, bool)
+	// Topology receives node info for the topology providers. Optional: a
+	// new one, which only tests use.
+	Topology *Topology
+	// Watch is told by the mesh handlers that a client is watching.
+	// Optional: a new one, which nothing watches.
+	Watch *WatchTracker
+	// Nodes is mesh_nodes; nil writes nothing and sweeps nothing.
+	Nodes NodeStore
+	// WriteBatHosts writes /tmp/bat-hosts; nil writes nothing.
+	WriteBatHosts func(data []byte) error
+	// BatInterface is batman-adv's soft interface (batman.interface).
+	BatInterface string
 	// Subnet is the mesh /16 the slots map into.
 	Subnet Subnet
 	// Interface is the mesh bridge the socket binds and the default route
 	// goes on (mind.interface, br-ahwlan).
 	Interface string
+	// NodeExpiry is mind.nodeExpiry: mesh_nodes rows older than this are
+	// swept every NodeSweep. Zero disables the sweep.
+	NodeExpiry time.Duration
 	// Boot is this run's boot ID; zero draws one from Rand.
 	Boot BootID
 	// Self is this node's bat0 MAC, already pinned to the primary hard
@@ -100,7 +125,7 @@ type Deps struct {
 // Manager runs MIND's roles: the responder on the packet socket and,
 // on the gateway poll, the gateway responder's gates and the gateway
 // follower; and the claims role (claimant and rendezvous store) on its own
-// loop. Node info joins it in a later piece.
+// loop; node info (the viewer) on another; and the mesh_nodes sweep.
 type Manager struct {
 	log       zerolog.Logger
 	codec     *BodyCodec
@@ -111,6 +136,7 @@ type Manager struct {
 	gwResp    *GatewayResponder
 	follower  *GatewayFollower
 	seen      *SeenSet
+	viewer    *Viewer
 	// ready is closed once serve has handed the requester its first
 	// transport, so the first gateway round does not run before a socket
 	// is open.
@@ -164,6 +190,10 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 	}
 
 	handlers[TypeGatewayRequest] = m.gwResp.Handle
+
+	if viewerErr := m.newViewer(holder, handlers); viewerErr != nil {
+		return nil, viewerErr
+	}
 
 	m.responder, err = NewResponder(ResponderConfig{
 		Keys:     deps.Keys,
@@ -231,6 +261,14 @@ func (d *Deps) fill() error {
 
 	if d.Rand == nil {
 		d.Rand = rand.Reader
+	}
+
+	if d.Topology == nil {
+		d.Topology = NewTopology(d.Clock)
+	}
+
+	if d.Watch == nil {
+		d.Watch = NewWatchTracker(d.Clock)
 	}
 
 	if d.Boot == (BootID{}) {
@@ -363,6 +401,14 @@ func (m *Manager) Run(ctx context.Context) {
 
 	if m.claimant != nil {
 		wg.Go(func() { m.claimLoop(ctx) })
+	}
+
+	if m.viewer != nil {
+		wg.Go(func() { m.viewLoop(ctx) })
+	}
+
+	if m.deps.Nodes != nil && m.deps.NodeExpiry > 0 {
+		wg.Go(func() { m.sweepLoop(ctx) })
 	}
 
 	defer wg.Wait()
@@ -515,7 +561,7 @@ func (m *Manager) wait(ctx context.Context, d time.Duration) bool {
 // newClaims builds the claims role when Originators is set and returns the
 // gateway responder's claim holder and the request handlers so far.
 func (m *Manager) newClaims() (ClaimHolder, map[MessageType]HandlerFunc, error) {
-	handlers := make(map[MessageType]HandlerFunc, 3) // GW_REQ, CLAIM, LINK_REQ
+	handlers := make(map[MessageType]HandlerFunc, 4) // GW_REQ, CLAIM, LINK_REQ, NODE_REQ
 
 	if m.deps.Originators == nil {
 		return m.deps.Claims, handlers, nil
@@ -659,4 +705,74 @@ func (m *Manager) claimLoop(ctx context.Context) {
 	}
 
 	m.claimant.Run(ctx)
+}
+
+// newViewer builds the node info role when Links is set: the viewer, and
+// its LINK_REQ and NODE_REQ handlers, which replace the claimant's
+// slot-only LINK_REQ answer. holder reports the held slot.
+func (m *Manager) newViewer(holder ClaimHolder, handlers map[MessageType]HandlerFunc) error {
+	if m.deps.Links == nil {
+		return nil
+	}
+
+	viewer, err := NewViewer(ViewerDeps{
+		Log:           m.deps.Log,
+		Links:         m.deps.Links,
+		Interfaces:    m.deps.Interfaces,
+		Hostname:      m.deps.Hostname,
+		Addrs:         m.deps.Addrs,
+		ConfigVersion: m.deps.ConfigVersion,
+		Position:      m.deps.Position,
+		Asker:         RequesterInfo{R: m.requester},
+		Holder:        holder,
+		Topology:      m.deps.Topology,
+		Watch:         m.deps.Watch,
+		Nodes:         m.deps.Nodes,
+		WriteBatHosts: m.deps.WriteBatHosts,
+		Group:         m.deps.Keys.Group,
+		Clock:         m.deps.Clock,
+		Subnet:        m.deps.Subnet,
+		Interface:     m.deps.Interface,
+		BatInterface:  m.deps.BatInterface,
+		Self:          m.deps.Self,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.viewer = viewer
+	handlers[TypeLinkRequest] = viewer.HandleLink
+	handlers[TypeNodeRequest] = viewer.HandleNode
+
+	return nil
+}
+
+// Viewer returns the node info role, or nil when it is off.
+func (m *Manager) Viewer() *Viewer { return m.viewer }
+
+// viewLoop runs the viewer once a socket is open.
+func (m *Manager) viewLoop(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-m.ready:
+	}
+
+	m.viewer.Run(ctx)
+}
+
+// sweepLoop deletes mesh_nodes rows older than NodeExpiry every NodeSweep,
+// whether or not anyone is watching. Rows are refreshed only by pulls, so
+// a node nobody watched for NodeExpiry loses every peer's row, as ALFRED's
+// alfred.nodeExpiry did for silent peers.
+func (m *Manager) sweepLoop(ctx context.Context) {
+	for {
+		if err := m.deps.Nodes.ExpireNodes(ctx, m.deps.NodeExpiry); err != nil && ctx.Err() == nil {
+			m.log.Warn().Err(err).Msg("mind: sweep mesh_nodes")
+		}
+
+		if !m.wait(ctx, NodeSweep) {
+			return
+		}
+	}
 }

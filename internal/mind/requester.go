@@ -165,6 +165,17 @@ func (r *Requester) Unmatched() uint64 { return r.unmatched.Load() }
 // GROUP_MISMATCH, ErrNoReply when every try timed out, and ctx's error
 // when ctx ends first.
 func (r *Requester) Do(ctx context.Context, dst MAC, t MessageType, body Message) (Response, error) {
+	return r.do(ctx, dst, t, body, RequestTries)
+}
+
+// DoOnce is Do with a single try. Node info pulls are not retried, since
+// the next viewer round covers a miss (spec section 3, Node info pull); it
+// returns ErrNoReply after one RequestTimeout without a reply.
+func (r *Requester) DoOnce(ctx context.Context, dst MAC, t MessageType, body Message) (Response, error) {
+	return r.do(ctx, dst, t, body, 1)
+}
+
+func (r *Requester) do(ctx context.Context, dst MAC, t MessageType, body Message, tries int) (Response, error) {
 	if !t.IsRequest() {
 		return Response{}, fmt.Errorf("mind: request %s: %w", t, ErrBodyType)
 	}
@@ -202,7 +213,7 @@ func (r *Requester) Do(ctx context.Context, dst MAC, t MessageType, body Message
 		r.mu.Unlock()
 	}()
 
-	for range RequestTries {
+	for range tries {
 		resp, done, tryErr := r.try(ctx, w, Header{Dst: dst, Src: r.self, Type: t, Scope: scope, Seq: seq, Boot: r.boot}, plain, key)
 		if done {
 			return resp, tryErr

@@ -148,7 +148,7 @@ func TestStartMind_disabledOrBadSubnetStartsNothing(t *testing.T) {
 				v.Set(k, val)
 			}
 
-			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, zerolog.Nop()))
+			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, mindNodeInfo{}, zerolog.Nop()))
 		})
 	}
 }

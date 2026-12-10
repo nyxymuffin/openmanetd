@@ -58,13 +58,16 @@ type APIServer struct {
 	MeshOrigProvider      batmanadv.OriginatorTopologyProvider
 	MeshVisProvider       batmanadv.VisProvider
 	MeshNeighborsProvider batmanadv.MeshNeighborsProvider
-	BatctlSnapshotter     *handlers.BatctlSnapshotter
-	SystemSnapshotter     *handlers.SystemSnapshotter
-	Logread               logs.LogProvider
-	Dmesg                 logs.LogProvider
-	SessionStore          *auth.SessionStore
-	Authenticator         auth.Authenticator
-	Sysupgrade            *sysupgrade.Manager
+	// MeshWatcher is told when the mesh pages poll (MIND's viewer); nil
+	// when MIND is off.
+	MeshWatcher       handlers.MeshWatcher
+	BatctlSnapshotter *handlers.BatctlSnapshotter
+	SystemSnapshotter *handlers.SystemSnapshotter
+	Logread           logs.LogProvider
+	Dmesg             logs.LogProvider
+	SessionStore      *auth.SessionStore
+	Authenticator     auth.Authenticator
+	Sysupgrade        *sysupgrade.Manager
 	// Setup wizard dependencies. Each is constructed in
 	// internal/openmanet/openmanet.go and passed through here so the
 	// server registration block can stay declarative.
@@ -107,8 +110,9 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	wifi := handlers.EnsureCachedWireless(cfg.Wifi)
 
 	nodeSvc := &handlers.NodeService{
-		DB:  cfg.DB,
-		Log: cfg.Log,
+		DB:      cfg.DB,
+		Log:     cfg.Log,
+		Watcher: cfg.MeshWatcher,
 	}
 	api.Handle(services.NewNodeServiceHandler(nodeSvc, connect.WithInterceptors(validateInterceptor)))
 
@@ -225,6 +229,7 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		NodeSvc:           nodeSvc,
 		MeshSvc:           meshSvc,
 		InterfaceSvc:      ifaceSvc,
+		Watcher:           cfg.MeshWatcher,
 	}
 	if cfg.BatctlSnapshotter != nil {
 		meshTopoSvc.ParseBatHosts = cfg.BatctlSnapshotter.ParseBatHosts

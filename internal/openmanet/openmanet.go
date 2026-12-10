@@ -63,6 +63,12 @@ func Start(staticFS fs.FS) {
 		cfg.GetBatmanInterface(),
 		handlers.DefaultBatctlSnapshotInterval,
 	)
+
+	// With mind.enable, MIND's pulled links stand in for batadv-vis: the
+	// snapshotter serves the vis document from the MIND topology instead of
+	// forking batadv-vis every refresh.
+	mindTopo, mindProvider := newMindProviders(cfg.GetMindEnable(), batctlSnapshotter)
+
 	batctlSnapshotter.Start(ctx)
 
 	// Create Comms manager (always, so the API handler can use it even if comms is currently disabled)
@@ -125,10 +131,10 @@ func Start(staticFS fs.FS) {
 			BatInterface:               cfg.GetBatmanInterface(),
 			SocketPath:                 cfg.GetAlfredSocketPath(),
 			GatewayDataType:            alfredWorkerEnabled(cfg.GetAlfredDataTypeGateway(), cfg.GetMindEnable()),
-			NodeDataType:               cfg.GetAlfredDataTypeNode(),
+			NodeDataType:               alfredWorkerEnabled(cfg.GetAlfredDataTypeNode(), cfg.GetMindEnable()),
 			PositionDataType:           cfg.GetAlfredDataTypePosition(),
 			AddressReservationDataType: alfredWorkerEnabled(cfg.GetAlfredDataTypeAddressReservation(), cfg.GetMindEnable()),
-			MeshNeighborsDataType:      cfg.GetAlfredDataTypeMeshNeighbors(),
+			MeshNeighborsDataType:      alfredWorkerEnabled(cfg.GetAlfredDataTypeMeshNeighbors(), cfg.GetMindEnable()),
 			NodeExpiry:                 cfg.GetAlfredNodeExpiry(),
 			DB:                         db,
 		})
@@ -141,14 +147,6 @@ func Start(staticFS fs.FS) {
 		return alfredManager
 	}, log)
 
-	// MIND (mind.enable) runs beside ALFRED until ALFRED is removed; its
-	// gateway lookup and address claims replace the ALFRED gateway and
-	// address reservation workers, which are kept off above while it is
-	// enabled.
-	if startMind(ctx, cfg, batctlSnapshotter, logger.GetLogger("mind")) {
-		log.Info().Msg("MIND enabled; ALFRED gateway and address reservation workers stay off")
-	}
-
 	// Clear the batman-adv hosts file on startup
 	// to remove any stale entries
 	// Stale entries can cause issues with name resolution for nodes that have changed IPs
@@ -156,6 +154,17 @@ func Start(staticFS fs.FS) {
 	err = batmanadv.ClearBatHosts()
 	if err != nil {
 		log.Error().Err(err).Msg("Error clearing batman-adv hosts file on startup")
+	}
+
+	// MIND (mind.enable) runs beside ALFRED until ALFRED is removed; its
+	// gateway lookup, address claims and node info replace the ALFRED
+	// gateway, address reservation, node and neighbours workers, which are
+	// kept off above while it is enabled. It starts after the bat-hosts
+	// clear, since its viewer writes that file.
+	mindInfo := newMindNodeInfo(mindTopo, db, gps)
+
+	if startMind(ctx, cfg, batctlSnapshotter, mindInfo, logger.GetLogger("mind")) {
+		log.Info().Msg("MIND enabled; ALFRED gateway, address reservation, node and neighbours workers stay off")
 	}
 
 	// The snapshotter's first refresh ran before the clear above, so its
@@ -238,7 +247,7 @@ func Start(staticFS fs.FS) {
 	// for the topology handler's gossip-aware classifier. Shares the
 	// Alfred client opened by the management module so we don't open a
 	// second connection to the socket.
-	meshNeighborsSnap := startMeshNeighborsSnapshotter(ctx, cfg, manager)
+	meshNeighborsSnap, meshVis := meshProviders(startMeshNeighborsSnapshotter(ctx, manager), batctlSnapshotter, mindProvider)
 
 	// Set up session-based authentication when enabled.
 	var (
@@ -284,7 +293,7 @@ func Start(staticFS fs.FS) {
 		Mixer:                 mixerVol,
 		MeshDeltaTracker:      meshDeltaTracker,
 		MeshOrigProvider:      meshOrigProvider,
-		MeshVisProvider:       batctlSnapshotter,
+		MeshVisProvider:       meshVis,
 		MeshNeighborsProvider: meshNeighborsSnap,
 		BatctlSnapshotter:     batctlSnapshotter,
 		SystemSnapshotter:     sysSnapshotter,
@@ -309,6 +318,8 @@ func Start(staticFS fs.FS) {
 		SetupReloader:       &system.InitDReloader{},
 		SetupRNG:            setupRNG,
 	}
+
+	apiServer.MeshWatcher = mindInfo.watcher()
 
 	// buildWifiProvider returns nil when nl80211 failed to initialize
 	// (NewDeviceSettings left WirelessConfig nil); both consumers then stay
@@ -565,16 +576,16 @@ func buildWifiProvider(wirelessConfig *mgmt.WirelessConfig) *handlers.CachedWire
 }
 
 // startMeshNeighborsSnapshotter constructs and starts the
-// MeshNeighborsSnapshotter when alfred is enabled and the manager has
-// produced a client. Returns a typed-nil-safe interface value (the
+// MeshNeighborsSnapshotter when the ALFRED neighbours worker runs (alfred
+// enabled, its data type on, MIND off) and the manager has produced a
+// client. Returns a typed-nil-safe interface value (the
 // literal `nil`, not a typed nil pointer wrapped in an interface) so
 // the APIServer nil-check on the field behaves correctly.
 func startMeshNeighborsSnapshotter(
 	ctx context.Context,
-	cfg *config.Config,
 	manager *mgmt.ManagementConfig,
 ) batmanadv.MeshNeighborsProvider {
-	if manager == nil || !cfg.GetAlfredDataTypeMeshNeighbors() {
+	if manager == nil || !manager.MeshNeighborsDataType {
 		return nil
 	}
 
