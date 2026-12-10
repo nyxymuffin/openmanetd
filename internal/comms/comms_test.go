@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"golang.org/x/net/ipv4"
 
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
+	"github.com/openmanet/openmanetd/internal/comms/codec"
+	"github.com/openmanet/openmanetd/internal/comms/codec/codectest"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -28,7 +31,7 @@ func makeRTPBytes(t *testing.T, _ uint16) []byte {
 	}
 	defer sess.Close() //nolint:errcheck
 
-	if err := sess.Send([]byte{0xAA, 0xBB}); err != nil {
+	if err := sess.Send([]byte{0xAA, 0xBB}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -232,53 +235,61 @@ func TestNewComms_Defaults(t *testing.T) {
 	}
 }
 
-// TestEncoderComplexity_DefaultIsMIPSFriendly pins the default Opus encoder
-// complexity at a value the slowest target hardware (MIPS edge routers) can
-// keep up with in real time. Complexity 10 saturated the per-frame budget
-// and surfaced as RX stutter — see the comment block at the constant
-// definition for the full incident context. Bumping this back up requires
-// re-validating against the target hardware.
-func TestEncoderComplexity_DefaultIsMIPSFriendly(t *testing.T) {
-	const maxAllowed = 5
-
-	if encoderComplexity > maxAllowed {
-		t.Fatalf("encoderComplexity = %d, want <= %d "+
-			"(MIPS targets cannot keep up with higher values)",
-			encoderComplexity, maxAllowed)
-	}
-}
-
-// TestBuildEncoder_UsesDefaultComplexity verifies that buildEncoder falls
-// back to the package default when CommsConfig.EncoderComplexity is unset,
-// and that the default produces a working encoder.
-func TestBuildEncoder_UsesDefaultComplexity(t *testing.T) {
-	cfg := &CommsConfig{Log: zerolog.Nop()}
+// TestBuildEncoder_RunsHelper verifies buildEncoder starts the configured
+// helper and produces one IMBE codeword per frame.
+func TestBuildEncoder_RunsHelper(t *testing.T) {
+	cfg := &CommsConfig{Log: zerolog.Nop(), VocoderPath: codectest.HelperPath(t, codectest.ModeWorking)}
 
 	enc, err := cfg.buildEncoder()
 	if err != nil {
-		t.Fatalf("buildEncoder with default complexity: %v", err)
+		t.Fatalf("buildEncoder: %v", err)
 	}
 
-	if enc == nil {
-		t.Fatal("buildEncoder returned nil encoder")
-	}
+	t.Cleanup(func() { _ = enc.Close() })
 
-	t.Cleanup(func() {
-		_ = enc.Close()
-	})
-
-	// Smoke test: a single frame round-trip succeeds with the default
-	// complexity. Encoded length is non-deterministic but must be > 0.
-	pcm := make([]int16, audiopool.FrameSize)
-	out := make([]byte, 4000)
-
-	n, err := enc.EncodeS16(pcm, out)
+	n, err := enc.EncodeS16(make([]int16, audiopool.FrameSize), make([]byte, codec.IMBEFrameBytes))
 	if err != nil {
-		t.Fatalf("EncodeS16 with default complexity: %v", err)
+		t.Fatalf("EncodeS16: %v", err)
 	}
 
-	if n <= 0 {
-		t.Fatalf("EncodeS16 produced %d bytes, want > 0", n)
+	if n != codec.IMBEFrameBytes {
+		t.Fatalf("EncodeS16 produced %d bytes, want %d", n, codec.IMBEFrameBytes)
+	}
+}
+
+// TestBuildEncoder_PassesExternalVocoder verifies cfg.ExternalVocoder
+// reaches the helper (the fake marks codewords when given --external).
+func TestBuildEncoder_PassesExternalVocoder(t *testing.T) {
+	cfg := &CommsConfig{
+		Log:             zerolog.Nop(),
+		VocoderPath:     codectest.HelperPath(t, codectest.ModeWorking),
+		ExternalVocoder: "/opt/vocoder/libambe.so",
+	}
+
+	enc, err := cfg.buildEncoder()
+	if err != nil {
+		t.Fatalf("buildEncoder: %v", err)
+	}
+
+	t.Cleanup(func() { _ = enc.Close() })
+
+	out := make([]byte, codec.IMBEFrameBytes)
+	if _, err := enc.EncodeS16(make([]int16, audiopool.FrameSize), out); err != nil {
+		t.Fatalf("EncodeS16: %v", err)
+	}
+
+	if out[codec.IMBEFrameBytes-1] != codectest.ExternalMarker {
+		t.Fatalf("helper did not get --external (last byte %#x)", out[codec.IMBEFrameBytes-1])
+	}
+}
+
+// TestBuildEncoder_MissingHelper verifies a missing helper fails comms
+// start loudly instead of producing a silent transmitter.
+func TestBuildEncoder_MissingHelper(t *testing.T) {
+	cfg := &CommsConfig{Log: zerolog.Nop(), VocoderPath: filepath.Join(t.TempDir(), "imbe-vocoder")}
+
+	if _, err := cfg.buildEncoder(); err == nil {
+		t.Fatal("buildEncoder with a missing helper: want error")
 	}
 }
 
@@ -288,13 +299,14 @@ func TestBuildEncoder_UsesDefaultComplexity(t *testing.T) {
 // callback runs on its own audio thread, so decoder state must never be
 // shared between ports.
 func TestBuildPortDecoders_DistinctPerReceivePort(t *testing.T) {
+	cfg := &CommsConfig{Log: zerolog.Nop(), VocoderPath: codectest.HelperPath(t, codectest.ModeWorking)}
 	ports := []*PortChannel{
 		{Receiver: rtp.NewSwappableReceiver(newMockReader())},
 		{}, // send-only: no receive socket, no decoder needed
 		{Receiver: rtp.NewSwappableReceiver(newMockReader())},
 	}
 
-	if err := buildPortDecoders(ports); err != nil {
+	if err := cfg.buildPortDecoders(ports); err != nil {
 		t.Fatalf("buildPortDecoders: %v", err)
 	}
 
@@ -318,40 +330,6 @@ func TestBuildPortDecoders_DistinctPerReceivePort(t *testing.T) {
 		t.Error("send-only port should not get a decoder")
 	}
 }
-
-// TestBuildCodec_HonorsExplicitComplexity verifies that an in-range
-// CommsConfig.EncoderComplexity overrides the default. The 0 / >10 / negative
-// branches all fall through to the default.
-func TestBuildCodec_HonorsExplicitComplexity(t *testing.T) {
-	tests := []struct {
-		name string
-		in   int
-	}{
-		{"explicit_low", 1},
-		{"explicit_mid", 5},
-		{"explicit_high", 10},
-		{"zero_falls_back", 0},
-		{"negative_falls_back", -3},
-		{"too_high_falls_back", 11},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := &CommsConfig{Log: zerolog.Nop(), EncoderComplexity: tc.in}
-
-			enc, err := cfg.buildEncoder()
-			if err != nil {
-				t.Fatalf("buildEncoder(%d): %v", tc.in, err)
-			}
-
-			t.Cleanup(func() {
-				_ = enc.Close()
-			})
-		})
-	}
-}
-
-// ─── applyDefaults tests ──────────────────────────────────────────────────────
 
 func TestApplyDefaults_AllEmptyGetsDefaults(t *testing.T) {
 	// Ensure RtpID fallback can use the real hostname.
@@ -471,6 +449,38 @@ func TestApplyDefaults_BluetoothAudioDeviceHintDoesNotOverrideExplicit(t *testin
 
 	if cfg.BluetoothOutputDevice != "hw:1" {
 		t.Errorf("BluetoothOutputDevice overwritten; got %q", cfg.BluetoothOutputDevice)
+	}
+}
+
+func TestApplyDefaults_BS22SelectsSCOAudio(t *testing.T) {
+	cfg := &CommsConfig{ControlSource: controlSourceBS22}
+	cfg.applyDefaults()
+
+	if cfg.BluetoothAudioDeviceHint != bs22SCODeviceSpec {
+		t.Fatalf("BluetoothAudioDeviceHint = %q, want %q", cfg.BluetoothAudioDeviceHint, bs22SCODeviceSpec)
+	}
+
+	if cfg.BluetoothInputDevice != bs22SCODeviceSpec {
+		t.Fatalf("BluetoothInputDevice = %q, want %q", cfg.BluetoothInputDevice, bs22SCODeviceSpec)
+	}
+
+	if cfg.BluetoothOutputDevice != bs22SCODeviceSpec {
+		t.Fatalf("BluetoothOutputDevice = %q, want %q", cfg.BluetoothOutputDevice, bs22SCODeviceSpec)
+	}
+}
+
+func TestApplyDefaults_BlueALSAXEventKeepsExplicitAudioSpecs(t *testing.T) {
+	explicit := "bluealsa:DEV=41:42:86:99:1D:61,PROFILE=sco"
+	cfg := &CommsConfig{
+		ControlSource:            controlSourceBlueALSAXEvent,
+		BluetoothAudioDeviceHint: explicit,
+		BluetoothInputDevice:     explicit,
+		BluetoothOutputDevice:    explicit,
+	}
+	cfg.applyDefaults()
+
+	if cfg.BluetoothAudioDeviceHint != explicit || cfg.BluetoothInputDevice != explicit || cfg.BluetoothOutputDevice != explicit {
+		t.Fatalf("explicit BlueALSA audio specs were changed: hint=%q input=%q output=%q", cfg.BluetoothAudioDeviceHint, cfg.BluetoothInputDevice, cfg.BluetoothOutputDevice)
 	}
 }
 

@@ -48,8 +48,9 @@ type CommsService struct {
 	Service      func() *comms.Service
 	Mixer        AudioMixer
 
-	// mu serializes UpdateAudioMixer: the hardware write and the config
-	// persist must not interleave between concurrent requests.
+	// mu serializes the update RPCs: a hardware or secret-file write and the
+	// config persist (and any comms restart) must not interleave between
+	// concurrent requests.
 	mu sync.Mutex
 }
 
@@ -71,6 +72,10 @@ func controlSourceToProto(src string) commsv1.ControlSource {
 		return commsv1.ControlSource_CONTROL_SOURCE_NANOPTT
 	case "web":
 		return commsv1.ControlSource_CONTROL_SOURCE_WEB
+	case "bs22":
+		return commsv1.ControlSource_CONTROL_SOURCE_BS22
+	case "bluealsa_xevent":
+		return commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT
 	default:
 		return commsv1.ControlSource_CONTROL_SOURCE_OPENVLM
 	}
@@ -83,6 +88,10 @@ func protoToControlSource(src commsv1.ControlSource) string {
 		return "nanoptt"
 	case commsv1.ControlSource_CONTROL_SOURCE_WEB:
 		return "web"
+	case commsv1.ControlSource_CONTROL_SOURCE_BS22:
+		return "bs22"
+	case commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT:
+		return "bluealsa_xevent"
 	case commsv1.ControlSource_CONTROL_SOURCE_OPENVLM:
 		return "openvlm"
 	default:
@@ -165,10 +174,9 @@ func (c *CommsService) GetCommsStatus(_ context.Context, _ *emptypb.Empty) (*com
 	)
 
 	if c.Cfg.GetCommsEnable() {
-		codec = fmt.Sprintf("OPUS %dK", comms.TargetBitrate/1000)
-		// Opus frame duration in ms. Sourced from the fixed audiopool frame
-		// size (960 samples at 48 kHz = 20 ms); if the encoder ever exposes
-		// a variable frame size, read it from a snapshot instead.
+		// P25 IMBE: 88 voice bits per 20 ms frame = 4.4 kbps, one frame per
+		// packet.
+		codec = "IMBE 4.4K"
 		ptimeMs = 20
 	}
 
@@ -180,7 +188,9 @@ func (c *CommsService) GetCommsStatus(_ context.Context, _ *emptypb.Empty) (*com
 		PtimeMs:             ptimeMs,
 		// TODO(api-plan): populate round_trip_ms from RTCP SR/RR once the
 		// RTP session tracks receiver reports.
-		RoundTripMs: 0,
+		RoundTripMs:    0,
+		TalkgroupNames: talkGroupNamesToProto(c.Cfg),
+		RadioId:        uint32(max(c.Cfg.GetCommsRadioID(), 0)), //nolint:gosec // validated 0-0xFFFFFF
 	}, nil
 }
 
@@ -208,6 +218,8 @@ func buildTalkGroupStates(svc *comms.Service) []*commsv1.TalkGroupState {
 			Port:           int32(s.Port),
 			SendEnabled:    s.SendEnabled,
 			ReceiveEnabled: s.ReceiveEnabled,
+			Encrypted:      s.KeyID != 0,
+			KeyId:          uint32(s.KeyID),
 		})
 	}
 
@@ -430,7 +442,7 @@ func (c *CommsService) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEvent
 	return &commsv1.SendPTTEventResponse{Success: true}, nil
 }
 
-// StreamAudioTx receives a stream of Opus-encoded audio frames from the web
+// StreamAudioTx receives a stream of IMBE audio frames from the web
 // client and injects them into the RTP send path. Returns FailedPrecondition
 // when the web audio bridge is not active.
 func (c *CommsService) StreamAudioTx(_ context.Context, stream *connect.ClientStream[commsv1.StreamAudioTxRequest]) (*commsv1.StreamAudioTxResponse, error) {
@@ -442,6 +454,14 @@ func (c *CommsService) StreamAudioTx(_ context.Context, stream *connect.ClientSt
 	var count uint32
 
 	for stream.Receive() {
+		// Comms restarted: end the stream so the client reopens it on the
+		// new bridge instead of sending into the stopped one.
+		select {
+		case <-bridge.Done():
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("comms restarted; reopen the stream"))
+		default:
+		}
+
 		msg := stream.Msg()
 		bridge.InjectTxFrame(msg.GetOpusData())
 
@@ -457,7 +477,7 @@ func (c *CommsService) StreamAudioTx(_ context.Context, stream *connect.ClientSt
 	return &commsv1.StreamAudioTxResponse{FramesReceived: count}, nil
 }
 
-// StreamAudioRx streams Opus-encoded audio frames received from the mesh
+// StreamAudioRx streams IMBE audio frames received from the mesh
 // back to the web client. Returns FailedPrecondition when the web audio
 // bridge is not active.
 func (c *CommsService) StreamAudioRx(ctx context.Context, _ *commsv1.StreamAudioRxRequest, stream *connect.ServerStream[commsv1.StreamAudioRxResponse]) error {
@@ -478,6 +498,10 @@ func (c *CommsService) StreamAudioRx(ctx context.Context, _ *commsv1.StreamAudio
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-bridge.Done():
+			// Comms restarted: end the stream so the client reattaches to
+			// the new runtime's bridge.
+			return nil
 		case frame, ok := <-bridge.RxFrames():
 			if !ok {
 				return nil
@@ -492,6 +516,7 @@ func (c *CommsService) StreamAudioRx(ctx context.Context, _ *commsv1.StreamAudio
 				OpusData:  frame.Data(),
 				Sequence:  seq,
 				Talkgroup: int32(frame.Channel()),
+				RadioId:   frame.RadioID(),
 			})
 
 			frame.Release()

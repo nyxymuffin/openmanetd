@@ -275,22 +275,29 @@ func (m *mockEventSource) Events(_ context.Context) <-chan control.PTTEvent {
 
 // ─── mockRTPSender ───────────────────────────────────────────────────────────
 
-// mockRTPSender satisfies RTPSender. Sent payloads accumulate in Payloads.
+// mockRTPSender satisfies RTPSender. Sent payloads accumulate in Payloads
+// and their header extensions (nil for clear frames) in Exts.
 type mockRTPSender struct {
 	sendErr  error
 	Payloads [][]byte
+	Exts     [][]byte
 	mu       sync.Mutex
 }
 
-func (m *mockRTPSender) Send(payload []byte) error {
+func (m *mockRTPSender) Send(payload, ext []byte) error {
 	if m.sendErr != nil {
 		return m.sendErr
 	}
 
 	m.mu.Lock()
-	cp := make([]byte, len(payload))
-	copy(cp, payload)
-	m.Payloads = append(m.Payloads, cp)
+	m.Payloads = append(m.Payloads, append([]byte(nil), payload...))
+
+	var extCopy []byte
+	if ext != nil {
+		extCopy = append([]byte{}, ext...)
+	}
+
+	m.Exts = append(m.Exts, extCopy)
 	m.mu.Unlock()
 
 	return nil
@@ -399,3 +406,34 @@ func (g *fakeGatedEnqueue) enqueue(f []int16) bool {
 }
 
 func (g *fakeGatedEnqueue) close() { close(g.stop) }
+
+// fakeBluetoothSession supplies explicit lifecycle consent to runtime tests.
+type fakeBluetoothSession struct {
+	mu        sync.Mutex // protects fields below
+	connected bool
+	active    bool
+	presses   []bool
+}
+
+func (f *fakeBluetoothSession) ConnectionAllowed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.connected
+}
+func (f *fakeBluetoothSession) CanTransmit() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.connected && f.active
+}
+func (f *fakeBluetoothSession) ObservePTT(pressed bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.presses = append(f.presses, pressed)
+}
+
+func (f *fakeBluetoothSession) ObserveAudioReady(bool)   {}
+func (f *fakeBluetoothSession) ObserveButtonsReady(bool) {}
+func (f *fakeBluetoothSession) ObserveHFPReady(bool)     {}

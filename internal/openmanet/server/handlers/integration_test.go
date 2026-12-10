@@ -735,7 +735,7 @@ func TestIntegration_StreamAudioRx_CarriesTalkgroup(t *testing.T) {
 			case <-prodCtx.Done():
 				return
 			case <-ticker.C:
-				bridge.PushRxFrame(3, []byte{0xAA, 0xBB})
+				bridge.PushRxFrame(3, []byte{0xAA, 0xBB}, 1001)
 			}
 		}
 	}()
@@ -747,7 +747,117 @@ func TestIntegration_StreamAudioRx_CarriesTalkgroup(t *testing.T) {
 	require.True(t, stream.Receive(), "expected an RX frame, got stream end: %v", stream.Err())
 	msg := stream.Msg()
 	assert.Equal(t, int32(3), msg.GetTalkgroup())
+	assert.Equal(t, uint32(1001), msg.GetRadioId())
 	assert.Equal(t, []byte{0xAA, 0xBB}, msg.GetOpusData())
+}
+
+// newWebAudioClient serves CommsService over a comms runtime holding
+// bridge and returns a client for it.
+func newWebAudioClient(t *testing.T, bridge *webaudio.Bridge) commsconnect.CommsServiceClient {
+	t.Helper()
+
+	svc := &comms.Service{Rt: &comms.CommsRuntime{WebBridge: bridge}}
+
+	mux := http.NewServeMux()
+	mux.Handle(commsconnect.NewCommsServiceHandler(&handlers.CommsService{
+		Cfg:     &config.Config{CommsEnable: true},
+		Log:     zerolog.Nop(),
+		Service: func() *comms.Service { return svc },
+	}, connect.WithInterceptors(validate.NewInterceptor())))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	return commsconnect.NewCommsServiceClient(http.DefaultClient, srv.URL, connect.WithGRPCWeb())
+}
+
+// TestIntegration_StreamAudioRx_EndsWhenBridgeCloses pins the restart
+// contract: when comms stops and closes its bridge, the RX stream ends so
+// the web server reattaches to the next runtime's bridge instead of
+// waiting on the old one forever.
+func TestIntegration_StreamAudioRx_EndsWhenBridgeCloses(t *testing.T) {
+	bridge := webaudio.NewBridge(zerolog.Nop(), nil)
+	client := newWebAudioClient(t, bridge)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	// The client returns only after the handler's first Send, so keep
+	// frames coming until the stream is open (see CarriesTalkgroup).
+	prodCtx, prodCancel := context.WithCancel(context.Background())
+	prodDone := make(chan struct{})
+
+	go func() {
+		defer close(prodDone)
+
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-prodCtx.Done():
+				return
+			case <-ticker.C:
+				bridge.PushRxFrame(1, []byte{0xAA}, 0)
+			}
+		}
+	}()
+	t.Cleanup(func() { prodCancel(); <-prodDone })
+
+	stream, err := client.StreamAudioRx(ctx, &commsv1.StreamAudioRxRequest{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+	require.True(t, stream.Receive(), "expected an RX frame: %v", stream.Err())
+
+	prodCancel()
+	<-prodDone
+	bridge.Close()
+
+	for stream.Receive() { //nolint:revive // drain frames queued before Close
+	}
+
+	require.NoError(t, stream.Err(), "a closed bridge ends the stream cleanly")
+	require.NoError(t, ctx.Err(), "the stream must end on Close, not on the test timeout")
+}
+
+// TestIntegration_StreamAudioTx_RefusedAfterBridgeCloses: a TX stream
+// opened before a comms restart reports FailedPrecondition on the next
+// frame, so the web server reopens it on the new bridge.
+func TestIntegration_StreamAudioTx_RefusedAfterBridgeCloses(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		sent int
+	)
+
+	bridge := webaudio.NewBridge(zerolog.Nop(), func(_ []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		sent++
+	})
+	client := newWebAudioClient(t, bridge)
+	frame := make([]byte, 11)
+
+	stream, err := client.StreamAudioTx(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(&commsv1.StreamAudioTxRequest{OpusData: frame}))
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return sent == 1
+	}, 5*time.Second, 5*time.Millisecond, "the open bridge forwards the frame")
+
+	bridge.Close()
+
+	_ = stream.Send(&commsv1.StreamAudioTxRequest{OpusData: frame}) // may race the handler's return
+	_, err = stream.CloseAndReceive()
+	requireCode(t, err, connect.CodeFailedPrecondition)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 1, sent, "nothing reaches the stopped runtime")
 }
 
 func TestIntegration_StreamAudioRx_WebNotActive(t *testing.T) {

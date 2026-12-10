@@ -7,18 +7,19 @@ import (
 
 func TestEncodeDecodeAudioRX(t *testing.T) {
 	original := AudioRXMessage{
-		Channel:  3,
-		SSRC:     0x12345678,
-		Seq:      0x0A0B,
-		SrcIP:    [4]byte{192, 168, 1, 42},
-		OpusData: []byte{0xDE, 0xAD, 0xBE, 0xEF},
+		Channel: 3,
+		SSRC:    0x12345678,
+		Seq:     0x0A0B,
+		SrcIP:   [4]byte{192, 168, 1, 42},
+		RadioID: 16777215,
+		Payload: []byte{0xDE, 0xAD, 0xBE, 0xEF},
 	}
 
-	buf := make([]byte, AudioRXHeaderSize+len(original.OpusData))
+	buf := make([]byte, AudioRXHeaderSize+len(original.Payload))
 	n := EncodeAudioRX(buf, original)
 
-	if n != AudioRXHeaderSize+len(original.OpusData) {
-		t.Fatalf("EncodeAudioRX returned %d, want %d", n, AudioRXHeaderSize+len(original.OpusData))
+	if n != AudioRXHeaderSize+len(original.Payload) {
+		t.Fatalf("EncodeAudioRX returned %d, want %d", n, AudioRXHeaderSize+len(original.Payload))
 	}
 
 	if buf[0] != OpcodeAudioRX {
@@ -46,8 +47,12 @@ func TestEncodeDecodeAudioRX(t *testing.T) {
 		t.Errorf("SrcIP = %v, want %v", decoded.SrcIP, original.SrcIP)
 	}
 
-	if !bytes.Equal(decoded.OpusData, original.OpusData) {
-		t.Errorf("OpusData = %v, want %v", decoded.OpusData, original.OpusData)
+	if decoded.RadioID != original.RadioID {
+		t.Errorf("RadioID = %d, want %d", decoded.RadioID, original.RadioID)
+	}
+
+	if !bytes.Equal(decoded.Payload, original.Payload) {
+		t.Errorf("Payload = %v, want %v", decoded.Payload, original.Payload)
 	}
 }
 

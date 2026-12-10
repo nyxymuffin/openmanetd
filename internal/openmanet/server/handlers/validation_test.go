@@ -428,3 +428,75 @@ func TestValidation_UpdateLinkAlertsConfigRequest_RestoredAfterBounds(t *testing
 		})
 	}
 }
+
+// ── UpdateP25ConfigRequest / ImportKeyContainerRequest ───────────────────────
+
+func TestValidation_UpdateP25ConfigRequest(t *testing.T) {
+	v := newValidator(t)
+
+	ok := []*commsv1.UpdateP25ConfigRequest{
+		{},
+		{RadioId: proto.Uint32(0)},
+		{RadioId: proto.Uint32(16777215)},
+		{FnePresharedKey: []byte{}},
+		{FnePresharedKey: make([]byte, 32)},
+		{Fne: &commsv1.FNEConfig{TalkGroups: map[uint32]uint32{1: 1, 64: 16777215}}},
+	}
+	for i, req := range ok {
+		assert.NoError(t, v.Validate(req), "valid %d", i)
+	}
+
+	bad := map[string]*commsv1.UpdateP25ConfigRequest{
+		"radio ID too big":  {RadioId: proto.Uint32(16777216)},
+		"key 31 bytes":      {FnePresharedKey: make([]byte, 31)},
+		"key 33 bytes":      {FnePresharedKey: make([]byte, 33)},
+		"talk group 0":      {Fne: &commsv1.FNEConfig{TalkGroups: map[uint32]uint32{0: 1}}},
+		"talk group 65":     {Fne: &commsv1.FNEConfig{TalkGroups: map[uint32]uint32{65: 1}}},
+		"TGID 0":            {Fne: &commsv1.FNEConfig{TalkGroups: map[uint32]uint32{1: 0}}},
+		"TGID too big":      {Fne: &commsv1.FNEConfig{TalkGroups: map[uint32]uint32{1: 16777216}}},
+		"password too long": {FnePassword: proto.String(strings.Repeat("x", 257))},
+	}
+	for name, req := range bad {
+		assert.Error(t, v.Validate(req), name)
+	}
+}
+
+func TestValidation_ImportKeyContainerRequest(t *testing.T) {
+	v := newValidator(t)
+
+	assert.NoError(t, v.Validate(&commsv1.ImportKeyContainerRequest{Container: make([]byte, 4), Password: "p"}))
+	assert.NoError(t, v.Validate(&commsv1.ImportKeyContainerRequest{Container: make([]byte, 1<<20), Password: strings.Repeat("p", 256)}))
+
+	for name, req := range map[string]*commsv1.ImportKeyContainerRequest{
+		"no container":      {Password: "p"},
+		"container too big": {Container: make([]byte, 1<<20+1), Password: "p"},
+		"no password":       {Container: make([]byte, 4)},
+		"password too long": {Container: make([]byte, 4), Password: strings.Repeat("p", 257)},
+	} {
+		assert.Error(t, v.Validate(req), name)
+	}
+}
+
+func TestValidation_SetTalkGroupNameRequest(t *testing.T) {
+	v := newValidator(t)
+
+	assert.NoError(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 1, Name: ""}))
+	assert.NoError(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 64, Name: strings.Repeat("n", 24)}))
+	assert.Error(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 0}))
+	assert.Error(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 65}))
+	assert.Error(t, v.Validate(&commsv1.SetTalkGroupNameRequest{Talkgroup: 1, Name: strings.Repeat("n", 25)}))
+}
+
+func TestValidation_TalkGroupKeys(t *testing.T) {
+	v := newValidator(t)
+
+	assert.NoError(t, v.Validate(&commsv1.UpdateP25ConfigRequest{EncryptedTalkGroups: &commsv1.TalkGroupKeys{KeyIds: map[uint32]uint32{1: 1, 64: 65535}}}))
+
+	for name, m := range map[string]map[uint32]uint32{
+		"key ID 0":       {1: 0},
+		"key ID too big": {1: 65536},
+		"talk group 0":   {0: 1},
+	} {
+		assert.Error(t, v.Validate(&commsv1.UpdateP25ConfigRequest{EncryptedTalkGroups: &commsv1.TalkGroupKeys{KeyIds: m}}), name)
+	}
+}

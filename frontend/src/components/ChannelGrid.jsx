@@ -20,6 +20,7 @@ export default function ChannelGrid({
   onAliasChange,
   onReplay,
   replayAvailable,
+  secureChannels = {},
   tiles = false,
 }) {
   // Per-channel RX activity flag, recomputed every 150ms from the externally
@@ -93,6 +94,9 @@ export default function ChannelGrid({
                       {getLabel(c.ch).toUpperCase()}
                     </span>
                   )}
+                  {secureChannels[c.ch] ? (
+                    <span className="ch-tile-sec" title={`AES-256 encrypted, key ID ${secureChannels[c.ch]}`}>SEC</span>
+                  ) : null}
                 </div>
                 <div className="ch-tile-pills">
                   <button

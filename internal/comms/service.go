@@ -396,6 +396,10 @@ func (s *Service) TalkGroupStates() ([]McastPortState, error) {
 			SendEnabled:    pc.SendEnabled.Load(),
 			ReceiveEnabled: pc.ReceiveEnabled.Load(),
 		}
+
+		if pc.crypt != nil {
+			states[i].KeyID = pc.crypt.kid
+		}
 	}
 
 	return states, nil

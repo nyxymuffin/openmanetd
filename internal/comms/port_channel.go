@@ -39,6 +39,8 @@ type McastPortState struct {
 	Port           int
 	SendEnabled    bool
 	ReceiveEnabled bool
+	// KeyID is the P25 key ID of an encrypted talk group, 0 when clear.
+	KeyID uint16
 }
 
 // ─── PortChannel ─────────────────────────────────────────────────────────────
@@ -64,13 +66,13 @@ type McastPortState struct {
 // drains it before falling through to playoutOneFrame so beeps preempt one
 // frame of jitter-buffered audio.
 type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit directly above the playback fields it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
-	// Decoder is this port's private Opus decoder, allocated by
+	// Decoder is this port's private IMBE decoder, allocated by
 	// buildPortDecoders for every receive-capable port. It MUST NOT be
 	// shared between ports: each port's malgo playback callback runs on its
 	// own audio thread and any number of ports can be receive-enabled
-	// concurrently, so a shared decoder would be a C-level data race inside
-	// libopus — and even serialized, interleaving two RTP streams through
-	// one stateful decoder corrupts the prediction state of both. Per-port
+	// concurrently, so a shared decoder would interleave requests on one
+	// helper process — and even serialized, interleaving two RTP streams
+	// through one stateful decoder corrupts the vocoder state of both. Per-port
 	// state also keeps PLC continuity correct per stream.
 	Decoder codec.AudioDecoder
 	RTPSess rtp.Sender
@@ -97,11 +99,20 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	Receiver       *rtp.SwappableReceiver
 	Jitter         *rtp.JitterBuffer
 	PlaybackBuffer chan []int16 // set once, with Receiver (buildSinglePortChannel); read lock-free
-	cfg            McastPortConfig
-	RxGate         control.HalfDuplexGate
+	// crypt is the talk group's encryption state, nil for a clear talk
+	// group. Set by buildPortCrypt before the runtime is published.
+	crypt *portCrypt
+	// fne is the FNE gateway's state for this talk group, nil unless this
+	// node bridges it. Set by buildFNEBridge before the runtime is
+	// published.
+	fne    *fneBridgePort
+	cfg    McastPortConfig
+	RxGate control.HalfDuplexGate
 	// mutedRxAt is the unix nanos of the last peer RTP that arrived while the
 	// port was muted. RxGate skips those; the link check counts both.
-	mutedRxAt         atomic.Int64
+	mutedRxAt atomic.Int64
+	// heardRID is the radio ID of the last admitted voice frame (0 = none).
+	heardRID          atomic.Uint32
 	ConsecutivePLC    int
 	PlaybackUnderruns atomic.Int64
 	RxPkts            atomic.Int64
@@ -110,6 +121,7 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	RxPushed          atomic.Int64
 	RxPushRejected    atomic.Int64
 	WebPoppedSkipped  atomic.Int64
+	cryptCounters
 	// QoSDSCP and QoSSOPriority record the QoS marking the kernel actually
 	// holds on this port's RTP sender socket (read back after
 	// setQoSMarking at build time; RTCP carries identical marking). Both
@@ -295,4 +307,38 @@ func (pc *PortChannel) closePartial() {
 	if pc.RTCPSend != nil {
 		_ = pc.RTCPSend.Close()
 	}
+
+	if pc.Decoder != nil {
+		_ = pc.Decoder.Close()
+	}
+}
+
+// closeReceiveSide releases what Start's teardown owns for one port: the
+// receive socket, the RTP session, and the decoder's helper process.
+func (pc *PortChannel) closeReceiveSide() {
+	if pc.Receiver != nil {
+		_ = pc.Receiver.Close()
+	}
+
+	if s, ok := pc.RTPSess.(*rtp.Session); ok && s != nil {
+		_ = s.Close()
+	}
+
+	if pc.Decoder != nil {
+		_ = pc.Decoder.Close()
+	}
+}
+
+func (pc *PortChannel) setBluetoothVolume(gain int) bool {
+	pc.playbackMu.Lock()
+	stream := pc.PlaybackStream
+	pc.playbackMu.Unlock()
+
+	if volume, ok := stream.(interface{ SetBluetoothVolume(int) }); ok {
+		volume.SetBluetoothVolume(gain)
+
+		return true
+	}
+
+	return false
 }

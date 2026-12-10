@@ -185,22 +185,25 @@ describe('TestRxAudioCallback', () => {
     mockWsInstances[0].readyState = MockWebSocket.OPEN;
 
     // Build an RX_AUDIO message:
-    // [0x01][ch=2][ssrc(4)][seq(2)][ip 10.0.1.5][opus payload 0xAA 0xBB]
+    // [0x01][ch=2][ssrc(4)][seq(2)][ip 10.0.1.5][rid 16777215][payload 0xAA 0xBB]
     const msg = new Uint8Array([
       0x01,       // type
       2,          // channel
       0, 0, 0, 1, // SSRC
       0, 42,      // sequence
       10, 0, 1, 5, // source IP
+      0, 0xff, 0xff, 0xff, // radio ID
       0xaa, 0xbb, // opus payload
     ]);
 
     mockWsInstances[0].onmessage({ data: msg.buffer });
 
     expect(rxFn).toHaveBeenCalledTimes(1);
-    const [ch, srcIP, opusData] = rxFn.mock.calls[0];
+    const [ch, srcIP, opusData, radioId] = rxFn.mock.calls[0];
     expect(ch).toBe(2);
     expect(srcIP).toBe('10.0.1.5');
+    expect(radioId).toBe(16777215);
+    expect(opusData).toHaveLength(2);
     expect(opusData[0]).toBe(0xaa);
     expect(opusData[1]).toBe(0xbb);
   });

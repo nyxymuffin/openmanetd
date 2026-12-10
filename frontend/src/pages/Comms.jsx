@@ -8,11 +8,12 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import './Comms.css';
+import { Link } from 'react-router-dom';
 import { CHANNELS_DEF, LINK_CUE, MSG_TYPE, RX_WAVE_HISTORY, VOX_HANGTIME_MS } from '../constants.js';
 import { connect as wsConnect, disconnect as wsDisconnect, setCallbacks as wsSetCallbacks, sendToggle as wsSendToggle, sendByte as wsSendByte, send as wsSend, isOpen as wsIsOpen } from '../services/websocketService.js';
-import { initAudio, decodeAndPlay, resetTxTimestamp, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
+import { initAudio, decodeAndPlay, resetEncoder, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
 import { isReady as whisperIsReady, initWhisper, feedAudio as whisperFeedAudio, checkSilenceAndTranscribe, checkWhisperAvailable } from '../services/whisperService.js';
-import { fetchCommsStatus } from '../services/commsApi.js';
+import { fetchCommsStatus, setTalkGroupName } from '../services/commsApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 import { useMeshStatus } from '../hooks/useMeshStatus.js';
 import { synthCue } from '../services/linkCues.js';
@@ -23,6 +24,7 @@ import AudioControls from '../components/AudioControls.jsx';
 import AudioFileTxPanel from '../components/AudioFileTx.jsx';
 import DeviceAudioPanel from './DeviceAudioPanel.jsx';
 import LinkAlertsPanel from './LinkAlertsPanel.jsx';
+import P25Panel from './P25Panel.jsx';
 import Transcript from '../components/Transcript.jsx';
 import RxWaveform from '../components/RxWaveform.jsx';
 import MicMeter from '../components/MicMeter.jsx';
@@ -37,6 +39,9 @@ const MAX_CHAT = 200;
 // A restored cue that lands during the operator's own TX waits for the
 // release, but no longer than this; it matches the device's 30 s rule.
 const RESTORED_MAX_DEFER_MS = 30000;
+
+// Stable empty map so ChannelGrid props don't change while status is null.
+const NO_SECURE_CHANNELS = Object.freeze({});
 
 export default function CommsPage() {
   // ---------------------------------------------------------------------------
@@ -71,12 +76,10 @@ export default function CommsPage() {
   const voxActiveRef = useRef(false);
   const micLevelRef = useRef(0);
 
-  // Channel aliases
-  const [channelAliases, setChannelAliases] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('channelAliases')) || {};
-    } catch { return {}; }
-  });
+  // Channel names live on the node (commsStatus.channelNames); a rename
+  // shows at once from pendingNames until the node answers.
+  const [pendingNames, setPendingNames] = useState({});
+  const namesMigratedRef = useRef(false);
 
   // Replay availability
   const [replayAvailable, setReplayAvailable] = useState({});
@@ -101,6 +104,7 @@ export default function CommsPage() {
   // RX tracking
   const rxLastTimeRef = useRef({});
   const rxLastSourceRef = useRef(null); // { ch, ip, ts } most recent RX
+  const rxRadioIdRef = useRef({});      // { [ch]: talker's radio ID, 0 = unknown }
   const [rxSource, setRxSource] = useState(null);
 
   // RX waveform — buffer + write position are refs so audio frames (~50/s)
@@ -125,7 +129,18 @@ export default function CommsPage() {
   const voxEnabledRef = useRef(false);
   const scrollLockedRef = useRef(false);
 
+  const nodeNames = commsStatus?.channelNames;
+  const channelAliases = useMemo(() => {
+    const out = { ...(nodeNames ?? {}) };
+    for (const [ch, name] of Object.entries(pendingNames)) {
+      if (name) out[ch] = name;
+      else delete out[ch];
+    }
+    return out;
+  }, [nodeNames, pendingNames]);
+
   useEffect(() => { pttActiveRef.current = pttActive; }, [pttActive]);
+
   useEffect(() => { whisperEnabledRef.current = whisperEnabled; }, [whisperEnabled]);
   useEffect(() => { rxEnabledRef.current = rxEnabled; }, [rxEnabled]);
   useEffect(() => { txEnabledRef.current = txEnabled; }, [txEnabled]);
@@ -167,7 +182,7 @@ export default function CommsPage() {
 
         rxLastTimeRef.current[ch] = Date.now();
         rxLastSourceRef.current = { ch, ip: srcIP, ts: Date.now() };
-        setRxSource({ ch, ip: srcIP });
+        setRxSource({ ch, ip: srcIP, rid: rxRadioIdRef.current[ch] || 0 });
 
         setReplayAvailable((prev) => (prev[ch] ? prev : { ...prev, [ch]: true }));
 
@@ -290,9 +305,10 @@ export default function CommsPage() {
           });
         }
       },
-      rxAudio: (ch, srcIP, opusData) => {
+      rxAudio: (ch, srcIP, audioData, radioId) => {
         rxLastTimeRef.current[ch] = Date.now();
-        decodeAndPlay(opusData, ch, srcIP);
+        rxRadioIdRef.current[ch] = radioId;
+        decodeAndPlay(audioData, ch, srcIP);
       },
       error: (msg) => addLog(msg, 'err'),
       log: (msg, cls) => addLog(msg, cls),
@@ -343,7 +359,7 @@ export default function CommsPage() {
 
     wsSendByte(MSG_TYPE.PTT_DOWN);
     await initAudioOnce();
-    resetTxTimestamp();
+    resetEncoder();
 
     micOpeningRef.current = true;
     try {
@@ -572,18 +588,24 @@ export default function CommsPage() {
     });
   }, []);
 
-  const handleAliasChange = useCallback((ch, name) => {
-    setChannelAliases((prev) => {
-      const next = { ...prev };
-      const trimmed = name.trim();
-      if (trimmed && trimmed !== `Ch ${ch}`) {
-        next[ch] = trimmed;
-      } else {
-        delete next[ch];
-      }
-      localStorage.setItem('channelAliases', JSON.stringify(next));
-      return next;
+  // Saves a channel name on the node; "" or the default "Ch N" clears it.
+  const handleAliasChange = useCallback(async (ch, name) => {
+    const trimmed = name.trim();
+    const next = trimmed === `Ch ${ch}` ? '' : trimmed;
+    setPendingNames((p) => ({ ...p, [ch]: next }));
+    const res = await setTalkGroupName(ch, next);
+    if (res.error) addLog(`Could not rename Ch ${ch}: ${res.error}`, 'error');
+    else setCommsStatus((s) => (s ? { ...s, channelNames: res.names } : s));
+    setPendingNames((p) => {
+      const rest = { ...p };
+      delete rest[ch];
+      return rest;
     });
+  }, [addLog]);
+
+  // A save in P25Panel shows at once instead of on the next status poll.
+  const handleRadioId = useCallback((rid) => {
+    setCommsStatus((s) => (s ? { ...s, radioId: rid } : s));
   }, []);
 
   // ---------------------------------------------------------------------------
@@ -655,6 +677,25 @@ export default function CommsPage() {
   }, []);
   useVisibleInterval(pollCommsStatus, COMMS_STATUS_POLL_INTERVAL);
 
+  // Older builds kept names in this browser only: move any the node does
+  // not have yet onto the node once, then forget the local copy.
+  useEffect(() => {
+    if (!nodeNames || namesMigratedRef.current) return;
+    namesMigratedRef.current = true;
+    let local;
+    try {
+      local = JSON.parse(localStorage.getItem('channelAliases')) || {};
+    } catch {
+      local = {};
+    }
+    const missing = Object.entries(local).filter(([ch, name]) => name && !nodeNames[ch]);
+    Promise.all(missing.map(([ch, name]) => setTalkGroupName(Number(ch), name))).then((results) => {
+      const last = results.findLast((r) => r.names);
+      if (last) setCommsStatus((s) => (s ? { ...s, channelNames: last.names } : s));
+      if (results.every((r) => !r.error)) localStorage.removeItem('channelAliases');
+    });
+  }, [nodeNames]);
+
   // ---------------------------------------------------------------------------
   // File TX PTT
   // ---------------------------------------------------------------------------
@@ -718,6 +759,9 @@ export default function CommsPage() {
   const codec = commsStatus?.codec || '';
   const ptimeMs = commsStatus?.ptimeMs || 0;
   const rttMs = commsStatus?.rttMs || 0;
+  const secureChannels = commsStatus?.secureChannels ?? NO_SECURE_CHANNELS;
+  const activeKeyId = secureChannels[activeCh];
+  const secureLabel = activeKeyId ? `SECURE · KID ${activeKeyId}` : 'CLEAR';
 
   // Hostname/node tag from mesh status (first self node), falling back to
   // a short placeholder so the topbar always renders something.
@@ -742,7 +786,7 @@ export default function CommsPage() {
     if (!rxSource) return null;
     const label = (channelAliases[rxSource.ch] || '').toUpperCase()
       || `CH ${rxSource.ch}`;
-    return label;
+    return rxSource.rid ? `${label} · RID ${rxSource.rid}` : label;
   }, [rxSource, channelAliases]);
 
   // Expire rxSource if no audio for 2 seconds.
@@ -786,6 +830,7 @@ export default function CommsPage() {
           NODE-{hostTag}
           <span className="ip">
             CH {activeCh} · {activeChName}
+            {' · RID '}{commsStatus?.radioId || '—'}
             {codec ? ` · ${codec}` : ' · —'}
             {' · PTIME '}{ptimeMs || '—'}MS
           </span>
@@ -800,6 +845,9 @@ export default function CommsPage() {
           <span className={`lat-chip ${peersOnChannel > 0 ? 'ok' : 'warn'}`}>
             <span className="dot" /> {peersOnChannel} PEERS ON CH
           </span>
+          <span className={`lat-chip${activeKeyId ? ' ok' : ''}`} title="Voice encryption on the active channel">
+            <span className="dot" /> {secureLabel}
+          </span>
           <span className={`lat-chip ${rttMs > 0 && rttMs < 500 ? 'ok' : 'warn'}`}>
             <span className="dot" /> LAT {rttMs > 0 ? `${rttMs}MS` : '—'}
           </span>
@@ -812,6 +860,8 @@ export default function CommsPage() {
           <div className="crumb">Push-to-talk · Live transcript · {channelCount} channels</div>
         </div>
         <div className="lat-view-toolbar">
+          {!audioOn ? <button className="lat-btn primary" type="button" onClick={initAudioOnce}>Start listening</button> : null}
+          <Link className="lat-btn ghost" to="/settings/bluetooth">BLUETOOTH</Link>
           <button
             className={`lat-btn ${audioExpanded ? '' : 'ghost'}`}
             type="button"
@@ -864,6 +914,7 @@ export default function CommsPage() {
               onAliasChange={handleAliasChange}
               onReplay={handleReplay}
               replayAvailable={replayAvailable}
+              secureChannels={secureChannels}
               tiles
             />
           </div>
@@ -895,6 +946,7 @@ export default function CommsPage() {
               </div>
               <DeviceAudioPanel />
               <LinkAlertsPanel onPreview={previewLinkCue} />
+              <P25Panel channelNames={channelAliases} onRadioId={handleRadioId} />
             </>
           )}
         </div>

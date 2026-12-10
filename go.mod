@@ -15,7 +15,6 @@ require (
 	github.com/gen2brain/malgo v0.11.26
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/gvalkov/golang-evdev v0.0.0-20220815104727-7e27d6ce89b6
-	github.com/hraban/opus v0.0.0-20230925203106-0188a62cb302
 	github.com/mattn/go-sqlite3 v1.14.52
 	github.com/mdlayher/arp v0.0.0-20220512170110-6706a2966875
 	github.com/mdlayher/packet v1.1.2
@@ -24,7 +23,7 @@ require (
 	github.com/openmanet/go-alfred v0.0.0-20240429120015-8f3f3f4e2f4e
 	github.com/pion/interceptor v0.1.49
 	github.com/pion/rtcp v1.2.20
-	github.com/pion/rtp v1.10.5
+	github.com/pion/rtp v1.10.6
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10
 	github.com/rs/cors v1.11.1
 	github.com/rs/zerolog v1.35.1
@@ -44,7 +43,7 @@ require (
 	tailscale.com v1.98.2
 )
 
-require github.com/warthog618/go-gpiocdev v0.9.2
+require github.com/warthog618/go-gpiocdev v0.10.0
 
 require github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 
@@ -62,6 +61,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.9.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20250813024750-ebf49471dced // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
+	github.com/godbus/dbus/v5 v5.1.1-0.20230522191255-76236955d466
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hdevalence/ed25519consensus v0.2.0 // indirect

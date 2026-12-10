@@ -185,6 +185,22 @@ func (m *mockCommsClient) UpdateLinkAlertsConfig(_ context.Context, _ *commsv1.U
 	return nil, nil
 }
 
+func (m *mockCommsClient) GetP25Config(_ context.Context, _ *commsv1.GetP25ConfigRequest) (*commsv1.GetP25ConfigResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCommsClient) UpdateP25Config(_ context.Context, _ *commsv1.UpdateP25ConfigRequest) (*commsv1.UpdateP25ConfigResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCommsClient) ImportKeyContainer(_ context.Context, _ *commsv1.ImportKeyContainerRequest) (*commsv1.ImportKeyContainerResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCommsClient) SetTalkGroupName(_ context.Context, _ *commsv1.SetTalkGroupNameRequest) (*commsv1.SetTalkGroupNameResponse, error) {
+	return nil, nil
+}
+
 func (m *mockCommsClient) UpdateAudioMixer(_ context.Context, _ *commsv1.UpdateAudioMixerRequest) (*commsv1.UpdateAudioMixerResponse, error) {
 	return &commsv1.UpdateAudioMixerResponse{}, nil
 }

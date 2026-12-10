@@ -1,6 +1,7 @@
 package rtp
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
@@ -15,19 +16,40 @@ import (
 )
 
 const (
-	PayloadTypeOpus = uint8(111)
+	// PayloadTypeIMBE is the dynamic RTP payload type for one 88-bit P25
+	// IMBE codeword per packet. Packets with any other type are rejected,
+	// so nodes still sending Opus (type 111) are not decoded as IMBE.
+	PayloadTypeIMBE = uint8(100)
 	rtpVersion      = 2
-	rtpClockRate    = uint32(48000)
-	FrameSamples    = uint32(960) // 20 ms at 48 kHz
+	rtpClockRate    = uint32(8000)
+	FrameSamples    = uint32(160) // 20 ms at 8 kHz
 	MTU             = uint16(1400)
 
 	// rtpBufSize is the pool buffer capacity for RTP packet serialization.
 	// Must be >= MTU + maximum RTP header size (~60 bytes for 15 CSRCs).
 	rtpBufSize = 1500
 
-	// streamMIMETypeOpus is the MIME type for Opus audio streams, used in StreamInfo.
-	streamMIMETypeOpus = "audio/opus"
+	// streamMIMETypeIMBE describes the outbound stream in StreamInfo. IMBE
+	// has no registered MIME type, so this is an x- type.
+	streamMIMETypeIMBE = "audio/x-imbe"
 )
+
+// CryptExtensionID is the RFC 8285 one-byte header extension ID carrying
+// the P25 encryption sync of an encrypted IMBE frame: algorithm ID (1
+// byte), key ID (2, big-endian), message indicator (9) and the frame's
+// index in its superframe (1). Clear frames carry no extension.
+const CryptExtensionID = 1
+
+// RIDExtensionID is the RFC 8285 one-byte header extension ID carrying the
+// talker's 24-bit P25 radio ID (big-endian), so an FNE gateway can show
+// who is talking. Sent when the session has a radio ID set.
+const RIDExtensionID = 2
+
+// MaxRID is the largest P25 radio ID.
+const MaxRID = 0xFFFFFF
+
+// ErrPayloadType is returned for an RTP packet that does not carry IMBE.
+var ErrPayloadType = errors.New("rtp: payload type is not IMBE")
 
 // rtpMarshalPool pools serialization buffers for the baseRTPWriter hot path,
 // eliminating both the pionrtp.Packet struct allocation and the Marshal()
@@ -41,13 +63,15 @@ var rtpMarshalPool = sync.Pool{ //nolint:gochecknoglobals
 }
 
 // Sender is the interface the broadcast encoder uses to ship an
-// encoded Opus frame over the network. Backed by Session in production;
+// encoded IMBE frame over the network. Backed by Session in production;
 // tests inject mockRTPSender.
 type Sender interface {
-	Send(payload []byte) error
+	// Send ships payload as one RTP packet. A non-nil ext is sent as the
+	// CryptExtensionID header extension.
+	Send(payload, ext []byte) error
 }
 
-// Session frames outbound Opus payloads as RTP packets and feeds them
+// Session frames outbound IMBE payloads as RTP packets and feeds them
 // through an interceptor chain that generates periodic RTCP Sender Reports.
 // One session represents one local SSRC (the node running this software).
 //
@@ -73,6 +97,7 @@ type Session struct {
 	hdr       pionrtp.Header
 	ssrc      uint32
 	timestamp uint32
+	rid       [3]byte // RIDExtensionID payload; zero means none
 }
 
 // SSRCFromID returns a deterministic uint32 SSRC derived from an ID string
@@ -140,12 +165,12 @@ func NewSession(
 		},
 	))
 
-	// StreamInfo describes our outbound Opus stream to the interceptors.
+	// StreamInfo describes our outbound IMBE stream to the interceptors.
 	streamInfo := &interceptor.StreamInfo{
 		SSRC:        ssrc,
-		PayloadType: PayloadTypeOpus,
+		PayloadType: PayloadTypeIMBE,
 		ClockRate:   rtpClockRate,
-		MimeType:    streamMIMETypeOpus,
+		MimeType:    streamMIMETypeIMBE,
 	}
 
 	// baseRTPWriter serializes the RTP header + payload into a pooled buffer
@@ -191,12 +216,13 @@ func NewSession(
 	}
 
 	// Fields constant for the session lifetime are set once; Send only
-	// touches SequenceNumber and Timestamp. Marker is always set: Opus is
+	// touches SequenceNumber and Timestamp. Marker is always set: IMBE is
 	// one frame per packet, so every packet ends a talkspurt frame
 	// (matches pion Packetize, which marks the last packet of each frame).
 	s.hdr.Version = rtpVersion
+	s.hdr.Extensions = make([]pionrtp.Extension, 0, 2) // reused by Send
 	s.hdr.Marker = true
-	s.hdr.PayloadType = PayloadTypeOpus
+	s.hdr.PayloadType = PayloadTypeIMBE
 	s.hdr.SSRC = ssrc
 
 	return s, nil
@@ -213,14 +239,34 @@ func NewSession(
 // the wire format is pinned byte-for-byte by TestPionRTPSession_WireFormat.
 //
 // An empty payload emits nothing but still advances the media clock,
-// preserving pion's Packetize/SkipSamples semantics.
+// preserving pion's Packetize/SkipSamples semantics. A non-nil ext (at most
+// 16 bytes) is carried as the CryptExtensionID one-byte header extension;
+// nil sends a plain header.
 //
 // Send is single-writer; see Session's type comment for the call invariant.
-func (s *Session) Send(payload []byte) error {
+func (s *Session) Send(payload, ext []byte) error {
 	if len(payload) == 0 {
 		s.timestamp += FrameSamples
 
 		return nil
+	}
+
+	// Reset, then reuse the one-element Extensions slice so this stays
+	// allocation-free; ≤16 bytes selects the RFC 8285 one-byte profile.
+	s.hdr.Extensions = s.hdr.Extensions[:0]
+	s.hdr.Extension = false
+	s.hdr.ExtensionProfile = 0
+
+	if ext != nil {
+		if err := s.hdr.SetExtension(CryptExtensionID, ext); err != nil {
+			return fmt.Errorf("rtp extension: %w", err)
+		}
+	}
+
+	if s.rid != [3]byte{} {
+		if err := s.hdr.SetExtension(RIDExtensionID, s.rid[:]); err != nil {
+			return fmt.Errorf("rtp extension: %w", err)
+		}
 	}
 
 	s.hdr.SequenceNumber = s.sequencer.NextSequenceNumber()
@@ -234,6 +280,24 @@ func (s *Session) Send(payload []byte) error {
 	}
 
 	return nil
+}
+
+// SetSourceRID sets the radio ID sent with every packet (0 sends none;
+// values above MaxRID are truncated to 24 bits). Call it only from the
+// goroutine that calls Send.
+func (s *Session) SetSourceRID(rid uint32) {
+	s.rid = [3]byte{byte(rid >> 16), byte(rid >> 8), byte(rid)}
+}
+
+// SourceRID returns the radio ID in a parsed packet's RIDExtensionID
+// extension, or 0 when there is none.
+func SourceRID(pkt *pionrtp.Packet) uint32 {
+	b := pkt.GetExtension(RIDExtensionID)
+	if len(b) != 3 {
+		return 0
+	}
+
+	return uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
 }
 
 // Close shuts down the interceptor chain, stopping internal timer goroutines.
@@ -263,6 +327,10 @@ func ParseIncoming(raw []byte) (*pionrtp.Packet, error) {
 func ParseIncomingInto(raw []byte, pkt *pionrtp.Packet) error {
 	if err := pkt.Unmarshal(raw); err != nil {
 		return fmt.Errorf("rtp.Packet.Unmarshal: %w", err)
+	}
+
+	if pkt.PayloadType != PayloadTypeIMBE {
+		return fmt.Errorf("%w: %d", ErrPayloadType, pkt.PayloadType)
 	}
 
 	return nil

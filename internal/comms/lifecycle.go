@@ -16,7 +16,6 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/device"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
-	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -30,7 +29,7 @@ import (
 // Extracted from Start so that Start's cognitive complexity stays under the
 // linter threshold and the audio sub-package wiring lives next to its other
 // per-port helpers.
-func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (cleanup func(), err error) {
+func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (func(), error) {
 	audioInit := &audio.Init{
 		Deps: audio.Deps{
 			Log:                    cfg.Log,
@@ -67,6 +66,10 @@ func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (cleanup func(), er
 		return nil, hwErr
 	}
 
+	if cfg.BluetoothSession != nil {
+		cfg.BluetoothSession.ObserveAudioReady(true)
+	}
+
 	rt.SetBroadcast(broadcast)
 	rt.PlaybackOutputLatency = audioInit.PlaybackOutputLatency
 
@@ -75,17 +78,26 @@ func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (cleanup func(), er
 	// idle port must not keep a malgo RT thread waking every 20 ms).
 	cfg.markAndSyncPlayback(rt)
 
+	return cfg.hardwareAudioCleanup(rt, cleanup), nil
+}
+
+// hardwareAudioCleanup captures the underlying closer independently of the
+// caller's return value. A named cleanup result must never capture itself when
+// the wrapper is returned: that caused recursive cleanup on Disconnect.
+func (cfg *CommsConfig) hardwareAudioCleanup(rt *CommsRuntime, closeHardware func()) func() {
 	// Detach the per-port streams before the hardware cleanup closes
 	// them, for the same freed-device reason as the failure path above.
-	wrapped := func() {
+	return func() {
+		if cfg.BluetoothSession != nil {
+			cfg.BluetoothSession.ObserveAudioReady(false)
+		}
+
 		for _, pc := range rt.Ports {
 			pc.clearPlaybackStream()
 		}
 
-		cleanup()
+		closeHardware()
 	}
-
-	return wrapped, nil
 }
 
 // playbackSlots builds the audio slot of every receive-capable port for
@@ -182,8 +194,9 @@ const (
 // guard against the resulting nil BroadcastStream / PlaybackStream. The Run
 // loop's audio recovery ticker keeps re-attempting init in the background.
 //
-// Returns the malgo cleanup function (nil when there is nothing to clean
-// up) so Start can defer it.
+// Returns the cleanup function (the malgo teardown, or closing the web
+// bridge in web mode; nil when there is nothing to clean up) so Start can
+// defer it.
 func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func() {
 	if cfg.ControlSource == controlSourceWeb {
 		// Web mode: skip the malgo pipeline entirely; the browser provides audio I/O.
@@ -199,7 +212,9 @@ func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func(
 			cfg.sendToAllPorts(rt, payload)
 		})
 
-		return nil
+		// Ends the RPC streams attached to this bridge when comms stops, so
+		// the web server reattaches to the next runtime's bridge.
+		return rt.WebBridge.Close
 	}
 
 	startHA := cfg.startHardwareAudioFn
@@ -368,7 +383,7 @@ func (cfg *CommsConfig) startAnnouncer(ctx context.Context, rt *CommsRuntime) {
 		return
 	}
 
-	player, err := announce.New(cfg.Log, func(frame []int16) bool {
+	player, err := announce.New(cfg.Log, cfg.helperPath(), func(frame []int16) bool {
 		return cfg.queueLocalAudioFrame(rt, frame)
 	})
 	if err != nil {
@@ -506,7 +521,15 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		return nil
 	}
 
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+
 	cfg.applyDefaults()
+
+	if err := cfg.validateBluetoothStartup(); err != nil {
+		return err
+	}
 
 	if cfg.ControlSource != controlSourceWeb {
 		if cfg.ControlSource == defaultCtrlSrc || cfg.ControlSource == controlSourceROIP {
@@ -532,8 +555,12 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	// ── codec ──────────────────────────────────────────────────────────────
 	enc, err := cfg.buildEncoder()
 	if err != nil {
-		return fmt.Errorf("comms: failed to build Opus encoder: %w", err)
+		return fmt.Errorf("comms: failed to build encoder: %w", err)
 	}
+
+	// Start blocks until comms stops, so this stops the encoder's helper
+	// process on every exit path, after the audio threads are torn down.
+	defer func() { _ = enc.Close() }()
 
 	// ── beep tones ─────────────────────────────────────────────────────────
 	// Phase 5: beep buffers are int16-native so they can be written directly
@@ -557,16 +584,34 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 
 	// Per-port decoders: allocated after buildNetwork so every
 	// receive-capable port (Receiver != nil) gets its own instance.
-	if decErr := buildPortDecoders(ports); decErr != nil {
+	if decErr := cfg.buildPortDecoders(ports); decErr != nil {
 		for _, pc := range ports {
 			pc.closePartial()
 		}
 
-		return fmt.Errorf("comms: failed to build Opus decoders: %w", decErr)
+		return fmt.Errorf("comms: failed to build decoders: %w", decErr)
+	}
+
+	// Encrypted talk groups: a missing key or bad config stops comms
+	// rather than letting a secure talk group run in the clear.
+	if cryptErr := cfg.buildPortCrypt(ports); cryptErr != nil {
+		for _, pc := range ports {
+			pc.closePartial()
+		}
+
+		return cryptErr
+	}
+
+	// FNE gateway. A broken gateway config is logged, not fatal: the mesh
+	// talk groups keep working without the FNE link.
+	fneBridge, fneErr := cfg.buildFNEBridge(ports)
+	if fneErr != nil {
+		cfg.Log.Error().Err(fneErr).Msg("comms: FNE gateway not started")
 	}
 
 	// ── assemble runtime ───────────────────────────────────────────────────
 	rt := &CommsRuntime{
+		FNE:             fneBridge,
 		Encoder:         enc,
 		Ports:           ports,
 		BeepBufferStart: beepStart,
@@ -575,14 +620,6 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	}
 
 	rt.LocalIP.Store(&localIP)
-
-	// ── FEC adapter ────────────────────────────────────────────────────────
-	// Construct after ports are populated so the adapter's prev slice is
-	// sized correctly. The constructor also makes an initial
-	// SetPacketLossPerc(floor) call to scrub any stale level from a prior
-	// enable cycle. The Run goroutine is launched inside cfg.Run()
-	// alongside halfDuplexDecayLoop.
-	rt.FECAdapter = NewFECAdapter(rt, enc, cfg.PacketLossPerc, cfg.Log)
 
 	// Wrap the static config and the freshly built runtime in a *Service
 	// so the HTTP handlers and other consumers can resolve them via
@@ -593,15 +630,7 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 
 	defer func() {
 		for _, pc := range rt.Ports {
-			if pc.Receiver != nil {
-				_ = pc.Receiver.Close()
-			}
-
-			if pc.RTPSess != nil {
-				if s, ok := pc.RTPSess.(*rtp.Session); ok {
-					_ = s.Close()
-				}
-			}
+			pc.closeReceiveSide()
 		}
 
 		SetDefault(nil)
@@ -647,6 +676,20 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	cfg.Run(ctx, rt, src)
 
 	cfg.Log.Info().Msg("comms: subsystem stopped")
+
+	return nil
+}
+
+func (cfg *CommsConfig) validateBluetoothStartup() error {
+	if !cfg.bluetoothConnectionAllowed() {
+		return ErrBluetoothDisabled
+	}
+
+	if cfg.ControlSource == controlSourceBS22 {
+		if _, err := cfg.selectedBluetoothAudioSpec(); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }

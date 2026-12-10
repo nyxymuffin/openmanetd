@@ -662,7 +662,22 @@ func TestHalfDuplexDecayLoop_KeepsCacheWhileGateActive(t *testing.T) {
 func TestReceiveLoop_StampsLastRemoteRx(t *testing.T) {
 	cfg := &CommsConfig{Log: zerolog.Nop(), Loopback: true}
 
-	raw := makeRTPBytes(t, 0)
+	w := &mockWriter{}
+
+	sess, err := rtp.NewSession(0x1234, w, &mockWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = sess.Close() })
+
+	sess.SetSourceRID(1001)
+
+	if err = sess.Send([]byte{0xAA, 0xBB}, nil); err != nil || len(w.Packets) == 0 {
+		t.Fatalf("send: %v", err)
+	}
+
+	raw := w.Packets[0]
 	reader := newMockReader(mockPacket{data: raw, src: netip.MustParseAddrPort("1.2.3.4:5004")})
 	pc := &PortChannel{
 		cfg:      McastPortConfig{Send: true, Receive: true},
@@ -700,6 +715,10 @@ func TestReceiveLoop_StampsLastRemoteRx(t *testing.T) {
 
 	if pc.RxGate.LastUnixNano() == 0 {
 		t.Error("expected rxGate to be marked after receiving a remote packet")
+	}
+
+	if got := pc.heardRID.Load(); got != 1001 {
+		t.Errorf("heard radio ID: got %d, want 1001", got)
 	}
 }
 
@@ -1020,6 +1039,7 @@ func TestWebPlayoutLoop_ForwardsRawOpus(t *testing.T) {
 	})
 	rt.WebBridge = bridge
 	bridge.AddConsumer() // this test reads RxFrames directly
+	pc.heardRID.Store(1001)
 
 	jb := rtp.NewJitterBuffer(1, 16)
 	jb.Push(0, []byte{0xAA, 0xBB, 0xCC})
@@ -1034,6 +1054,10 @@ func TestWebPlayoutLoop_ForwardsRawOpus(t *testing.T) {
 	case frame := <-bridge.RxFrames():
 		if d := frame.Data(); len(d) != 3 || d[0] != 0xAA || d[1] != 0xBB || d[2] != 0xCC {
 			t.Errorf("unexpected frame data: %v", d)
+		}
+
+		if rid := frame.RadioID(); rid != 1001 {
+			t.Errorf("frame radio ID: got %d, want 1001", rid)
 		}
 
 		frame.Release()
@@ -1337,5 +1361,54 @@ func TestWebPlayoutLoop_DoesNotAdvanceCursorOnSafetyPoll(t *testing.T) {
 
 	if got := pc.RxPushRejected.Load(); got != 0 {
 		t.Errorf("RxPushRejected must stay 0 in the fixed loop; got %d", got)
+	}
+}
+
+// TestReceiveLoop_KeepsOwnFNEDownPackets pins that the FNE gateway hears the
+// FNE calls it puts on the mesh: they come back from our own IP, but their
+// SSRC is the bridge's FNE → mesh session, so the loopback filter lets them
+// through while still dropping our other own packets.
+func TestReceiveLoop_KeepsOwnFNEDownPackets(t *testing.T) {
+	localIP := "192.168.1.1"
+	own := netip.AddrPortFrom(netip.MustParseAddr(localIP), 5004)
+
+	fneDown := makeRTPBytes(t, 0) // SSRC 0x1234
+	other := append([]byte(nil), fneDown...)
+	other[11] ^= 0xFF // a different SSRC, e.g. our own PTT
+
+	reader := newMockReader(
+		mockPacket{data: fneDown, src: own},
+		mockPacket{data: other, src: own},
+	)
+	pc := &PortChannel{
+		cfg:      McastPortConfig{Send: true, Receive: true},
+		Receiver: rtp.NewSwappableReceiver(reader),
+		fne:      &fneBridgePort{ssrc: 0x1234},
+	}
+	pc.ReceiveEnabled.Store(true)
+	pc.PlaybackBuffer = make(chan []int16, 16)
+	rt := &CommsRuntime{Ports: []*PortChannel{pc}}
+	rt.LocalIP.Store(&localIP)
+
+	cfg := &CommsConfig{Log: zerolog.Nop()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		cfg.receiveLoop(ctx, pc, rt)
+	}()
+
+	for deadline := time.Now().Add(2 * time.Second); reader.remaining() > 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancel()
+	pc.Receiver.Close()
+	<-done
+
+	if got := pc.RxLoopback.Load(); got != 1 {
+		t.Errorf("RxLoopback=%d, want 1 (only the non-FNE own packet dropped)", got)
 	}
 }

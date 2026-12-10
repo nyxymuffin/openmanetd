@@ -1,6 +1,7 @@
 package rtp
 
 import (
+	"errors"
 	"testing"
 
 	pionrtp "github.com/pion/rtp"
@@ -27,7 +28,7 @@ func TestSSRCFromID_Different(t *testing.T) {
 
 func TestParseIncomingRTP_Valid(t *testing.T) {
 	orig := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
 		Payload: []byte{1, 2, 3, 4},
 	}
 
@@ -50,9 +51,25 @@ func TestParseIncomingRTP_Valid(t *testing.T) {
 	}
 }
 
+// A node still running Opus (payload type 111) must be rejected rather
+// than having its packets fed to the IMBE decoder.
+func TestParseIncoming_rejectsOpusPayloadType(t *testing.T) {
+	raw, err := (&pionrtp.Packet{
+		Header:  pionrtp.Header{Version: 2, PayloadType: 111, SequenceNumber: 1, SSRC: 1},
+		Payload: make([]byte, 40),
+	}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ParseIncoming(raw); !errors.Is(err, ErrPayloadType) {
+		t.Fatalf("ParseIncoming(PT 111) err = %v, want ErrPayloadType", err)
+	}
+}
+
 func TestParseIncomingInto_Valid(t *testing.T) {
 	orig := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 42, Timestamp: 1000, SSRC: 0xDEADBEEF},
 		Payload: []byte{1, 2, 3, 4},
 	}
 
@@ -84,12 +101,12 @@ func TestParseIncomingInto_Valid(t *testing.T) {
 // first — no stale header fields or payload bytes may survive.
 func TestParseIncomingInto_Reuse(t *testing.T) {
 	first := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 1, Timestamp: 100, SSRC: 0xAAAA},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 1, Timestamp: 100, SSRC: 0xAAAA},
 		Payload: []byte{9, 9, 9, 9, 9, 9},
 	}
 
 	second := &pionrtp.Packet{
-		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeOpus, SequenceNumber: 2, Timestamp: 200, SSRC: 0xBBBB},
+		Header:  pionrtp.Header{Version: 2, PayloadType: PayloadTypeIMBE, SequenceNumber: 2, Timestamp: 200, SSRC: 0xBBBB},
 		Payload: []byte{7},
 	}
 
@@ -152,7 +169,7 @@ func TestPionRTPSession_Send(t *testing.T) {
 	}
 	defer sess.Close() //nolint:errcheck
 
-	if err := sess.Send([]byte{1, 2, 3}); err != nil {
+	if err := sess.Send([]byte{1, 2, 3}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +182,7 @@ func TestPionRTPSession_Send(t *testing.T) {
 		t.Fatalf("invalid RTP: %v", err)
 	}
 
-	if pkt.PayloadType != PayloadTypeOpus {
+	if pkt.PayloadType != PayloadTypeIMBE {
 		t.Errorf("PT: got %d", pkt.PayloadType)
 	}
 
@@ -184,7 +201,7 @@ func TestPionRTPSession_SequenceIncrement(t *testing.T) {
 	defer sess.Close() //nolint:errcheck
 
 	for range 3 {
-		if err := sess.Send([]byte{1}); err != nil {
+		if err := sess.Send([]byte{1}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -229,7 +246,7 @@ func TestPionRTPSession_WireFormat(t *testing.T) {
 
 	payloads := [][]byte{{0xA1, 0xA2, 0xA3}, {0xB1}, {0xC1, 0xC2}}
 	for _, p := range payloads {
-		if err := sess.Send(p); err != nil {
+		if err := sess.Send(p, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -289,15 +306,15 @@ func TestPionRTPSession_EmptyPayload(t *testing.T) {
 	}
 	defer sess.Close() //nolint:errcheck
 
-	if err := sess.Send([]byte{1}); err != nil {
+	if err := sess.Send([]byte{1}, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := sess.Send(nil); err != nil {
+	if err := sess.Send(nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := sess.Send([]byte{2}); err != nil {
+	if err := sess.Send([]byte{2}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -327,5 +344,115 @@ func TestPionRTPSession_Close(t *testing.T) {
 
 	if err := sess.Close(); err != nil {
 		t.Errorf("close error: %v", err)
+	}
+}
+
+// TestPionRTPSession_CryptExtension pins the encrypted wire format: the
+// sync rides as a one-byte RFC 8285 extension, ParseIncomingInto returns
+// it, and the next clear packet carries no extension at all.
+func TestPionRTPSession_CryptExtension(t *testing.T) {
+	rtpW := &mockWriter{}
+
+	sess, err := NewSession(0x1234, rtpW, &mockWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close() //nolint:errcheck
+
+	sync := []byte{0x84, 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8, 0, 17}
+	payload := make([]byte, 11)
+
+	if err := sess.Send(payload, sync); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sess.Send(payload, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var pkt pionrtp.Packet
+	if err := ParseIncomingInto(rtpW.Packets[0], &pkt); err != nil {
+		t.Fatal(err)
+	}
+
+	if pkt.ExtensionProfile != pionrtp.ExtensionProfileOneByte {
+		t.Errorf("profile 0x%04X, want one-byte 0xBEDE", pkt.ExtensionProfile)
+	}
+
+	if got := pkt.GetExtension(CryptExtensionID); string(got) != string(sync) {
+		t.Errorf("extension %x, want %x", got, sync)
+	}
+
+	if len(pkt.Payload) != len(payload) {
+		t.Errorf("payload %d bytes, want %d", len(pkt.Payload), len(payload))
+	}
+
+	if err := ParseIncomingInto(rtpW.Packets[1], &pkt); err != nil {
+		t.Fatal(err)
+	}
+
+	if pkt.Extension || pkt.GetExtension(CryptExtensionID) != nil {
+		t.Error("clear packet after an encrypted one carries an extension")
+	}
+}
+
+func TestPionRTPSession_SendAllocs(t *testing.T) {
+	sess, err := NewSession(0x1234, &nopWriter{}, &nopWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close() //nolint:errcheck
+
+	payload, sync := make([]byte, 11), make([]byte, 13)
+
+	sess.SetSourceRID(0x123456)
+
+	for name, ext := range map[string][]byte{"clear": nil, "encrypted": sync} {
+		if n := testing.AllocsPerRun(100, func() { _ = sess.Send(payload, ext) }); n != 0 {
+			t.Errorf("%s Send: %v allocs, want 0", name, n)
+		}
+	}
+}
+
+type nopWriter struct{}
+
+func (nopWriter) Write(b []byte) (int, error) { return len(b), nil }
+
+func TestPionRTPSession_SourceRID(t *testing.T) {
+	rtpW := &mockWriter{}
+
+	sess, err := NewSession(0x1234, rtpW, &mockWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close() //nolint:errcheck
+
+	sync := make([]byte, 13)
+	sync[0] = 0x84
+
+	_ = sess.Send(make([]byte, 11), nil)
+	sess.SetSourceRID(0xABCDEF)
+	_ = sess.Send(make([]byte, 11), sync)
+	_ = sess.Send(make([]byte, 11), nil)
+
+	var pkt pionrtp.Packet
+
+	want := []struct {
+		rid   uint32
+		crypt bool
+	}{{0, false}, {0xABCDEF, true}, {0xABCDEF, false}}
+
+	for i, w := range want {
+		if err := ParseIncomingInto(rtpW.Packets[i], &pkt); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := SourceRID(&pkt); got != w.rid {
+			t.Errorf("packet %d: RID %#x, want %#x", i, got, w.rid)
+		}
+
+		if got := pkt.GetExtension(CryptExtensionID) != nil; got != w.crypt {
+			t.Errorf("packet %d: crypt extension present %v, want %v", i, got, w.crypt)
+		}
 	}
 }

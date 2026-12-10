@@ -1,9 +1,11 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -533,4 +535,150 @@ func setGNSSConfig(doc *yaml.Node, enable, sendAsNMEA, sendAsCoT bool, cotUID, s
 	setScalarWithTag(sendMapping, "cotUID", cotUID, "!!str")
 
 	return nil
+}
+
+// PersistCommsP25 updates comms.radioId and the comms.fne settings (all but
+// secretFile) in the YAML config file and refreshes the in-memory state.
+// A nil argument leaves that part unchanged.
+func (c *Config) PersistCommsP25(radioID *int, fne *CommsFNE) error {
+	return c.persistYAML(func(root *yaml.Node) {
+		comms := findOrCreateMapping(root, "comms")
+
+		if radioID != nil {
+			setScalarWithTag(comms, "radioId", strconv.Itoa(*radioID), "!!int")
+		}
+
+		if fne == nil {
+			return
+		}
+
+		m := findOrCreateMapping(comms, "fne")
+		setScalarWithTag(m, "enable", strconv.FormatBool(fne.Enable), "!!bool")
+		setScalarWithTag(m, "address", fne.Address, "!!str")
+		setScalarWithTag(m, "peerId", strconv.Itoa(fne.PeerID), "!!int")
+		setScalarWithTag(m, "identity", fne.Identity, "!!str")
+
+		setTalkGroupMap(m, "talkGroups", fne.TalkGroups, "!!int", func(v any) string { return fmt.Sprint(v) })
+	}, func() {
+		if radioID != nil {
+			c.v.Set("comms.radioId", *radioID)
+		}
+
+		if fne != nil {
+			c.v.Set("comms.fne.enable", fne.Enable)
+			c.v.Set("comms.fne.address", fne.Address)
+			c.v.Set("comms.fne.peerId", fne.PeerID)
+			c.v.Set("comms.fne.identity", fne.Identity)
+			c.v.Set("comms.fne.talkGroups", fne.TalkGroups)
+		}
+	})
+}
+
+// PersistCommsKeyFile sets comms.encryption.keyFile.
+func (c *Config) PersistCommsKeyFile(path string) error {
+	return c.persistYAML(func(root *yaml.Node) {
+		enc := findOrCreateMapping(findOrCreateMapping(root, "comms"), "encryption")
+		setScalarWithTag(enc, "keyFile", path, "!!str")
+	}, func() {
+		c.v.Set("comms.encryption.keyFile", path)
+	})
+}
+
+// persistYAML edits the config file's node tree with edit (preserving
+// comments and ordering), writes it, then applies the same change in memory
+// with set and reloads.
+func (c *Config) persistYAML(edit func(root *yaml.Node), set func()) error {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	filePath := c.v.ConfigFileUsed()
+	if filePath == "" {
+		return errors.New("no config file path configured")
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	var doc yaml.Node
+	if err = yaml.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("parsing config file: %w", err)
+	}
+
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return errors.New("unexpected YAML structure: expected a mapping document")
+	}
+
+	edit(doc.Content[0])
+
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshaling config: %w", err)
+	}
+
+	//nolint:gosec // config file permissions match the original file
+	if err = os.WriteFile(filePath, out, 0644); err != nil {
+		return fmt.Errorf("writing config file: %w", err)
+	}
+
+	set()
+	c.reload()
+
+	return nil
+}
+
+// PersistCommsEncryptedTalkGroups replaces comms.encryption.talkGroups
+// (talk group number to key ID); key IDs are written in hex.
+func (c *Config) PersistCommsEncryptedTalkGroups(groups map[string]any) error {
+	return c.persistYAML(func(root *yaml.Node) {
+		enc := findOrCreateMapping(findOrCreateMapping(root, "comms"), "encryption")
+		setTalkGroupMap(enc, "talkGroups", groups, "!!int", func(v any) string { return fmt.Sprintf("0x%04X", v) })
+	}, func() {
+		c.v.Set("comms.encryption.talkGroups", groups)
+	})
+}
+
+// PersistCommsTalkGroupName sets comms.talkGroupNames[tg]; an empty name
+// removes it.
+func (c *Config) PersistCommsTalkGroupName(tg int, name string) error {
+	names := c.GetCommsTalkGroupNames()
+	if name == "" {
+		delete(names, tg)
+	} else {
+		names[tg] = name
+	}
+
+	raw := make(map[string]any, len(names))
+	for k, v := range names {
+		raw[strconv.Itoa(k)] = v
+	}
+
+	return c.persistYAML(func(root *yaml.Node) {
+		setTalkGroupMap(findOrCreateMapping(root, "comms"), "talkGroupNames", raw, "!!str", func(v any) string { return fmt.Sprint(v) })
+	}, func() {
+		c.v.Set("comms.talkGroupNames", raw)
+	})
+}
+
+// setTalkGroupMap replaces parent[key] with a mapping of talk group numbers
+// (in numeric order) to values formatted by format and tagged tag.
+func setTalkGroupMap(parent *yaml.Node, key string, m map[string]any, tag string, format func(any) string) {
+	node := findOrCreateMapping(parent, key)
+	node.Kind, node.Tag, node.Value, node.Style, node.Content = yaml.MappingNode, "!!map", "", 0, nil
+
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+
+	slices.SortFunc(keys, func(a, b string) int { // numeric order: "2" before "10"
+		return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
+	})
+
+	for _, k := range keys {
+		node.Content = append(node.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: k},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: format(m[k])})
+	}
 }

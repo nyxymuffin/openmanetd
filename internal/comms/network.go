@@ -30,8 +30,8 @@ const rtpMulticastTTL = 32
 
 // rxSocketBufBytes is the requested SO_RCVBUF size for the RTP receive
 // socket. 1 MiB absorbs bursty mesh arrivals when receiveLoop is briefly
-// scheduled out (GC, scheduler hand-off, neighbor goroutine). At ~100-byte
-// Opus payloads this is roughly 10000 frames of headroom — far more than
+// scheduled out (GC, scheduler hand-off, neighbor goroutine). At ~60-byte
+// IMBE packets this is roughly 17000 frames of headroom — far more than
 // any realistic stall. The kernel may clamp the actual value at
 // net.core.rmem_max (typically 208 KB on stock Linux, but embedded targets
 // usually raise this in sysctl); the post-set verification log records
@@ -372,6 +372,7 @@ func (cfg *CommsConfig) buildSinglePortChannel(
 			return
 		}
 
+		sess.SetSourceRID(uint32(cfg.RadioID)) //nolint:gosec // validated 0-MaxRID
 		pc.RTPSess = sess
 
 		cfg.Log.Debug().Msgf("comms: RTP sender %s:%d  RTCP %s:%d", mpc.Address, mpc.Port, mpc.Address, mpc.Port+1)
