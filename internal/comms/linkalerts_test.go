@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openmanet/openmanetd/internal/comms/announce"
+	"github.com/openmanet/openmanetd/internal/comms/codec"
+	"github.com/openmanet/openmanetd/internal/comms/codec/codectest"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
@@ -172,7 +174,7 @@ func recordingAnnouncer(t *testing.T) (*announce.Player, <-chan []int16) {
 func runAnnouncer(t *testing.T, enqueue func([]int16) bool) *announce.Player {
 	t.Helper()
 
-	player, err := announce.New(zerolog.Nop(), enqueue)
+	player, err := announce.New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), enqueue)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -320,7 +322,7 @@ func TestWebAudio_DroppedWhileIsolated(t *testing.T) {
 			require.NotNil(t, rt.WebBridge)
 
 			rt.Broadcasting.Store(tt.broadcasting)
-			rt.WebBridge.InjectTxFrame([]byte{1, 2, 3})
+			rt.WebBridge.InjectTxFrame(make([]byte, codec.IMBEFrameBytes))
 
 			sender, ok := rt.Ports[0].RTPSess.(*mockRTPSender)
 			require.True(t, ok)
@@ -452,7 +454,7 @@ func TestEndTransmission_CancelsAnnouncementRequestedMidPress(t *testing.T) {
 
 	var calls atomic.Int64
 
-	player, err := announce.New(zerolog.Nop(), func(f []int16) bool {
+	player, err := announce.New(zerolog.Nop(), codectest.HelperPath(t, codectest.ModeWorking), func(f []int16) bool {
 		accepted := cfg.queueLocalAudioFrame(rt, f)
 
 		if calls.Add(1) == 1 {

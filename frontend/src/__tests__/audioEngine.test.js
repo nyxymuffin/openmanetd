@@ -3,8 +3,19 @@
 // =============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { cwd } from 'node:process';
 
 let engine;
+
+// The real codec: initAudio fetches imbe.wasm, which these tests serve from
+// public/ so decode and encode run the actual vocoder.
+// Vitest runs from frontend/.
+const WASM = readFileSync(resolve(cwd(), 'public/imbe.wasm'));
+
+// One IMBE codeword (11 bytes) — any bit pattern decodes to a frame.
+const codeword = (fill = 0) => new Uint8Array(11).fill(fill);
 
 // Reusable mock factories
 function createMockGainNode() {
@@ -68,48 +79,10 @@ beforeEach(async () => {
   vi.stubGlobal('AudioContext', vi.fn(function () { return mockCtx; }));
   vi.stubGlobal('webkitAudioContext', undefined);
 
-  // AudioDecoder mock
-  vi.stubGlobal('AudioDecoder', vi.fn(function (opts) {
-    this._output = opts.output;
-    this._error = opts.error;
-    this.state = 'configured';
-    this.configure = vi.fn();
-    this.decode = vi.fn();
-    this.close = vi.fn();
-  }));
-
-  // AudioEncoder mock
-  vi.stubGlobal('AudioEncoder', vi.fn(function (opts) {
-    this._output = opts.output;
-    this._error = opts.error;
-    this.state = 'configured';
-    this.configure = vi.fn();
-    this.encode = vi.fn();
-    this.close = vi.fn();
-  }));
-
-  vi.stubGlobal('EncodedAudioChunk', vi.fn(function (opts) {
-    this.type = opts.type;
-    this.timestamp = opts.timestamp;
-    this.data = opts.data;
-    this.byteLength = opts.data?.byteLength || 0;
-    this.copyTo = vi.fn((buf) => {
-      new Uint8Array(buf).set(new Uint8Array(this.data));
-    });
-  }));
-
-  vi.stubGlobal('AudioData', vi.fn(function (opts) {
-    this.format = opts?.format;
-    this.sampleRate = opts?.sampleRate;
-    this.numberOfFrames = opts?.numberOfFrames;
-    this.numberOfChannels = opts?.numberOfChannels;
-    this.timestamp = opts?.timestamp;
-    this.data = opts?.data;
-    this.close = vi.fn();
-    this.copyTo = vi.fn((dest) => {
-      if (this.data) dest.set(this.data);
-    });
-  }));
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => WASM.buffer.slice(WASM.byteOffset, WASM.byteOffset + WASM.byteLength),
+  })));
 
   vi.stubGlobal('AudioWorkletNode', undefined);
   vi.stubGlobal('SharedArrayBuffer', undefined);
@@ -155,18 +128,11 @@ describe('TestAudioEngineInit', () => {
     expect(mockCtx.createScriptProcessor).toHaveBeenCalled();
   });
 
-  it('sets up Opus decoder', async () => {
+  it('loads the IMBE codec', async () => {
     const logFn = vi.fn();
     await engine.initAudio(logFn);
-    expect(AudioDecoder).toHaveBeenCalled();
-    expect(logFn).toHaveBeenCalledWith('Opus decoder ready', 'info');
-  });
-
-  it('sets up Opus encoder', async () => {
-    const logFn = vi.fn();
-    await engine.initAudio(logFn);
-    expect(AudioEncoder).toHaveBeenCalled();
-    expect(logFn).toHaveBeenCalledWith('Opus encoder ready', 'info');
+    expect(fetch).toHaveBeenCalledWith('imbe.wasm');
+    expect(logFn).toHaveBeenCalledWith('IMBE codec ready', 'info');
   });
 
   it('updates onPcm callback on subsequent initAudio calls', async () => {
@@ -175,14 +141,7 @@ describe('TestAudioEngineInit', () => {
 
     await engine.initAudio(vi.fn(), { onPcm: firstPcm });
 
-    // Simulate a decoded frame — should call firstPcm
-    const decoderInstance = AudioDecoder.mock.instances[0];
-    const fakeAudioData = {
-      numberOfFrames: 2,
-      copyTo: vi.fn((dst) => { dst[0] = 0.5; dst[1] = -0.3; }),
-      close: vi.fn(),
-    };
-    decoderInstance._output(fakeAudioData);
+    engine.decodeAndPlay(codeword(), 1, '10.0.0.1');
     expect(firstPcm).toHaveBeenCalledTimes(1);
     expect(secondPcm).not.toHaveBeenCalled();
 
@@ -192,19 +151,17 @@ describe('TestAudioEngineInit', () => {
     // AudioContext should NOT be recreated
     expect(AudioContext).toHaveBeenCalledTimes(1);
 
-    // Simulate another decoded frame — should call secondPcm now
-    decoderInstance._output(fakeAudioData);
+    engine.decodeAndPlay(codeword(), 1, '10.0.0.1');
     expect(secondPcm).toHaveBeenCalledTimes(1);
   });
 
-  it('handles missing WebCodecs gracefully', async () => {
-    vi.stubGlobal('AudioDecoder', undefined);
-    vi.resetModules();
-    const eng = await import('../services/audioEngine.js');
+  it('handles a missing codec file gracefully', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
 
     const logFn = vi.fn();
-    await eng.initAudio(logFn);
-    expect(logFn).toHaveBeenCalledWith('WebCodecs not available — RX disabled', 'err');
+    await engine.initAudio(logFn);
+    expect(logFn).toHaveBeenCalledWith('IMBE codec unavailable: HTTP 404 — RX and TX disabled', 'err');
+    expect(engine.getEncoder()).toBeNull();
   });
 });
 
@@ -298,6 +255,39 @@ describe('TestAudioEngineTxChain', () => {
     const seen = onMicLevel.mock.calls[0][0];
     expect(seen[0]).toBeCloseTo(0.5); // not 0.25: gain lives in the graph now
   });
+
+  it('encodes mic audio into one 11-byte frame per 960 samples', async () => {
+    await engine.initAudio(vi.fn());
+    const onEncoded = vi.fn();
+    await engine.startMic(onEncoded, vi.fn());
+
+    const procResults = mockCtx.createScriptProcessor.mock.results;
+    const micProcessor = procResults[procResults.length - 1].value;
+    const buffer = new Float32Array(1024).fill(0.1);
+
+    // 3 × 1024 samples = 3072 → three full 960-sample frames.
+    for (let i = 0; i < 3; i++) {
+      micProcessor.onaudioprocess({ inputBuffer: { getChannelData: () => buffer } });
+    }
+
+    expect(onEncoded).toHaveBeenCalledTimes(3);
+    expect(onEncoded.mock.calls[0][0].byteLength).toBe(11);
+  });
+
+  it('resetEncoder drops a partly filled frame', async () => {
+    await engine.initAudio(vi.fn());
+    const onEncoded = vi.fn();
+    engine.setEncoderCallback(onEncoded);
+    const enc = engine.getEncoder();
+
+    enc.encode(new Float32Array(900));
+    engine.resetEncoder();
+    enc.encode(new Float32Array(900));
+    expect(onEncoded).not.toHaveBeenCalled();
+
+    enc.encode(new Float32Array(60));
+    expect(onEncoded).toHaveBeenCalledTimes(1);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -305,27 +295,27 @@ describe('TestAudioEngineTxChain', () => {
 // ---------------------------------------------------------------------------
 
 describe('TestAudioEngineDecodeAndPlay', () => {
-  it('calls decoder.decode with EncodedAudioChunk', async () => {
-    await engine.initAudio(vi.fn());
-    const opusData = new Uint8Array([1, 2, 3]);
-    engine.decodeAndPlay(opusData, 1, '10.0.0.1');
-    expect(EncodedAudioChunk).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'key', timestamp: 0 })
-    );
+  it('decodes an IMBE frame into 960 samples tagged with its source', async () => {
+    const onPcm = vi.fn();
+    await engine.initAudio(vi.fn(), { onPcm });
+    engine.decodeAndPlay(codeword(0x55), 3, '10.0.0.7');
+
+    expect(onPcm).toHaveBeenCalledTimes(1);
+    const [pcm, ch, srcIP] = onPcm.mock.calls[0];
+    expect(pcm).toBeInstanceOf(Float32Array);
+    expect(pcm.length).toBe(960);
+    expect(ch).toBe(3);
+    expect(srcIP).toBe('10.0.0.7');
   });
 
-  it('resets timestamp on source change', async () => {
-    await engine.initAudio(vi.fn());
-    engine.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([2]), 1, '10.0.0.1');
-    // Second call should have timestamp 20000 (20ms in microseconds)
-    const secondChunk = EncodedAudioChunk.mock.calls[1][0];
-    expect(secondChunk.timestamp).toBe(20000);
+  it('drops payloads that are not one codeword', async () => {
+    const onPcm = vi.fn();
+    await engine.initAudio(vi.fn(), { onPcm });
 
-    // Change source — timestamp resets
-    engine.decodeAndPlay(new Uint8Array([3]), 2, '10.0.0.2');
-    const thirdChunk = EncodedAudioChunk.mock.calls[2][0];
-    expect(thirdChunk.timestamp).toBe(0);
+    engine.decodeAndPlay(new Uint8Array(40), 1, '10.0.0.1'); // Opus-sized
+    engine.decodeAndPlay(new Uint8Array(10), 1, '10.0.0.1');
+
+    expect(onPcm).not.toHaveBeenCalled();
   });
 });
 
@@ -334,147 +324,50 @@ describe('TestAudioEngineDecodeAndPlay', () => {
 // ---------------------------------------------------------------------------
 
 describe('TestAudioEnginePendingRxBuffer', () => {
-  it('buffers frames when decoder is not initialized', () => {
-    // Before initAudio, decodeAndPlay should buffer, not throw
-    engine.decodeAndPlay(new Uint8Array([1, 2, 3]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([4, 5, 6]), 2, '10.0.0.2');
+  it('flushes buffered frames in order after initAudio', async () => {
+    engine.decodeAndPlay(codeword(1), 1, '10.0.0.1');
+    engine.decodeAndPlay(codeword(2), 3, '10.0.0.5');
+    engine.decodeAndPlay(codeword(3), 1, '10.0.0.3');
 
-    // Frames were not decoded (no decoder yet)
-    expect(EncodedAudioChunk).not.toHaveBeenCalled();
+    const onPcm = vi.fn();
+    await engine.initAudio(vi.fn(), { onPcm });
+
+    expect(onPcm.mock.calls.map(([, ch, ip]) => [ch, ip])).toEqual([
+      [1, '10.0.0.1'],
+      [3, '10.0.0.5'],
+      [1, '10.0.0.3'],
+    ]);
   });
 
-  it('flushes buffered frames after initAudio', async () => {
-    // Queue frames before decoder exists
-    engine.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([2]), 2, '10.0.0.2');
-    engine.decodeAndPlay(new Uint8Array([3]), 1, '10.0.0.3');
-
-    // Now initialize — should flush all 3 buffered frames
-    await engine.initAudio(vi.fn());
-
-    // The decoder should have been called once per buffered frame
-    const decoderInstance = AudioDecoder.mock.instances[0];
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(3);
-  });
-
-  it('flushes frames in order preserving channel and srcIP', async () => {
-    engine.decodeAndPlay(new Uint8Array([10]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([20]), 3, '10.0.0.5');
-
-    await engine.initAudio(vi.fn());
-
-    // Each flushed frame creates an EncodedAudioChunk
-    expect(EncodedAudioChunk).toHaveBeenCalledTimes(2);
-
-    // First frame: timestamp resets to 0 (new source)
-    expect(EncodedAudioChunk.mock.calls[0][0].timestamp).toBe(0);
-
-    // Second frame: source changes (ch 1→3, IP changes), timestamp resets to 0
-    expect(EncodedAudioChunk.mock.calls[1][0].timestamp).toBe(0);
-  });
-
-  it('caps the pending buffer at 50 frames', () => {
-    // Queue 60 frames — only the first 50 should be buffered
+  it('caps the pending buffer at 50 frames', async () => {
     for (let i = 0; i < 60; i++) {
-      engine.decodeAndPlay(new Uint8Array([i]), 1, '10.0.0.1');
+      engine.decodeAndPlay(codeword(i), 1, '10.0.0.1');
     }
 
-    // No decoding yet (decoder is null)
-    expect(EncodedAudioChunk).not.toHaveBeenCalled();
-  });
-
-  it('decodes only 50 frames after init when 60 were queued', async () => {
-    for (let i = 0; i < 60; i++) {
-      engine.decodeAndPlay(new Uint8Array([i]), 1, '10.0.0.1');
-    }
-
-    await engine.initAudio(vi.fn());
-
-    const decoderInstance = AudioDecoder.mock.instances[0];
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(50);
-  });
-
-  it('does not buffer frames when decoder is closed', async () => {
-    await engine.initAudio(vi.fn());
-
-    const decoderInstance = AudioDecoder.mock.instances[0];
-
-    // Simulate a normal decode first
-    engine.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(1);
-
-    // Now mark decoder as closed — frames should be dropped, not buffered
-    decoderInstance.state = 'closed';
-    engine.decodeAndPlay(new Uint8Array([2]), 1, '10.0.0.1');
-
-    // Still only 1 call — the closed-state frame was dropped (not buffered
-    // because opusDecoder is truthy but closed, distinct from null)
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(1);
+    const onPcm = vi.fn();
+    await engine.initAudio(vi.fn(), { onPcm });
+    expect(onPcm).toHaveBeenCalledTimes(50);
   });
 
   it('clears the pending buffer after flush', async () => {
-    engine.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
+    engine.decodeAndPlay(codeword(), 1, '10.0.0.1');
 
-    await engine.initAudio(vi.fn());
+    const onPcm = vi.fn();
+    await engine.initAudio(vi.fn(), { onPcm });
+    expect(onPcm).toHaveBeenCalledTimes(1);
 
-    const decoderInstance = AudioDecoder.mock.instances[0];
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(1);
-
-    // Decode another frame post-init — should NOT replay the buffered frame
-    engine.decodeAndPlay(new Uint8Array([2]), 1, '10.0.0.1');
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(2);
+    // A post-init frame decodes at once and does not replay the buffered one.
+    engine.decodeAndPlay(codeword(), 1, '10.0.0.1');
+    expect(onPcm).toHaveBeenCalledTimes(2);
   });
 
-  it('does not flush if decoder creation fails', async () => {
-    // Make AudioDecoder constructor throw so opusDecoder stays null
-    vi.stubGlobal('AudioDecoder', vi.fn(() => {
-      throw new Error('codec init failed');
-    }));
-    vi.resetModules();
-    const eng = await import('../services/audioEngine.js');
+  it('does not flush if the codec fails to load', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    engine.decodeAndPlay(codeword(), 1, '10.0.0.1');
 
-    // Queue a frame
-    eng.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
-
-    // Init — decoder creation fails, flush should not run
-    await eng.initAudio(vi.fn());
-
-    // No EncodedAudioChunk should have been created
-    expect(EncodedAudioChunk).not.toHaveBeenCalled();
-  });
-
-  it('post-init frames go directly to decoder without buffering', async () => {
-    await engine.initAudio(vi.fn());
-
-    const decoderInstance = AudioDecoder.mock.instances[0];
-
-    engine.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([2]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([3]), 1, '10.0.0.1');
-
-    // All 3 should decode immediately
-    expect(decoderInstance.decode).toHaveBeenCalledTimes(3);
-
-    // Timestamps should increment: 0, 20000, 40000
-    expect(EncodedAudioChunk.mock.calls[0][0].timestamp).toBe(0);
-    expect(EncodedAudioChunk.mock.calls[1][0].timestamp).toBe(20000);
-    expect(EncodedAudioChunk.mock.calls[2][0].timestamp).toBe(40000);
-  });
-
-  it('timestamp resets properly for flushed frames from different sources', async () => {
-    // Queue frames from two different sources
-    engine.decodeAndPlay(new Uint8Array([1]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([2]), 1, '10.0.0.1');
-    engine.decodeAndPlay(new Uint8Array([3]), 2, '10.0.0.5');
-
-    await engine.initAudio(vi.fn());
-
-    // Frame 1: ch=1, new source → timestamp=0
-    expect(EncodedAudioChunk.mock.calls[0][0].timestamp).toBe(0);
-    // Frame 2: same source → timestamp=20000
-    expect(EncodedAudioChunk.mock.calls[1][0].timestamp).toBe(20000);
-    // Frame 3: different source → timestamp resets to 0
-    expect(EncodedAudioChunk.mock.calls[2][0].timestamp).toBe(0);
+    const onPcm = vi.fn();
+    await engine.initAudio(vi.fn(), { onPcm });
+    expect(onPcm).not.toHaveBeenCalled();
   });
 });
 
@@ -583,12 +476,12 @@ describe('TestAudioEnginePlayBuffer', () => {
 });
 
 // ---------------------------------------------------------------------------
-// resetTxTimestamp
+// resetEncoder
 // ---------------------------------------------------------------------------
 
-describe('TestAudioEngineResetTxTimestamp', () => {
+describe('TestAudioEngineResetEncoder', () => {
   it('resets without error', () => {
-    expect(() => engine.resetTxTimestamp()).not.toThrow();
+    expect(() => engine.resetEncoder()).not.toThrow();
   });
 });
 
@@ -621,7 +514,6 @@ describe('TestAudioEngineGetters', () => {
 
   it('getEncoder returns encoder after init', async () => {
     await engine.initAudio(vi.fn());
-    expect(engine.getEncoder()).toBeTruthy();
-    expect(engine.getEncoder().state).toBe('configured');
+    expect(typeof engine.getEncoder().encode).toBe('function');
   });
 });

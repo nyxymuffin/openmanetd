@@ -62,7 +62,7 @@ internal/openmanet/               Top-level wiring — starts all subsystems
 internal/openmanet/server/        ConnectRPC HTTP server + service registration
 internal/openmanet/server/handlers/   Service handler implementations
 internal/api/                     AUTO-GENERATED protobuf + ConnectRPC Go stubs
-internal/comms/                   Opus/RTP audio, PTT control, jitter buffer
+internal/comms/                   IMBE/RTP audio, PTT control, jitter buffer
 internal/blos/                    BLOS/Tailscale/VXLAN overlay
 internal/mgmt/                    Alfred mesh management, wireless config
 internal/gpsd/                    gpsd integration, NMEA/CoT publishing

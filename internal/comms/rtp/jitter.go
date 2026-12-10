@@ -22,10 +22,10 @@ const (
 	// unattributable PLC glitch every ~22 minutes of continuous talk.
 	MaxDepth = 32
 
-	// MaxOpusPayloadSize is the RFC 6716 §3.2.1 maximum encoded frame size.
-	// Payload pool buffers are sized to this capacity to eliminate per-packet
-	// heap allocations in the jitter buffer hot path.
-	MaxOpusPayloadSize = 1275
+	// MaxPayloadSize is one 11-byte P25 IMBE codeword, the only payload the
+	// codec accepts. Payload pool buffers are sized to this capacity to
+	// eliminate per-packet heap allocations in the jitter buffer hot path.
+	MaxPayloadSize = 11
 
 	// jitterIdleResetThreshold is the inter-arrival gap after which the jitter
 	// buffer treats the next packet as a fresh stream and re-initializes its
@@ -120,7 +120,7 @@ func NewJitterBuffer(prebuffer, maxDepth int) *JitterBuffer {
 	}
 
 	jb.payloadPool.New = func() any {
-		s := make([]byte, MaxOpusPayloadSize)
+		s := make([]byte, MaxPayloadSize)
 
 		return &s
 	}
@@ -229,11 +229,11 @@ func (jb *JitterBuffer) EnableNotify() <-chan struct{} {
 // pushLocked is the internal push implementation; caller must hold jb.mu.
 func (jb *JitterBuffer) pushLocked(seq uint16, payload []byte) bool {
 	// Reject payloads larger than the pool buffer capacity. The receive path
-	// reads datagrams bigger than MaxOpusPayloadSize (its read buffer is MTU
+	// reads datagrams bigger than MaxPayloadSize (its read buffer is MTU
 	// sized), so a malformed or hostile sender could otherwise drive the
 	// reslice below out of bounds. A conforming sender can never hit this:
-	// RFC 6716 caps a single Opus frame at MaxOpusPayloadSize bytes.
-	if len(payload) > MaxOpusPayloadSize {
+	// every IMBE frame is exactly MaxPayloadSize bytes.
+	if len(payload) > MaxPayloadSize {
 		return false
 	}
 
@@ -494,10 +494,10 @@ func (jb *JitterBuffer) bucketGapRunLocked(n int) {
 }
 
 // releasePayload returns a jitter-buffer payload slice back to the pool.
-// Only pool-allocated slices (cap == MaxOpusPayloadSize) are accepted;
+// Only pool-allocated slices (cap == MaxPayloadSize) are accepted;
 // anything else (test slices, nil) is silently ignored.
 func (jb *JitterBuffer) ReleasePayload(p []byte) {
-	if cap(p) != MaxOpusPayloadSize {
+	if cap(p) != MaxPayloadSize {
 		return
 	}
 

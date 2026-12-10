@@ -186,6 +186,7 @@ func TestEnableTalkGroupReceive_NotRunning(t *testing.T) {
 
 func TestGetTalkGroupStates_ReturnsSnapshot(t *testing.T) {
 	_, rt := setupRuntimeConfig(t)
+	rt.Ports[1].crypt = &portCrypt{kid: 0x1234}
 
 	states, err := Default().TalkGroupStates()
 	if err != nil {
@@ -212,6 +213,10 @@ func TestGetTalkGroupStates_ReturnsSnapshot(t *testing.T) {
 	if !states[1].SendEnabled || states[1].ReceiveEnabled {
 		t.Errorf("port 1: want SendEnabled=true ReceiveEnabled=false; got %v %v",
 			states[1].SendEnabled, states[1].ReceiveEnabled)
+	}
+
+	if states[0].KeyID != 0 || states[1].KeyID != 0x1234 {
+		t.Errorf("key IDs: got %#x %#x, want 0 (clear) and 0x1234", states[0].KeyID, states[1].KeyID)
 	}
 }
 

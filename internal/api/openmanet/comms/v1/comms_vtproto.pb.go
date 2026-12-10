@@ -85,6 +85,7 @@ func (m *StreamAudioRxResponse) CloneVT() *StreamAudioRxResponse {
 	r.Sequence = m.Sequence
 	r.Callsign = m.Callsign
 	r.Talkgroup = m.Talkgroup
+	r.RadioId = m.RadioId
 	if rhs := m.OpusData; rhs != nil {
 		tmpBytes := make([]byte, len(rhs))
 		copy(tmpBytes, rhs)
@@ -307,6 +308,9 @@ func (this *StreamAudioRxResponse) EqualVT(that *StreamAudioRxResponse) bool {
 		return false
 	}
 	if this.Talkgroup != that.Talkgroup {
+		return false
+	}
+	if this.RadioId != that.RadioId {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -614,6 +618,11 @@ func (m *StreamAudioRxResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error)
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.RadioId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.RadioId))
+		i--
+		dAtA[i] = 0x28
 	}
 	if m.Talkgroup != 0 {
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.Talkgroup))
@@ -1097,6 +1106,11 @@ func (m *StreamAudioRxResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int, 
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.RadioId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.RadioId))
+		i--
+		dAtA[i] = 0x28
+	}
 	if m.Talkgroup != 0 {
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.Talkgroup))
 		i--
@@ -1483,6 +1497,9 @@ func (m *StreamAudioRxResponse) SizeVT() (n int) {
 	}
 	if m.Talkgroup != 0 {
 		n += 1 + protohelpers.SizeOfVarint(uint64(m.Talkgroup))
+	}
+	if m.RadioId != 0 {
+		n += 1 + protohelpers.SizeOfVarint(uint64(m.RadioId))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -1985,6 +2002,25 @@ func (m *StreamAudioRxResponse) UnmarshalVT(dAtA []byte) error {
 				b := dAtA[iNdEx]
 				iNdEx++
 				m.Talkgroup |= int32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RadioId", wireType)
+			}
+			m.RadioId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.RadioId |= uint32(b&0x7F) << shift
 				if b < 0x80 {
 					break
 				}
@@ -3037,6 +3073,25 @@ func (m *StreamAudioRxResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 				b := dAtA[iNdEx]
 				iNdEx++
 				m.Talkgroup |= int32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RadioId", wireType)
+			}
+			m.RadioId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.RadioId |= uint32(b&0x7F) << shift
 				if b < 0x80 {
 					break
 				}

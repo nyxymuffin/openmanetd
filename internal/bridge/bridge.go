@@ -255,10 +255,10 @@ func (b *Bridge) closeTXStream() {
 }
 
 // handleAudioTX processes an audio transmit message from a WebSocket client.
-// It extracts the Opus-encoded payload and forwards it to the openmanetd
+// It extracts the IMBE payload and forwards it to the openmanetd
 // WebCommsService via a persistent streaming audio TX RPC call.
 func (b *Bridge) handleAudioTX(_ context.Context, client *websocket.Client, data []byte) {
-	opusData, err := websocket.ExtractAudioTXPayload(data)
+	payload, err := websocket.ExtractAudioTXPayload(data)
 	if err != nil {
 		b.log.Error().Err(err).Msg("invalid audio TX message")
 
@@ -276,7 +276,7 @@ func (b *Bridge) handleAudioTX(_ context.Context, client *websocket.Client, data
 	}
 
 	if err := stream.Send(&commsv1.StreamAudioTxRequest{
-		OpusData: opusData,
+		OpusData: payload,
 	}); err != nil {
 		b.log.Error().Err(err).Msg("failed to send audio TX frame, resetting stream")
 		b.closeTXStream()
@@ -290,10 +290,10 @@ func (b *Bridge) handleAudioTX(_ context.Context, client *websocket.Client, data
 	// Relay directly to other local WebSocket clients so browsers
 	// connected to the same bridge can hear each other without
 	// depending on openmanetd's multicast loopback.
-	rxBuf := make([]byte, websocket.AudioRXHeaderSize+len(opusData))
+	rxBuf := make([]byte, websocket.AudioRXHeaderSize+len(payload))
 	websocket.EncodeAudioRX(rxBuf, websocket.AudioRXMessage{
-		Channel:  0,
-		OpusData: opusData,
+		Channel: 0,
+		Payload: payload,
 	})
 	b.hub.RelayToOthers(client, rxBuf)
 }
@@ -434,7 +434,7 @@ func (b *Bridge) receiveAudioRX(ctx context.Context) error {
 		if frameCount == 1 {
 			b.log.Info().
 				Uint32("seq", frame.Sequence).
-				Int("opus_bytes", len(frame.OpusData)).
+				Int("payload_bytes", len(frame.OpusData)).
 				Msg("first audio RX frame received")
 		} else if frameCount%500 == 0 {
 			b.log.Debug().
@@ -444,15 +444,16 @@ func (b *Bridge) receiveAudioRX(ctx context.Context) error {
 				Msg("audio RX progress")
 		}
 
-		// The WS binary protocol adds channel/SSRC/srcIP. The channel is
-		// the talkgroup the daemon received the frame on — the hub uses
-		// it to honor per-channel RX toggles and the UI uses it to
-		// attribute RX activity. SSRC/srcIP are not in the protobuf and
-		// remain zero.
+		// The WS binary protocol adds channel/SSRC/srcIP/radio ID. The
+		// channel is the talkgroup the daemon received the frame on — the
+		// hub uses it to honor per-channel RX toggles and the UI uses it
+		// to attribute RX activity, as it does the radio ID. SSRC/srcIP
+		// are not in the protobuf and remain zero.
 		msg := websocket.AudioRXMessage{
-			Channel:  wsChannel(frame.Talkgroup),
-			Seq:      uint16(frame.Sequence),
-			OpusData: frame.OpusData,
+			Channel: wsChannel(frame.Talkgroup),
+			RadioID: frame.RadioId,
+			Seq:     uint16(frame.Sequence),
+			Payload: frame.OpusData, // proto field name predates IMBE
 		}
 
 		buf := make([]byte, websocket.AudioRXHeaderSize+len(frame.OpusData))

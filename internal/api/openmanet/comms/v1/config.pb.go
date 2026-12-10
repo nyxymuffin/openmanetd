@@ -539,6 +539,572 @@ func (x *UpdateLinkAlertsConfigResponse) GetConfig() *LinkAlertsConfig {
 	return nil
 }
 
+// FNEConfig is the gateway's link to a DVM FNE (comms.fne).
+type FNEConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether this node is the mesh's FNE gateway. Enable on one node only.
+	Enable bool `protobuf:"varint,1,opt,name=enable,proto3" json:"enable,omitempty"`
+	// FNE address as host:port.
+	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	// Peer ID the FNE knows this gateway by.
+	PeerId uint32 `protobuf:"varint,3,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	// Identity (name) reported to the FNE.
+	Identity string `protobuf:"bytes,4,opt,name=identity,proto3" json:"identity,omitempty"`
+	// Bridged talk groups: mesh talk group number to P25 talk group ID.
+	TalkGroups map[uint32]uint32 `protobuf:"bytes,5,rep,name=talk_groups,json=talkGroups,proto3" json:"talk_groups,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// Read-only: the FNE password is set. Ignored in updates.
+	PasswordSet bool `protobuf:"varint,6,opt,name=password_set,json=passwordSet,proto3" json:"password_set,omitempty"`
+	// Read-only: a link preshared key is set (the link is encrypted, for use
+	// over the open internet). Ignored in updates.
+	PresharedKeySet bool `protobuf:"varint,7,opt,name=preshared_key_set,json=presharedKeySet,proto3" json:"preshared_key_set,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *FNEConfig) Reset() {
+	*x = FNEConfig{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FNEConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FNEConfig) ProtoMessage() {}
+
+func (x *FNEConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FNEConfig.ProtoReflect.Descriptor instead.
+func (*FNEConfig) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *FNEConfig) GetEnable() bool {
+	if x != nil {
+		return x.Enable
+	}
+	return false
+}
+
+func (x *FNEConfig) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *FNEConfig) GetPeerId() uint32 {
+	if x != nil {
+		return x.PeerId
+	}
+	return 0
+}
+
+func (x *FNEConfig) GetIdentity() string {
+	if x != nil {
+		return x.Identity
+	}
+	return ""
+}
+
+func (x *FNEConfig) GetTalkGroups() map[uint32]uint32 {
+	if x != nil {
+		return x.TalkGroups
+	}
+	return nil
+}
+
+func (x *FNEConfig) GetPasswordSet() bool {
+	if x != nil {
+		return x.PasswordSet
+	}
+	return false
+}
+
+func (x *FNEConfig) GetPresharedKeySet() bool {
+	if x != nil {
+		return x.PresharedKeySet
+	}
+	return false
+}
+
+// P25Config is the node's P25 radio ID and FNE gateway settings.
+type P25Config struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// This node's 24-bit P25 radio ID, sent with its voice; 0 = none.
+	RadioId uint32 `protobuf:"varint,1,opt,name=radio_id,json=radioId,proto3" json:"radio_id,omitempty"`
+	// The FNE gateway settings.
+	Fne *FNEConfig `protobuf:"bytes,2,opt,name=fne,proto3" json:"fne,omitempty"`
+	// Read-only: the talk group key file (comms.encryption.keyFile).
+	KeyFile string `protobuf:"bytes,3,opt,name=key_file,json=keyFile,proto3" json:"key_file,omitempty"`
+	// Read-only: the key file exists.
+	KeyFilePresent bool `protobuf:"varint,4,opt,name=key_file_present,json=keyFilePresent,proto3" json:"key_file_present,omitempty"`
+	// Encrypted talk groups: talk group number to the key ID of its AES-256
+	// traffic key (comms.encryption.talkGroups). Absent talk groups are clear.
+	EncryptedTalkGroups map[uint32]uint32 `protobuf:"bytes,5,rep,name=encrypted_talk_groups,json=encryptedTalkGroups,proto3" json:"encrypted_talk_groups,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// Read-only: key IDs in the key file, so a client can offer them. Empty
+	// when the key file is missing, unreadable or a .ekc container (its IDs
+	// are only known once it is unlocked at comms start).
+	KeyIds        []uint32 `protobuf:"varint,6,rep,packed,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *P25Config) Reset() {
+	*x = P25Config{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *P25Config) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*P25Config) ProtoMessage() {}
+
+func (x *P25Config) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use P25Config.ProtoReflect.Descriptor instead.
+func (*P25Config) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *P25Config) GetRadioId() uint32 {
+	if x != nil {
+		return x.RadioId
+	}
+	return 0
+}
+
+func (x *P25Config) GetFne() *FNEConfig {
+	if x != nil {
+		return x.Fne
+	}
+	return nil
+}
+
+func (x *P25Config) GetKeyFile() string {
+	if x != nil {
+		return x.KeyFile
+	}
+	return ""
+}
+
+func (x *P25Config) GetKeyFilePresent() bool {
+	if x != nil {
+		return x.KeyFilePresent
+	}
+	return false
+}
+
+func (x *P25Config) GetEncryptedTalkGroups() map[uint32]uint32 {
+	if x != nil {
+		return x.EncryptedTalkGroups
+	}
+	return nil
+}
+
+func (x *P25Config) GetKeyIds() []uint32 {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+// TalkGroupKeys maps talk group numbers to traffic key IDs.
+type TalkGroupKeys struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Talk group number to key ID.
+	KeyIds        map[uint32]uint32 `protobuf:"bytes,1,rep,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TalkGroupKeys) Reset() {
+	*x = TalkGroupKeys{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TalkGroupKeys) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TalkGroupKeys) ProtoMessage() {}
+
+func (x *TalkGroupKeys) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TalkGroupKeys.ProtoReflect.Descriptor instead.
+func (*TalkGroupKeys) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *TalkGroupKeys) GetKeyIds() map[uint32]uint32 {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+// GetP25ConfigRequest requests the radio ID and FNE gateway settings.
+type GetP25ConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetP25ConfigRequest) Reset() {
+	*x = GetP25ConfigRequest{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetP25ConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetP25ConfigRequest) ProtoMessage() {}
+
+func (x *GetP25ConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetP25ConfigRequest.ProtoReflect.Descriptor instead.
+func (*GetP25ConfigRequest) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{11}
+}
+
+// GetP25ConfigResponse carries the radio ID and FNE gateway settings.
+type GetP25ConfigResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The current settings.
+	Config        *P25Config `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetP25ConfigResponse) Reset() {
+	*x = GetP25ConfigResponse{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetP25ConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetP25ConfigResponse) ProtoMessage() {}
+
+func (x *GetP25ConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetP25ConfigResponse.ProtoReflect.Descriptor instead.
+func (*GetP25ConfigResponse) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *GetP25ConfigResponse) GetConfig() *P25Config {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+// UpdateP25ConfigRequest applies a partial update: only fields that are set
+// change. Secrets are write-only.
+type UpdateP25ConfigRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// This node's 24-bit P25 radio ID; 0 = none.
+	RadioId *uint32 `protobuf:"varint,1,opt,name=radio_id,json=radioId,proto3,oneof" json:"radio_id,omitempty"`
+	// When set, replaces the FNE settings (its read-only fields are ignored).
+	Fne *FNEConfig `protobuf:"bytes,2,opt,name=fne,proto3" json:"fne,omitempty"`
+	// When set, replaces the FNE password; empty clears it.
+	FnePassword *string `protobuf:"bytes,3,opt,name=fne_password,json=fnePassword,proto3,oneof" json:"fne_password,omitempty"`
+	// When set, replaces the link preshared key (32 bytes); empty clears it
+	// and the link runs unencrypted (for use over a VPN).
+	FnePresharedKey []byte `protobuf:"bytes,4,opt,name=fne_preshared_key,json=fnePresharedKey,proto3,oneof" json:"fne_preshared_key,omitempty"`
+	// When set, replaces the encrypted talk group map; an empty map makes
+	// every talk group clear.
+	EncryptedTalkGroups *TalkGroupKeys `protobuf:"bytes,5,opt,name=encrypted_talk_groups,json=encryptedTalkGroups,proto3" json:"encrypted_talk_groups,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *UpdateP25ConfigRequest) Reset() {
+	*x = UpdateP25ConfigRequest{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateP25ConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateP25ConfigRequest) ProtoMessage() {}
+
+func (x *UpdateP25ConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateP25ConfigRequest.ProtoReflect.Descriptor instead.
+func (*UpdateP25ConfigRequest) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *UpdateP25ConfigRequest) GetRadioId() uint32 {
+	if x != nil && x.RadioId != nil {
+		return *x.RadioId
+	}
+	return 0
+}
+
+func (x *UpdateP25ConfigRequest) GetFne() *FNEConfig {
+	if x != nil {
+		return x.Fne
+	}
+	return nil
+}
+
+func (x *UpdateP25ConfigRequest) GetFnePassword() string {
+	if x != nil && x.FnePassword != nil {
+		return *x.FnePassword
+	}
+	return ""
+}
+
+func (x *UpdateP25ConfigRequest) GetFnePresharedKey() []byte {
+	if x != nil {
+		return x.FnePresharedKey
+	}
+	return nil
+}
+
+func (x *UpdateP25ConfigRequest) GetEncryptedTalkGroups() *TalkGroupKeys {
+	if x != nil {
+		return x.EncryptedTalkGroups
+	}
+	return nil
+}
+
+// UpdateP25ConfigResponse carries the settings after the update.
+type UpdateP25ConfigResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The settings after the update.
+	Config        *P25Config `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateP25ConfigResponse) Reset() {
+	*x = UpdateP25ConfigResponse{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateP25ConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateP25ConfigResponse) ProtoMessage() {}
+
+func (x *UpdateP25ConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateP25ConfigResponse.ProtoReflect.Descriptor instead.
+func (*UpdateP25ConfigResponse) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *UpdateP25ConfigResponse) GetConfig() *P25Config {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+// ImportKeyContainerRequest carries a .ekc key container and its password.
+type ImportKeyContainerRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The .ekc file as written by KFDtool or KFDEKC.
+	Container []byte `protobuf:"bytes,1,opt,name=container,proto3" json:"container,omitempty"`
+	// The container password. Used to unlock the container, never stored.
+	Password      string `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImportKeyContainerRequest) Reset() {
+	*x = ImportKeyContainerRequest{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImportKeyContainerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImportKeyContainerRequest) ProtoMessage() {}
+
+func (x *ImportKeyContainerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImportKeyContainerRequest.ProtoReflect.Descriptor instead.
+func (*ImportKeyContainerRequest) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ImportKeyContainerRequest) GetContainer() []byte {
+	if x != nil {
+		return x.Container
+	}
+	return nil
+}
+
+func (x *ImportKeyContainerRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+// ImportKeyContainerResponse lists the keys loaded.
+type ImportKeyContainerResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Key IDs of the AES-256 traffic keys now on the node.
+	KeyIds []uint32 `protobuf:"varint,1,rep,packed,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty"`
+	// Keys in the container that comms cannot use (not AES-256, or
+	// key-encryption keys).
+	Skipped       uint32 `protobuf:"varint,2,opt,name=skipped,proto3" json:"skipped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ImportKeyContainerResponse) Reset() {
+	*x = ImportKeyContainerResponse{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ImportKeyContainerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImportKeyContainerResponse) ProtoMessage() {}
+
+func (x *ImportKeyContainerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImportKeyContainerResponse.ProtoReflect.Descriptor instead.
+func (*ImportKeyContainerResponse) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ImportKeyContainerResponse) GetKeyIds() []uint32 {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+func (x *ImportKeyContainerResponse) GetSkipped() uint32 {
+	if x != nil {
+		return x.Skipped
+	}
+	return 0
+}
+
 var File_openmanet_comms_v1_config_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_config_proto_rawDesc = "" +
@@ -570,7 +1136,58 @@ const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\x17_no_peers_block_enabledB\x18\n" +
 	"\x16_restored_tone_enabled\"^\n" +
 	"\x1eUpdateLinkAlertsConfigResponse\x12<\n" +
-	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config*\x88\x02\n" +
+	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config\"\x80\x03\n" +
+	"\tFNEConfig\x12\x16\n" +
+	"\x06enable\x18\x01 \x01(\bR\x06enable\x12\"\n" +
+	"\aaddress\x18\x02 \x01(\tB\b\xbaH\x05r\x03\x18\xff\x01R\aaddress\x12\x17\n" +
+	"\apeer_id\x18\x03 \x01(\rR\x06peerId\x12#\n" +
+	"\bidentity\x18\x04 \x01(\tB\a\xbaH\x04r\x02\x18 R\bidentity\x12k\n" +
+	"\vtalk_groups\x18\x05 \x03(\v2-.openmanet.comms.v1.FNEConfig.TalkGroupsEntryB\x1b\xbaH\x18\x9a\x01\x15\x10@\"\x06*\x04\x18@(\x01*\t*\a\x18\xff\xff\xff\a(\x01R\n" +
+	"talkGroups\x12!\n" +
+	"\fpassword_set\x18\x06 \x01(\bR\vpasswordSet\x12*\n" +
+	"\x11preshared_key_set\x18\a \x01(\bR\x0fpresharedKeySet\x1a=\n" +
+	"\x0fTalkGroupsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xf5\x02\n" +
+	"\tP25Config\x12%\n" +
+	"\bradio_id\x18\x01 \x01(\rB\n" +
+	"\xbaH\a*\x05\x18\xff\xff\xff\aR\aradioId\x12/\n" +
+	"\x03fne\x18\x02 \x01(\v2\x1d.openmanet.comms.v1.FNEConfigR\x03fne\x12\x19\n" +
+	"\bkey_file\x18\x03 \x01(\tR\akeyFile\x12(\n" +
+	"\x10key_file_present\x18\x04 \x01(\bR\x0ekeyFilePresent\x12j\n" +
+	"\x15encrypted_talk_groups\x18\x05 \x03(\v26.openmanet.comms.v1.P25Config.EncryptedTalkGroupsEntryR\x13encryptedTalkGroups\x12\x17\n" +
+	"\akey_ids\x18\x06 \x03(\rR\x06keyIds\x1aF\n" +
+	"\x18EncryptedTalkGroupsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\xae\x01\n" +
+	"\rTalkGroupKeys\x12b\n" +
+	"\akey_ids\x18\x01 \x03(\v2-.openmanet.comms.v1.TalkGroupKeys.KeyIdsEntryB\x1a\xbaH\x17\x9a\x01\x14\x10@\"\x06*\x04\x18@(\x01*\b*\x06\x18\xff\xff\x03(\x01R\x06keyIds\x1a9\n" +
+	"\vKeyIdsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\rR\x05value:\x028\x01\"\x15\n" +
+	"\x13GetP25ConfigRequest\"M\n" +
+	"\x14GetP25ConfigResponse\x125\n" +
+	"\x06config\x18\x01 \x01(\v2\x1d.openmanet.comms.v1.P25ConfigR\x06config\"\xc3\x03\n" +
+	"\x16UpdateP25ConfigRequest\x12*\n" +
+	"\bradio_id\x18\x01 \x01(\rB\n" +
+	"\xbaH\a*\x05\x18\xff\xff\xff\aH\x00R\aradioId\x88\x01\x01\x12/\n" +
+	"\x03fne\x18\x02 \x01(\v2\x1d.openmanet.comms.v1.FNEConfigR\x03fne\x120\n" +
+	"\ffne_password\x18\x03 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x02H\x01R\vfnePassword\x88\x01\x01\x12\x8e\x01\n" +
+	"\x11fne_preshared_key\x18\x04 \x01(\fB]\xbaHZ\xba\x01W\n" +
+	"\x15fne_preshared_key.len\x12\x19must be empty or 32 bytes\x1a#size(this) == 0 || size(this) == 32H\x02R\x0ffnePresharedKey\x88\x01\x01\x12U\n" +
+	"\x15encrypted_talk_groups\x18\x05 \x01(\v2!.openmanet.comms.v1.TalkGroupKeysR\x13encryptedTalkGroupsB\v\n" +
+	"\t_radio_idB\x0f\n" +
+	"\r_fne_passwordB\x14\n" +
+	"\x12_fne_preshared_key\"P\n" +
+	"\x17UpdateP25ConfigResponse\x125\n" +
+	"\x06config\x18\x01 \x01(\v2\x1d.openmanet.comms.v1.P25ConfigR\x06config\"n\n" +
+	"\x19ImportKeyContainerRequest\x12)\n" +
+	"\tcontainer\x18\x01 \x01(\fB\v\xbaH\bz\x06\x10\x04\x18\x80\x80@R\tcontainer\x12&\n" +
+	"\bpassword\x18\x02 \x01(\tB\n" +
+	"\xbaH\ar\x05\x10\x01\x18\x80\x02R\bpassword\"O\n" +
+	"\x1aImportKeyContainerResponse\x12\x17\n" +
+	"\akey_ids\x18\x01 \x03(\rR\x06keyIds\x12\x18\n" +
+	"\askipped\x18\x02 \x01(\rR\askipped*\x88\x02\n" +
 	"\rControlSource\x12\x1e\n" +
 	"\x1aCONTROL_SOURCE_UNSPECIFIED\x10\x00\x12)\n" +
 	"\x16CONTROL_SOURCE_OPENVLM\x10\x01\x1a\r\xaa\xd1\xf9\xd6\x03\aopenvlm\x12)\n" +
@@ -594,7 +1211,7 @@ func file_openmanet_comms_v1_config_proto_rawDescGZIP() []byte {
 }
 
 var file_openmanet_comms_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_openmanet_comms_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_openmanet_comms_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_openmanet_comms_v1_config_proto_goTypes = []any{
 	(ControlSource)(0),                     // 0: openmanet.comms.v1.ControlSource
 	(*GetCommsConfigResponse)(nil),         // 1: openmanet.comms.v1.GetCommsConfigResponse
@@ -605,23 +1222,43 @@ var file_openmanet_comms_v1_config_proto_goTypes = []any{
 	(*GetLinkAlertsConfigResponse)(nil),    // 6: openmanet.comms.v1.GetLinkAlertsConfigResponse
 	(*UpdateLinkAlertsConfigRequest)(nil),  // 7: openmanet.comms.v1.UpdateLinkAlertsConfigRequest
 	(*UpdateLinkAlertsConfigResponse)(nil), // 8: openmanet.comms.v1.UpdateLinkAlertsConfigResponse
-	(*durationpb.Duration)(nil),            // 9: google.protobuf.Duration
-	(*LinkState)(nil),                      // 10: openmanet.comms.v1.LinkState
+	(*FNEConfig)(nil),                      // 9: openmanet.comms.v1.FNEConfig
+	(*P25Config)(nil),                      // 10: openmanet.comms.v1.P25Config
+	(*TalkGroupKeys)(nil),                  // 11: openmanet.comms.v1.TalkGroupKeys
+	(*GetP25ConfigRequest)(nil),            // 12: openmanet.comms.v1.GetP25ConfigRequest
+	(*GetP25ConfigResponse)(nil),           // 13: openmanet.comms.v1.GetP25ConfigResponse
+	(*UpdateP25ConfigRequest)(nil),         // 14: openmanet.comms.v1.UpdateP25ConfigRequest
+	(*UpdateP25ConfigResponse)(nil),        // 15: openmanet.comms.v1.UpdateP25ConfigResponse
+	(*ImportKeyContainerRequest)(nil),      // 16: openmanet.comms.v1.ImportKeyContainerRequest
+	(*ImportKeyContainerResponse)(nil),     // 17: openmanet.comms.v1.ImportKeyContainerResponse
+	nil,                                    // 18: openmanet.comms.v1.FNEConfig.TalkGroupsEntry
+	nil,                                    // 19: openmanet.comms.v1.P25Config.EncryptedTalkGroupsEntry
+	nil,                                    // 20: openmanet.comms.v1.TalkGroupKeys.KeyIdsEntry
+	(*durationpb.Duration)(nil),            // 21: google.protobuf.Duration
+	(*LinkState)(nil),                      // 22: openmanet.comms.v1.LinkState
 }
 var file_openmanet_comms_v1_config_proto_depIdxs = []int32{
 	0,  // 0: openmanet.comms.v1.GetCommsConfigResponse.control_source:type_name -> openmanet.comms.v1.ControlSource
 	0,  // 1: openmanet.comms.v1.UpdateCommsConfigRequest.control_source:type_name -> openmanet.comms.v1.ControlSource
-	9,  // 2: openmanet.comms.v1.LinkAlertsConfig.restored_after:type_name -> google.protobuf.Duration
+	21, // 2: openmanet.comms.v1.LinkAlertsConfig.restored_after:type_name -> google.protobuf.Duration
 	4,  // 3: openmanet.comms.v1.GetLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
-	10, // 4: openmanet.comms.v1.GetLinkAlertsConfigResponse.link:type_name -> openmanet.comms.v1.LinkState
-	9,  // 5: openmanet.comms.v1.GetLinkAlertsConfigResponse.peer_timeout:type_name -> google.protobuf.Duration
-	9,  // 6: openmanet.comms.v1.UpdateLinkAlertsConfigRequest.restored_after:type_name -> google.protobuf.Duration
+	22, // 4: openmanet.comms.v1.GetLinkAlertsConfigResponse.link:type_name -> openmanet.comms.v1.LinkState
+	21, // 5: openmanet.comms.v1.GetLinkAlertsConfigResponse.peer_timeout:type_name -> google.protobuf.Duration
+	21, // 6: openmanet.comms.v1.UpdateLinkAlertsConfigRequest.restored_after:type_name -> google.protobuf.Duration
 	4,  // 7: openmanet.comms.v1.UpdateLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	18, // 8: openmanet.comms.v1.FNEConfig.talk_groups:type_name -> openmanet.comms.v1.FNEConfig.TalkGroupsEntry
+	9,  // 9: openmanet.comms.v1.P25Config.fne:type_name -> openmanet.comms.v1.FNEConfig
+	19, // 10: openmanet.comms.v1.P25Config.encrypted_talk_groups:type_name -> openmanet.comms.v1.P25Config.EncryptedTalkGroupsEntry
+	20, // 11: openmanet.comms.v1.TalkGroupKeys.key_ids:type_name -> openmanet.comms.v1.TalkGroupKeys.KeyIdsEntry
+	10, // 12: openmanet.comms.v1.GetP25ConfigResponse.config:type_name -> openmanet.comms.v1.P25Config
+	9,  // 13: openmanet.comms.v1.UpdateP25ConfigRequest.fne:type_name -> openmanet.comms.v1.FNEConfig
+	11, // 14: openmanet.comms.v1.UpdateP25ConfigRequest.encrypted_talk_groups:type_name -> openmanet.comms.v1.TalkGroupKeys
+	10, // 15: openmanet.comms.v1.UpdateP25ConfigResponse.config:type_name -> openmanet.comms.v1.P25Config
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_config_proto_init() }
@@ -631,13 +1268,14 @@ func file_openmanet_comms_v1_config_proto_init() {
 	}
 	file_openmanet_comms_v1_status_proto_init()
 	file_openmanet_comms_v1_config_proto_msgTypes[6].OneofWrappers = []any{}
+	file_openmanet_comms_v1_config_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_comms_v1_config_proto_rawDesc), len(file_openmanet_comms_v1_config_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   8,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

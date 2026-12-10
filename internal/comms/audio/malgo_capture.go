@@ -22,7 +22,7 @@ import (
 // length malgo callbacks onto fixed audiopool.FrameSize chunks. ALSA's
 // USB audio class driver typically rounds period sizes up to a power of
 // two (e.g. it gives us 1024-frame periods when we ask for 960), so the
-// raw malgo callback length cannot be assumed to equal the Opus encoder
+// raw malgo callback length cannot be assumed to equal the IMBE encoder
 // frame. The accumulator hides that mismatch from BroadcastEncoder,
 // which still sees one 960-sample frame per onFrame call.
 type malgoCaptureStream struct {
@@ -65,6 +65,7 @@ func openMalgoCapture(
 	cfg.PerformanceProfile = malgo.Conservative
 	cfg.Periods = periods
 	cfg.Alsa.NoMMap = 0
+	applyBluetoothTiming(&cfg, dev.Name)
 
 	stream := &malgoCaptureStream{
 		accum:     make([]int16, audiopool.FrameSize),

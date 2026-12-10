@@ -3,9 +3,9 @@
 // =============================================================================
 //
 // WHY A RING BUFFER?
-// Opus decodes in 960-sample frames (20 ms at 48 kHz), but WebAudio's
+// The decoder produces 960-sample frames (20 ms at 48 kHz), but WebAudio's
 // AudioWorklet and ScriptProcessorNode request 128 or 1024 samples at a time.
-// A ring buffer decouples the producer (Opus decoder) from the consumer
+// A ring buffer decouples the producer (IMBE decoder) from the consumer
 // (audio output node), absorbing timing jitter from the network and the
 // browser's audio callback scheduling.
 //

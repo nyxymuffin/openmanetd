@@ -110,8 +110,22 @@ func TestInitAudioIO_WebModeBuildsBridge(t *testing.T) {
 
 	cleanup := cfg.initAudioIO(context.Background(), rt)
 
-	assert.Nil(t, cleanup, "web mode has no malgo lifecycle to clean up")
-	assert.NotNil(t, rt.WebBridge, "web mode must construct a WebBridge")
+	require.NotNil(t, rt.WebBridge, "web mode must construct a WebBridge")
+	require.NotNil(t, cleanup, "web mode closes its bridge on stop")
+
+	select {
+	case <-rt.WebBridge.Done():
+		t.Fatal("bridge closed before comms stopped")
+	default:
+	}
+
+	cleanup()
+
+	select {
+	case <-rt.WebBridge.Done():
+	default:
+		t.Fatal("stopping comms must close the web bridge so attached streams end")
+	}
 }
 
 // TestInitAudioIO_RetriesThenSucceeds verifies the bounded startup retry:

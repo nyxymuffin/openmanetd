@@ -58,8 +58,8 @@ func TestService_Snapshot_Populated(t *testing.T) {
 
 	bridge := webaudio.NewBridge(zerolog.Nop(), nil)
 	// Drive the bridge counters so the snapshot has non-zero values.
-	bridge.PushRxFrame(1, []byte{0x01})
-	bridge.PushRxFrame(1, []byte{0x02})
+	bridge.PushRxFrame(1, []byte{0x01}, 0)
+	bridge.PushRxFrame(1, []byte{0x02}, 0)
 
 	port0 := &PortChannel{
 		cfg:    McastPortConfig{Address: "239.0.0.1", Port: 5000},
@@ -88,9 +88,6 @@ func TestService_Snapshot_Populated(t *testing.T) {
 	}
 	rt.Broadcasting.Store(true)
 	rt.RemoteRxActive.Store(true)
-
-	// Attach a FEC adapter so its snapshot fields round-trip too.
-	rt.FECAdapter = NewFECAdapter(rt, &fakeAdapterEncoder{}, 20, zerolog.Nop())
 
 	svc := &Service{
 		Cfg: &CommsConfig{ControlSource: "openvlm"},
@@ -126,14 +123,6 @@ func TestService_Snapshot_Populated(t *testing.T) {
 
 	assert.Equal(t, "239.0.0.2", dst.Ports[1].Address)
 	assert.False(t, dst.Ports[1].SendEnabled)
-
-	// FEC adapter snapshot fields — just constructed, so level == floor,
-	// no transitions, zero EWMA, Floor reflects the configured value.
-	assert.Equal(t, 20, dst.FECAdapter.CurrentLevel)
-	assert.Equal(t, 20, dst.FECAdapter.Floor)
-	assert.InDelta(t, 0.0, dst.FECAdapter.LossEWMA, 0.0001)
-	assert.Equal(t, int64(0), dst.FECAdapter.Transitions)
-	assert.Equal(t, int64(0), dst.FECAdapter.WriteErrors)
 }
 
 // TestService_Snapshot_ReusesPortSlice verifies the slice capacity is retained

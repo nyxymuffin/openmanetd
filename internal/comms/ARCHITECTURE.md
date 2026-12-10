@@ -39,7 +39,6 @@ internal/comms/
 ├── comms.go              buildCodec, sendToAllPorts, buildEventSource,
 │                         package-level constants
 ├── config.go             CommsConfig, CommsRuntime, NewComms, applyDefaults
-├── fec_adapter.go        FECAdapter (loss-adaptive packetLossPerc loop)
 ├── lifecycle.go          Start, startHardwareAudio / initAudioIO,
 │                         seedActiveChannel, startAnnouncer,
 │                         startGPIOSelector, startLinkWatch
@@ -70,9 +69,8 @@ internal/comms/
 │   │                         "Rise"), synthesized int16 frames built at
 │   │                         init, CueFrames; Player.Cue shares the
 │   │                         latest-wins slot with Announce
-│   ├── clips.go              go:embed clips/*.opus + decode-at-start
-│   ├── ogg.go                minimal read-only Ogg page/packet walker
-│   └── clips/                tg_01.opus … tg_05.opus (Piper, CC BY 4.0)
+│   ├── clips.go              go:embed clips/*.imbe + decode-at-start
+│   └── clips/                tg_01.imbe … tg_05.imbe (Piper, CC BY 4.0)
 │                             + NOTICE (attribution, ships with clips)
 │
 ├── audio/                Hardware-bound capture + per-port playback
@@ -85,10 +83,13 @@ internal/comms/
 │   └── audiopool.go          FrameSize, SampleRate, Channels, EncBufSize,
 │                             Float32Pool, Int16Pool, EncBufPool, RMSEnergy
 │
-├── codec/                Opus encoder/decoder (leaf)
-│   └── opus.go               AudioEncoder, AudioDecoder, NewOpusEncoder,
-│                             NewOpusDecoder, EncodeS16, DecodeS16,
-│                             DecodeFloat32
+├── codec/                IMBE encoder/decoder (leaf)
+│   ├── codec.go              AudioEncoder, AudioDecoder, ErrShortBuffer,
+│   │                         ErrBadFrame
+│   ├── imbe.go               NewIMBEEncoder, NewIMBEDecoder: one
+│   │                         imbe-vocoder helper process per instance
+│   ├── resample.go           48 kHz ↔ 8 kHz integer FIR resampler
+│   └── codectest/            fake helper (the test binary) for tests
 │
 ├── control/              PTT event sources, registry, half-duplex gate
 │   ├── event.go              PTTEvent, EventSource interface
@@ -179,7 +180,7 @@ ignorant of `*PortChannel` and the rest of the parent runtime types.
   │   │   Sender  / RTCPSend    │                    chan []float32)    │
   │   │   Receiver              │       Broadcasting   (atomic.Bool)    │
   │   │   RTPSess (rtp.Session) │       RemoteRxActive (atomic.Bool)    │
-  │   │   Jitter                │       FECAdapter *FECAdapter          │
+  │   │   Jitter                │                                       │
   │   │   PlaybackStream        │                                       │
   │   │   PlaybackBuffer (beep) │                                       │
   │   │   RxGate (HalfDuplex)   │                                       │
@@ -222,15 +223,6 @@ atomics exclusively (one group RX+TX, all others off) and fires
 `StreamTalkGroupEvents` RPC are plain registry consumers. See
 [§10](#10-talk-group-control-plane).
 
-`FECAdapter` is a damped control loop that observes the per-port
-jitter-buffer gap-run histogram every 2 s and adjusts the Opus
-encoder's `packetLossPerc` setting in response to observed channel
-loss. It runs as a single goroutine spawned from `Run()` alongside
-`halfDuplexDecayLoop`, writes the encoder knob via
-`codec.AudioEncoder.SetPacketLossPerc`, and exposes its state via
-`FECAdapter.Snapshot`. See §3 for the state machine and §7 for how
-the receive pipeline feeds it.
-
 ---
 
 ## 3. Key Types
@@ -269,7 +261,7 @@ CommsConfig
 ├── HalfDuplexThreshold       time.Duration         per-port RxGate window
 ├── PlaybackLatencyMs         int                   malgo playback period hint (ms)
 ├── CaptureLatencyMs          int                   malgo capture period hint (ms)
-├── EncoderComplexity         int                   1..10; defaults to 10
+├── VocoderPath               string                imbe-vocoder helper; "" → default
 ├── PttStartDelayMs           int                   mic warmup floor; the
 │                                                   actual settle is
 │                                                   max(this, playback
@@ -450,81 +442,6 @@ func (m *CommsManager) IsRunning() bool
 manager is constructed unconditionally at process startup so the HTTP
 handler can call `IsRunning()` even when comms is disabled.
 
-### FECAdapter
-
-Damped control loop over the Opus encoder's `packetLossPerc` knob.
-Implemented in `fec_adapter.go`. One instance per `CommsRuntime`,
-constructed inside `Start()` after the encoder and ports are built,
-stored as `CommsRuntime.FECAdapter`, and run as a single goroutine
-spawned from `Run()` alongside `halfDuplexDecayLoop`.
-
-```go
-type FECAdapter struct {
-    log     zerolog.Logger
-    encoder codec.AudioEncoder
-    rt      *CommsRuntime
-    floor   int              // operator-configured lower bound
-    now     func() time.Time // injected for tests
-
-    mu             sync.Mutex
-    lossEWMA       float64
-    currentLevel   int
-    upgradeTicks   int
-    downgradeTicks int
-    silentTicks    int
-    prev           []fecPortState // per-port counter memory
-
-    // Atomic mirrors for lock-free Snapshot reads.
-    snapLevel       atomic.Int32
-    snapLossEWMA    atomic.Uint64 // math.Float64bits
-    snapLastChange  atomic.Int64  // unix nanos
-    snapTransitions atomic.Int64
-    snapWriteErrors atomic.Int64
-}
-```
-
-**Inputs** (read every 2 s from every `ReceiveEnabled` port):
-`PortChannel.RxPushed` and the six `JitterBuffer.GapRuns{1, 2to5,
-6to10, 11to20, 21to50, Over50}` atomic counters. The adapter
-computes deltas against its own `prev` slice, estimates missing
-frames by weighting each bucket by its midpoint (1, 3, 8, 15, 35,
-75), derives a raw loss ratio, and updates an EWMA with α = 0.2.
-
-**Output**: `codec.AudioEncoder.SetPacketLossPerc(level)`. The knob
-moves through three hardcoded levels — 20, 30, 40 — clamped at or
-above `floor`. The state machine uses asymmetric dwell (fast
-upgrades, slow downgrades) and hysteresis bands to prevent
-flapping:
-
-```
-   level=floor ── loss_ewma > 0.08 for ≥ 4s ──► level=30
-       ▲                                          │
-       │                 loss_ewma < 0.03 for ≥ 30s│
-       │◄─────────────────────────────────────────┘
-                                │
-                                │ loss_ewma > 0.20 for ≥ 4s
-                                ▼
-                            level=40
-                                │
-                                │ loss_ewma < 0.10 for ≥ 30s
-                                ▼
-                            level=30
-```
-
-**Concurrency**: all mutable state is under `a.mu`. The `Snapshot`
-path reads four atomic mirrors written at the end of every
-`tick()` so snapshot callers never contend on the tick lock.
-`Run` terminates on `ctx.Done()` and is safe to cancel from any
-goroutine. See `fec_adapter_test.go` for the full state-machine
-coverage matrix and the race-safety tests.
-
-**Rationale for sender-side inference**: the adapter uses this
-node's own RX loss as a proxy for its TX loss to peers. On
-omnidirectional mesh links that assumption holds because link
-quality is effectively reciprocal. See the Round 7 plan file in
-`.claude/plans/` for the full analysis and the reasons we did not
-implement RTCP RR ingestion.
-
 ### rtp.Session
 
 Wraps a pion `Packetizer` and an interceptor chain. One session represents
@@ -571,10 +488,9 @@ Start(ctx)
   ├─ 4. Set log level (Trace → TraceLevel; Debug → DebugLevel)
   │       cfg.logInputDeviceList()                    (Debug, non-web)
   │
-  ├─ 5. cfg.buildCodec()
-  │       codec.NewOpusEncoder(48 kHz, mono, 32 kbps,
-  │                            EncoderComplexity, packetLossPerc=20)
-  │       codec.NewOpusDecoder(48 kHz, mono)
+  ├─ 5. cfg.buildEncoder()
+  │       codec.NewIMBEEncoder(helperPath) → starts `imbe-vocoder encode`;
+  │       deferred enc.Close() stops it when Start returns
   │
   ├─ 6. Allocate beep buffers (int16-native)
   │       []int16 of audiopool.FrameSize each
@@ -593,14 +509,13 @@ Start(ctx)
   │           │              assigned here and never again)
   │           └─ on any error: pc.closePartial(), unwind
   │
-  ├─ 8. Assemble CommsRuntime { Encoder, Decoder, Ports,
-  │       BeepBufferStart, BeepBufferStop }; rt.LocalIP.Store(&localIP)
+  ├─ 7a. cfg.buildPortDecoders(ports)
+  │       codec.NewIMBEDecoder(helperPath) per receive-capable port
+  │       (one `imbe-vocoder decode` process each); closed by the
+  │       port teardown defer or closePartial on failure
   │
-  ├─ 8a. rt.FECAdapter = NewFECAdapter(rt, enc, cfg.PacketLossPerc, …)
-  │       constructed after ports are populated so the adapter's
-  │       prev slice is sized to len(rt.Ports). The constructor
-  │       makes an initial SetPacketLossPerc(floor) call to scrub
-  │       any stale value from a previous enable cycle.
+  ├─ 8. Assemble CommsRuntime { Encoder, Ports,
+  │       BeepBufferStart, BeepBufferStop }; rt.LocalIP.Store(&localIP)
   │
   ├─ 8b. cfg.startLinkWatch(rt)
   │       builds rt.Link = linkwatch.New(...) from cfg.LinkProbe; leaves
@@ -686,13 +601,6 @@ Once `Start` reaches step 12 the following goroutines are live:
         │
         ├── go cfg.halfDuplexDecayLoop(ctx, rt)
         │
-        ├── go rt.FECAdapter.Run(ctx)
-        │     └── 2 s ticker. Reads every ReceiveEnabled port's
-        │         RxPushed + jitter.GapRuns_* atomics, updates an
-        │         EWMA loss estimate, applies the state machine,
-        │         and writes rt.Encoder.SetPacketLossPerc on a
-        │         transition. Exits on ctx.Done.
-        │
         ├── go rt.Link.Run(ctx)                (only when rt.Link != nil)
         │     └── 2 s ticker. Step() samples the neighbor probe,
         │         advances the Unknown/Connected/Isolated machine, and
@@ -758,10 +666,10 @@ Capture is split across two stages decoupled by a bounded channel inside
 `audio.BroadcastEncoder`:
 
 1. **malgo capture callback** runs every 20 ms on the miniaudio audio
-   thread (not a Go goroutine). It does no cgo work, no Opus encoding,
+   thread (not a Go goroutine). It does no cgo work, no encoding,
    no UDP I/O. Its only jobs are: optional VOX tap, copy the captured
    `[]int16` frame into a pooled slice, and non-blockingly enqueue it.
-2. **encodeLoop goroutine** drains the channel and runs gain → Opus
+2. **encodeLoop goroutine** drains the channel and runs gain → IMBE
    `EncodeS16` → `sendToAllPorts`. This stage has its own scheduling
    slack absorbed by the channel, so encoder spikes / GC pauses / UDP
    backpressure cannot starve the audio thread and cause ADC overruns.
@@ -936,14 +844,6 @@ Playout is driven by the per-port malgo playback callback (one Go-side
 loop per port is unnecessary because the audio hardware clock drives the
 consumer side).
 
-The RX pipeline also feeds a closed-loop feedback path into the TX
-encoder: `FECAdapter.Run` wakes every 2 s, reads the per-port
-`PortChannel.RxPushed` and `JitterBuffer.GapRuns_*` atomic counters,
-and writes the Opus encoder's `packetLossPerc` knob in response to
-observed channel loss. See §3 for the state machine and
-`docs/instrumentation-snapshot.md` for the `comms.fec_adapter`
-snapshot field semantics.
-
 ```
 cfg.receiveLoop(ctx, pc, rt)            (one per receive-capable port)
   │
@@ -1113,7 +1013,7 @@ JitterBuffer
 ├── lastPush      time.Time                   for jitterIdleResetThreshold=2s
 ├── now           func() time.Time            test-injectable clock
 ├── notifyCh      chan struct{}               EnableNotify() wakeup
-├── payloadPool   sync.Pool                   []byte cap MaxOpusPayloadSize=1275
+├── payloadPool   sync.Pool                   []byte cap MaxPayloadSize=11
 ├── Overflows     atomic.Int64                count of full-buffer drops
 ├── SSRCResets    atomic.Int64
 ├── IdleResets    atomic.Int64
@@ -1122,8 +1022,8 @@ JitterBuffer
 
 Slots are indexed by `seq % maxDepth`, eliminating the per-packet map
 allocation the original implementation paid. The payload pool is sized
-to RFC 6716 §3.2.1 maximum (1275 B) so an Opus frame copy never causes a
-heap allocation.
+to one IMBE codeword (11 B) so a payload copy never causes a heap
+allocation; anything larger is rejected.
 
 ### push semantics
 
@@ -1492,12 +1392,12 @@ A selection that changes nothing emits no event. The direction toggles
 
 ### Announcer (`announce`)
 
-- Five Ogg-Opus clips ("talk group one" … "five", Piper
+- Five IMBE clips ("talk group one" … "five", Piper
   `en_US-libritts_r-medium`, CC BY 4.0 — attribution in `clips/NOTICE`)
   are embedded and decoded ONCE at `startAnnouncer` into
-  `audiopool.FrameSize` int16 frames (~480 KB resident bound). A minimal
-  read-only Ogg walker (`ogg.go`) bridges to the raw-packet `codec`
-  decoder; zero-length packets are skipped.
+  `audiopool.FrameSize` int16 frames (~480 KB resident bound). Each clip
+  is raw concatenated 11-byte codewords, decoded through a short-lived
+  IMBE decoder (one helper process per clip at start).
 - `Announce(channel)` is non-blocking into a depth-1 latest-wins slot —
   a rapid selector spin announces only the final position. `Run` paces
   one frame per 20 ms into `queueLocalAudioFrame`.
@@ -1565,39 +1465,40 @@ interfaces. Each sub-package owns its own `mocks_test.go` (or similar)
 with hand-written fakes — there is no shared mock package per the
 codebase's "hand-written fakes only" rule.
 
-### `codec.AudioEncoder` / `codec.AudioDecoder` (codec/opus.go)
+### `codec.AudioEncoder` / `codec.AudioDecoder` (codec/codec.go)
 
 ```go
 type AudioEncoder interface {
     EncodeS16(pcm []int16, out []byte) (int, error)
-    Encode(pcm []int16, data []byte) (int, error)        // deprecated alias
-    SetPacketLossPerc(perc int) error
     Close() error
 }
 
 type AudioDecoder interface {
     DecodeS16(data []byte, dst []int16) (int, error)
-    Decode(data []byte, pcm []int16) (int, error)        // deprecated alias
-    DecodeFloat32(data []byte, pcm []float32) (int, error)
     Close() error
 }
 ```
 
-- Production: `*opusEncoder` / `*opusDecoder` wrap `*opus.Encoder` /
-  `*opus.Decoder` from `github.com/hraban/opus`.
-- `DecodeS16(nil, dst)` triggers Opus Packet Loss Concealment.
-- Hot path is int16-native; the float32 method is retained only for
-  consumer-boundary callers (e.g. legacy web bridge code). New code
-  should call `EncodeS16` / `DecodeS16`.
-- `SetPacketLossPerc` is called at runtime by `FECAdapter` to move
-  the encoder's LBRR bitrate allocation in response to observed
-  channel loss. The `opusEncoder` implementation guards both
-  `EncodeS16` and `SetPacketLossPerc` under a single mutex because
-  the hraban/opus binding is not documented thread-safe between
-  `Encode` and `opus_encoder_ctl`. Contention is effectively zero
-  in production (one 50 Hz encode goroutine vs one ≤ 0.5 Hz
-  adapter caller) and benchstat confirms no measurable impact on
-  `EncodeS16` throughput.
+- Production: `codec.NewIMBEEncoder` / `codec.NewIMBEDecoder` (codec/imbe.go).
+  Each instance runs its own `imbe-vocoder` helper process over stdin/stdout
+  pipes, because the vocoder library is GPL-2.0-only and openmanetd is
+  GPLv3. Every frame exchange has a 200 ms deadline so a wedged helper
+  fails the frame instead of stalling an audio thread. A helper that exits
+  is not respawned.
+- Both constructors take an optional external vocoder library
+  (`comms.externalVocoder`), passed as `imbe-vocoder --external LIB`. The
+  helper checks the library on a test frame in a child process and falls
+  back to dvmvocoder if it fails; announce clips always use the built-in
+  vocoder.
+- Frames are 960 samples at 48 kHz on the Go side; the codec resamples to
+  and from IMBE's 160 samples at 8 kHz with an integer FIR filter.
+- `DecodeS16(nil, dst)` conceals a lost frame by repeating the last
+  codeword at halving volume; before any frame arrives it returns silence.
+- `DecodeS16` rejects payloads that are not exactly 11 bytes with
+  `codec.ErrBadFrame`.
+- Tests use `codectest`: a package's `TestMain` calls
+  `codectest.RunFakeHelperIfRequested()`, and `codectest.HelperPath(t, mode)`
+  points the codec at the test binary acting as a fake helper.
 
 ### `device.AudioStream` (device/stream.go)
 
@@ -1706,11 +1607,11 @@ discussion.
 ### `webaudio.SendFn` (webaudio/bridge.go)
 
 ```go
-type SendFn func(opusData []byte)
+type SendFn func(payload []byte)
 
 func NewBridge(log zerolog.Logger, send SendFn) *Bridge
-func (b *Bridge) InjectTxFrame(opusData []byte)        // RPC TX path
-func (b *Bridge) PushRxFrame(ch byte, opusData []byte) // webPlayoutLoop RX (ch = 1-based talk group, 0 = unknown)
+func (b *Bridge) InjectTxFrame(payload []byte)        // RPC TX path; drops anything but one 11-byte codeword
+func (b *Bridge) PushRxFrame(ch byte, payload []byte) // webPlayoutLoop RX (ch = 1-based talk group, 0 = unknown)
 func (b *Bridge) RxFrames() <-chan Frame               // RPC RX channel; Frame carries Data(), Channel(), Release()
 ```
 
@@ -1802,7 +1703,9 @@ release edge instead of `PTTToggle`. No changes to `Run`,
 ### Replacing the codec
 
 Implement `codec.AudioEncoder` / `codec.AudioDecoder`, then wire the
-constructor through `buildCodec` in [comms.go](comms.go). The rest of
+constructors through `buildEncoder` / `buildPortDecoders` in
+[comms.go](comms.go), and change `rtp.PayloadTypeIMBE`, `rtp.MaxPayloadSize`
+and the RTP clock to match. The rest of
 the pipeline — capture/playback callbacks, RTP session, jitter buffer,
 and playout — is codec-agnostic.
 
@@ -1857,7 +1760,7 @@ package, no mock framework).
 | Talk group announcements | `announce` | [announce/announce_test.go](announce/announce_test.go), [announce/ogg_test.go](announce/ogg_test.go) |
 | Broadcast encoder + Init | `audio` | [audio/encoder_test.go](audio/encoder_test.go), [audio/mocks_test.go](audio/mocks_test.go) |
 | Pools + RMS energy | `audiopool` | [audiopool/audiopool_test.go](audiopool/audiopool_test.go) |
-| Opus wrapper | `codec` | [codec/opus_test.go](codec/opus_test.go) |
+| IMBE codec + resampler | `codec` | [codec/imbe_test.go](codec/imbe_test.go) |
 | PTT backends + gate | `control` | [control/openvlm_test.go](control/openvlm_test.go), [control/roip_test.go](control/roip_test.go), [control/web_event_source_test.go](control/web_event_source_test.go), [control/source_test.go](control/source_test.go), [control/half_duplex_gate_test.go](control/half_duplex_gate_test.go) |
 | Device discovery | `device` | [device/cm108_test.go](device/cm108_test.go), [device/alsa_test.go](device/alsa_test.go) |
 | GPIO hardware selector | `gpio` | [gpio/selector_test.go](gpio/selector_test.go) (fake `lineGroup` via `openFn` seam — every test runs hardware-free) |

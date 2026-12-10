@@ -11,13 +11,18 @@
 //   - the basic UI elements (PTT button, channel grid container) are present.
 
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent, within, waitFor } from '@testing-library/react';
 import { MSG_TYPE, LINK_CUE, VOX_HANGTIME_MS } from '../../constants.js';
 import * as ws from '../../services/websocketService.js';
 import * as audio from '../../services/audioEngine.js';
 import * as fileTx from '../../services/audioFileTx.js';
 import { fetchLinkAlerts } from '../../services/commsApi.js';
+
+function renderCommsPage() {
+  return render(<CommsPage />, { wrapper: MemoryRouter });
+}
 
 // ---------- transport / engine / whisper / mesh stubs -----------------------
 
@@ -34,7 +39,7 @@ vi.mock('../../services/websocketService.js', () => ({
 vi.mock('../../services/audioEngine.js', () => ({
   initAudio: vi.fn(async () => true),
   decodeAndPlay: vi.fn(),
-  resetTxTimestamp: vi.fn(),
+  resetEncoder: vi.fn(),
   startMic: vi.fn(),
   stopMic: vi.fn(),
   isMicActive: vi.fn(() => true),
@@ -77,6 +82,10 @@ vi.mock('../../services/commsApi.js', () => ({
   updateLinkAlerts: vi.fn(async () => null),
   fetchAudioMixer: vi.fn(async () => null),
   updateAudioMixer: vi.fn(async () => null),
+  fetchP25Config: vi.fn(async () => null),
+  updateP25Config: vi.fn(async () => ({ error: 'x' })),
+  importKeyContainer: vi.fn(async () => ({ error: 'x' })),
+  setTalkGroupName: vi.fn(async () => ({ names: {} })),
 }));
 
 vi.mock('../../services/replayBuffer.js', () => ({
@@ -111,20 +120,92 @@ afterEach(() => {
 
 describe('TestCommsRender', () => {
   it('renders the page without crashing and shows the PTT button', () => {
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     expect(container.querySelector('.ptt-ring')).toBeInTheDocument();
     expect(container.querySelector('.ptt-ring').textContent).toMatch(/TX/);
   });
 
   it('shows WS DOWN in the topbar when not connected', () => {
-    render(<CommsPage />);
+    renderCommsPage();
     expect(screen.getByText(/WS DOWN/i)).toBeInTheDocument();
   });
 
   it('shows the AUDIO and WHISPER toolbar actions', () => {
-    render(<CommsPage />);
+    renderCommsPage();
     expect(screen.getByRole('button', { name: /^AUDIO$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^WHISPER$/i })).toBeInTheDocument();
+  });
+
+  it('starts listening without opening the microphone or sending voice', async () => {
+    renderCommsPage();
+    expect(audio.initAudio).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Start listening' }));
+    await screen.findByText(/AUDIO ON/i);
+    expect(audio.initAudio).toHaveBeenCalledTimes(1);
+    expect(audio.startMic).not.toHaveBeenCalled();
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(ws.sendByte).not.toHaveBeenCalled();
+  });
+});
+
+describe('TestCommsSecureChip', () => {
+  it('shows CLEAR when the active channel is not encrypted', async () => {
+    const { container } = renderCommsPage();
+    const chips = container.querySelector('.lat-topbar .chips');
+    expect(await within(chips).findByText(/^CLEAR$/)).toBeInTheDocument();
+  });
+
+  it('shows SECURE with the key ID when the active channel is encrypted', async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: { 1: '1234' } });
+
+    renderCommsPage();
+
+    const chip = await screen.findByText(/SECURE · KID 1234/);
+    expect(chip.closest('.lat-chip').classList.contains('ok')).toBe(true);
+  });
+});
+
+describe('TestCommsChannelNames', () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('shows the names stored on the node', async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: { 2: 'Ops' } });
+
+    renderCommsPage();
+    expect((await screen.findAllByText('OPS')).length).toBeGreaterThan(0);
+  });
+
+  it('saves a rename on the node', async () => {
+    const { fetchCommsStatus, setTalkGroupName } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: {} });
+    setTalkGroupName.mockResolvedValue({ names: { 3: 'Fire' } });
+
+    renderCommsPage();
+    const label = (await screen.findAllByText('CH 3', { selector: '.ch-tile-alias, .ch-alias' }))[0];
+    fireEvent.doubleClick(label);
+    const input = screen.getByDisplayValue('Ch 3');
+    fireEvent.change(input, { target: { value: 'Fire' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect((await screen.findAllByText('FIRE')).length).toBeGreaterThan(0);
+    expect(setTalkGroupName).toHaveBeenCalledWith(3, 'Fire');
+  });
+
+  it('moves names kept in this browser onto the node once', async () => {
+    localStorage.setItem('channelAliases', JSON.stringify({ 1: 'Base', 2: 'Local Ops' }));
+    const { fetchCommsStatus, setTalkGroupName } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: { 2: 'Ops' } });
+    setTalkGroupName.mockResolvedValue({ names: { 1: 'Base', 2: 'Ops' } });
+
+    renderCommsPage();
+
+    await waitFor(() => expect(localStorage.getItem('channelAliases')).toBeNull());
+    expect(setTalkGroupName).toHaveBeenCalledTimes(1);
+    expect(setTalkGroupName).toHaveBeenCalledWith(1, 'Base'); // the node's name for 2 wins
   });
 });
 
@@ -139,7 +220,7 @@ describe('TestCommsIntervalsVisibilityGated', () => {
       const { fetchCommsStatus } = await import('../../services/commsApi.js');
       const { checkSilenceAndTranscribe } = await import('../../services/whisperService.js');
 
-      render(<CommsPage />);
+      renderCommsPage();
 
       // Allow any synchronous mount-time effects to run, then advance the
       // clock far enough to cover the longest converted interval (10s).
@@ -189,7 +270,7 @@ const startFileTx = async (container, { loop = false } = {}) => {
 describe('TestCommsLinkCues', () => {
   it('stops the mic, logs, and plays the cue on NO_PEERS while PTT is held', async () => {
     audio.startMic.mockResolvedValue(true);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
     audio.stopMic.mockClear();
 
@@ -207,7 +288,7 @@ describe('TestCommsLinkCues', () => {
 
   it('plays the cue and logs on NO_PEERS after a quick tap, without the blocked state', async () => {
     audio.startMic.mockResolvedValue(true);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
     act(() => { fireEvent.mouseUp(container.querySelector('.ptt-ring')); });
     audio.stopMic.mockClear();
@@ -225,7 +306,7 @@ describe('TestCommsLinkCues', () => {
 
   it('replays the cue for every refused press', async () => {
     audio.startMic.mockResolvedValue(true);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     const ring = () => container.querySelector('.ptt-ring');
 
     await pressPtt(container);
@@ -242,7 +323,7 @@ describe('TestCommsLinkCues', () => {
   it('TestComms_EarlyRefusalDoesNotStopAnAlreadyStoppedMic', async () => {
     let resolveMic;
     audio.startMic.mockReturnValue(new Promise((r) => { resolveMic = r; }));
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
 
     // The refusal handler stops the mic once; startMic then settles with the
@@ -259,7 +340,7 @@ describe('TestCommsLinkCues', () => {
   it('TestComms_LinkCueBeforeMicStartLeavesMicStopped', async () => {
     let resolveMic;
     audio.startMic.mockReturnValue(new Promise((r) => { resolveMic = r; }));
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
 
     act(() => cb().linkCue(LINK_CUE.NO_PEERS));
@@ -278,7 +359,7 @@ describe('TestCommsLinkCues', () => {
   });
 
   it('plays the restored cue and logs on RESTORED', () => {
-    render(<CommsPage />);
+    renderCommsPage();
     act(() => cb().linkCue(LINK_CUE.RESTORED));
     expect(audio.playBuffer).toHaveBeenCalledTimes(1);
     expect(audio.playBuffer.mock.calls[0][0]).toHaveLength(17 * 960);
@@ -287,7 +368,7 @@ describe('TestCommsLinkCues', () => {
 
   it('holds the restored cue during the operator TX and plays it on release', async () => {
     audio.startMic.mockResolvedValue(true);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
 
     act(() => cb().linkCue(LINK_CUE.RESTORED));
@@ -313,7 +394,7 @@ describe('TestCommsLinkCues', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(t0);
     try {
       audio.startMic.mockResolvedValue(true);
-      const { container } = render(<CommsPage />);
+      const { container } = renderCommsPage();
       await pressPtt(container);
       act(() => cb().linkCue(LINK_CUE.RESTORED));
 
@@ -327,7 +408,7 @@ describe('TestCommsLinkCues', () => {
   });
 
   it('holds the restored cue during a file TX and plays it when the file TX ends', async () => {
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await startFileTx(container);
 
     act(() => cb().linkCue(LINK_CUE.RESTORED));
@@ -340,7 +421,7 @@ describe('TestCommsLinkCues', () => {
   });
 
   it('stops a looping file TX that the server refused', async () => {
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await startFileTx(container, { loop: true });
     expect(container.querySelector('.ptt-ring').textContent).toBe('TX · ON');
     ws.sendByte.mockClear();
@@ -361,7 +442,7 @@ describe('TestCommsLinkCues', () => {
 
   it('a NO_PEERS cue during a mic TX leaves the file TX panel alone', async () => {
     audio.startMic.mockResolvedValue(true);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
 
     act(() => cb().linkCue(LINK_CUE.NO_PEERS));
@@ -372,7 +453,7 @@ describe('TestCommsLinkCues', () => {
 
   it('clears the blocked state and still sends PTT_UP on release', async () => {
     audio.startMic.mockResolvedValue(true);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
     act(() => cb().linkCue(LINK_CUE.NO_PEERS));
     ws.sendByte.mockClear();
@@ -410,7 +491,7 @@ describe('TestCommsVoxRefusal', () => {
     await act(async () => { vi.advanceTimersByTime(ms); });
   };
   const renderWithVox = async () => {
-    const utils = render(<CommsPage />);
+    const utils = renderCommsPage();
     fireEvent.click(screen.getByRole('button', { name: /^AUDIO$/i }));
     await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'VOX' })); });
     return utils;
@@ -512,7 +593,7 @@ describe('TestCommsCueCancel', () => {
     { name: 'a refusal cue', cue: LINK_CUE.NO_PEERS },
   ])('stops $name before the mic starts on a PTT press', async ({ cue }) => {
     const [playing, denied] = sources(2);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     act(() => cb().linkCue(cue));
 
     await pressPtt(container);
@@ -529,7 +610,7 @@ describe('TestCommsCueCancel', () => {
 
   it('stops the restored cue that played on release', async () => {
     const [rise] = sources(1);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await pressPtt(container);
     act(() => cb().linkCue(LINK_CUE.RESTORED));
     releasePtt(container);
@@ -550,7 +631,7 @@ describe('TestCommsCueCancel', () => {
       link: { status: 'connected', reachableNodes: 1, isolatedForSec: null, lastOutageSec: null },
     });
     const [preview] = sources(1);
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     fireEvent.click(screen.getByRole('button', { name: /^AUDIO$/i }));
     const [previewButton] = await screen.findAllByRole('button', { name: /Preview/ });
     await act(async () => { fireEvent.click(previewButton); });
@@ -572,7 +653,7 @@ describe('TestCommsLeaveWhileKeyed', () => {
 
   it('releases a held PTT before disconnecting', async () => {
     audio.startMic.mockResolvedValue(undefined);
-    const { container, unmount } = render(<CommsPage />);
+    const { container, unmount } = renderCommsPage();
     await pressPtt(container);
     audio.stopMic.mockClear();
 
@@ -589,7 +670,7 @@ describe('TestCommsLeaveWhileKeyed', () => {
   });
 
   it('releases a looping file TX once, before disconnecting', async () => {
-    const { container, unmount } = render(<CommsPage />);
+    const { container, unmount } = renderCommsPage();
     await startFileTx(container, { loop: true });
 
     unmount();
@@ -599,7 +680,7 @@ describe('TestCommsLeaveWhileKeyed', () => {
   });
 
   it('releases a file TX once when the AUDIO section closes', async () => {
-    const { container } = render(<CommsPage />);
+    const { container } = renderCommsPage();
     await startFileTx(container, { loop: true });
 
     act(() => { fireEvent.click(screen.getByRole('button', { name: /^AUDIO$/i })); });
@@ -610,11 +691,50 @@ describe('TestCommsLeaveWhileKeyed', () => {
   });
 
   it('sends no PTT_UP when leaving while idle', () => {
-    const { unmount } = render(<CommsPage />);
+    const { unmount } = renderCommsPage();
 
     unmount();
 
     expect(pttUps()).toHaveLength(0);
     expect(ws.disconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TestCommsRxRadioId', () => {
+  it("shows the talker's radio ID next to the receiving channel", async () => {
+    renderCommsPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Start listening' }));
+    await screen.findByText(/AUDIO ON/i);
+    const { onPcm } = audio.initAudio.mock.calls.at(-1)[1];
+
+    act(() => {
+      cb().rxAudio(2, '10.0.1.5', new Uint8Array(11), 1001);
+      onPcm(new Float32Array(160), 2, '10.0.1.5');
+    });
+    const tag = () => document.querySelector('.rx-wave-src')?.textContent ?? '';
+    expect(tag()).toMatch(/· RID 1001$/);
+
+    act(() => {
+      cb().rxAudio(3, '10.0.1.6', new Uint8Array(11), 0);
+      onPcm(new Float32Array(160), 3, '10.0.1.6');
+    });
+    expect(tag()).not.toMatch(/RID/);
+    expect(tag()).not.toBe('');
+  });
+});
+
+describe('TestCommsRadioId', () => {
+  it("shows this node's radio ID from the comms status", async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: {}, radioId: 1001 });
+    const { container } = renderCommsPage();
+    await waitFor(() => expect(container.querySelector('.node-id .ip').textContent).toMatch(/· RID 1001 ·/));
+  });
+
+  it('shows a dash when the radio ID is unset or unknown', async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue(null);
+    const { container } = renderCommsPage();
+    expect(container.querySelector('.node-id .ip').textContent).toMatch(/· RID — ·/);
   });
 });

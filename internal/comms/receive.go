@@ -16,9 +16,9 @@ import (
 )
 
 // maxConsecutivePLC caps the number of consecutive Packet-Loss-Concealment
-// frames the playout path will emit before falling back to silence. Opus PLC
-// is designed for short losses but stays acceptable up to ~200 ms; beyond
-// that the synthesized output becomes increasingly robotic, so silence is
+// frames the playout path will emit before falling back to silence. IMBE
+// concealment repeats the last frame at halving volume, so it has faded to
+// near silence well before this cap; beyond ~200 ms clean silence is
 // preferable. With a 20 ms frame, 10 frames ≈ 200 ms. The previous 100 ms
 // cap was conservative and bailed out of PLC mid-burst on transient mesh
 // losses, producing audible muted gaps.
@@ -127,7 +127,7 @@ func (cfg *CommsConfig) halfDuplexDecayLoop(ctx context.Context, rt *CommsRuntim
 //
 // In non-web mode the malgo playback callback is the consumer (driven by
 // the audio hardware clock); no playout goroutine is spawned. In web mode a
-// stripped-down webPlayoutLoop forwards raw Opus payloads to the WebAudioBridge.
+// stripped-down webPlayoutLoop forwards raw IMBE payloads to the WebAudioBridge.
 //
 // The loop discards packets from our own IP (loopback prevention) unless
 // cfg.Loopback is true, and skips queuing frames when pc.ReceiveEnabled is false.
@@ -231,7 +231,7 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 		// Unmap so a 4-in-6 source (::ffff:a.b.c.d) matches both the
 		// loopback check and the cached v4 local address.
 		srcAddr := src.Addr().Unmap()
-		loopbackDrop := !cfg.Loopback && (srcAddr.IsLoopback() || srcAddr == cachedLocalIP)
+		loopbackDrop := !cfg.Loopback && (srcAddr.IsLoopback() || srcAddr == cachedLocalIP) && !pc.fne.sentDown(buf[:n])
 
 		if loopbackDrop {
 			pc.RxLoopback.Add(1)
@@ -241,6 +241,15 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 			}
 
 			continue
+		}
+
+		// FNE gateway: forward the frame before the mute check (the
+		// operator muting the talk group locally must not cut the FNE off)
+		// and before decryption (the FNE gets ciphertext).
+		if bp := pc.fne; bp != nil {
+			if rtp.ParseIncomingInto(buf[:n], &pkt) == nil {
+				bp.tapMesh(&pkt)
+			}
 		}
 
 		// Muted port: the packet is discarded regardless of content, so
@@ -279,6 +288,16 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 		// cached half-duplex flag immediately so a TX attempt that races
 		// the next decay tick still observes the channel as busy.
 		pc.MarkRemoteRx(rt)
+
+		// Encryption policy: decrypt in place, or drop a frame this talk
+		// group cannot play (clear on an encrypted talk group, or a key it
+		// does not hold). The channel still counts as busy above, so
+		// half-duplex never talks over a call it cannot hear.
+		if !pc.admitRxFrame(pkt.Payload, pkt.GetExtension(rtp.CryptExtensionID)) {
+			continue
+		}
+
+		pc.heardRID.Store(rtp.SourceRID(&pkt))
 
 		// Pass the pion payload directly to the jitter buffer; push()
 		// performs its own defensive copy so a separate copy here is
@@ -349,7 +368,7 @@ func (cfg *CommsConfig) playoutOneFrame(pc *PortChannel, rt *CommsRuntime, jitte
 		jitter.ReleasePayload(payload)
 
 		if err != nil {
-			cfg.Log.Debug().Err(err).Msg("comms: opus decode error; falling back to PLC")
+			cfg.Log.Debug().Err(err).Msg("comms: decode error; falling back to concealment")
 
 			// Try PLC into the same buffer.
 			n, err = pc.Decoder.DecodeS16(nil, out)
@@ -408,7 +427,7 @@ func (cfg *CommsConfig) playoutOneFrame(pc *PortChannel, rt *CommsRuntime, jitte
 // webPlayoutLoop is the receive-side consumer used in web mode (rt.WebBridge
 // non-nil). The malgo playback stream is not opened in web mode, so the loop is signal-driven:
 // it parks on the jitter buffer's edge-triggered notify channel and forwards
-// every queued raw Opus payload to the WebAudioBridge as soon as one arrives.
+// every queued raw IMBE payload to the WebAudioBridge as soon as one arrives.
 // The browser handles PLC, half-duplex display, and decoding, so this side is
 // pure plumbing — no ticker, no decode, no concealment.
 //
@@ -504,7 +523,7 @@ func (cfg *CommsConfig) webPlayoutLoop(ctx context.Context, pc *PortChannel, jit
 			// PushRxFrame copies into a bridge-pooled buffer, so the
 			// jitter payload can be released immediately — the whole
 			// hand-off is allocation-free.
-			rt.WebBridge.PushRxFrame(webChannel, payload)
+			rt.WebBridge.PushRxFrame(webChannel, payload, pc.heardRID.Load())
 			jitter.ReleasePayload(payload)
 		}
 	}

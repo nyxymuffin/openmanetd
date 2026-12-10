@@ -54,6 +54,52 @@ comms:
   # first). 0 = unmarked best-effort (pre-1.4 behavior). Out-of-range
   # values clamp into [0, 63].
   # dscp: 46
+  # P25 AES-256 voice encryption (algorithm 0x84) per talk group. Talk
+  # group number -> key ID; the key with that ID must be in keyFile, or
+  # comms refuses to start. Encrypted talk groups are strict: clear calls
+  # are dropped, and so are encrypted calls on any talk group without the
+  # matching key. Anyone with the key and talk group can interoperate,
+  # including P25 equipment behind a gateway. keyFile holds one
+  # "<key ID> <64 hex digits>" per line (# comments allowed); chmod 600 it.
+  # keyFile may instead be a KFDtool / KFDEKC key container ending in .ekc;
+  # its password then goes in the same path plus ".pass" (keys.ekc.pass,
+  # chmod 600), and only its AES-256 traffic keys are used. Unlocking a
+  # container is slow on MIPS routers (PBKDF2), so the Comms page's
+  # "Import keys" is usually better: it unlocks the container once and
+  # writes the keys to keyFile, without storing the password.
+  # Keys never appear in logs, snapshots or API responses. The talk group
+  # to key ID map can also be set on the Comms page (P25 / FNE Gateway).
+  # encryption:
+  #   keyFile: /etc/openmanetd/keys
+  #   talkGroups:
+  #     2: 0x1234
+  # Talk group names shown by every client (the Comms page renames them).
+  # talkGroupNames:
+  #   1: Base
+  #   2: Ops
+  # This node's 24-bit P25 radio ID (1-16777215), sent with its voice so
+  # an FNE gateway (and dispatch behind it) can show who is talking. 0 or
+  # unset sends none; the gateway then uses its own.
+  # radioId: 1234567
+  # DVM FNE gateway: enable on ONE node per mesh (two would echo each
+  # other's calls). Mapped talk groups are carried to and from the FNE as
+  # P25 voice; encrypted talk groups pass through as ciphertext, so the
+  # gateway needs no traffic keys. Works over a VPN (such as the BLOS
+  # overlay) or the open internet; for the internet, set a presharedKey to
+  # match the FNE's peer link encryption. The gateway needs radioId.
+  # radioId, these settings and the secrets can also be set on the Comms
+  # page (P25 / FNE Gateway); secrets are write-only there.
+  # secretFile (default /etc/openmanetd/fne, chmod 600) holds:
+  #   password <FNE peer password>
+  #   presharedKey <64 hex digits>   (optional)
+  # fne:
+  #   enable: false
+  #   address: fne.example.org:62031
+  #   peerId: 9000123
+  #   identity: MESH-GW
+  #   secretFile: /etc/openmanetd/fne
+  #   talkGroups:        # mesh talk group: P25 talk group ID
+  #     1: 31337
   # Playback device buffer depth in ms. The value becomes the ALSA period
   # size; the playback ring holds 3 periods, so device latency scales at
   # roughly 3x this value (USB audio devices round each period up to the
@@ -62,7 +108,7 @@ comms:
   # audible underrun. Default 60.
   # playbackLatencyMs: 60
   # Capture ring headroom in ms. The capture period is fixed at 20 ms
-  # (one Opus frame); this value only sets the ring depth in periods
+  # (one 20 ms codec frame); this value only sets the ring depth in periods
   # (ceil(value/20), clamped to 3..16), so 60 and below are all
   # equivalent to the 3-period floor. Raise above 60 only if a slow
   # device drops capture samples. Default 60.

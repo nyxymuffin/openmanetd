@@ -145,6 +145,7 @@
 }
 .ch-tile-num { font-weight: 600; color: var(--text); }
 .ch-tile-alias { color: var(--muted); cursor: default; }
+.ch-tile-sec { margin-left: auto; color: var(--ok); }
 .ch-tile-dot {
   width: 6px;
   height: 6px;
@@ -236,6 +237,41 @@
 
 .comms-link-hint {
   margin: 0 0 10px;
+}
+
+.comms-p25-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 12px;
+}
+
+.comms-p25-form + .comms-p25-form {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+}
+
+.comms-p25-tg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.comms-p25-enc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
+/* The native file picker is replaced by a .lat-btn that opens it. */
+.comms-p25-file {
+  display: none;
+}
+
+.comms-p25-form .lat-btn.primary {
+  min-height: 44px;
 }
 
 .audio-controls {

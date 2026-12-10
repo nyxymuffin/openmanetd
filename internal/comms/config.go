@@ -26,7 +26,7 @@ import (
 // exposes to the TX path. It extends device.AudioStream (lifecycle
 // Start/Stop/Close, called once per StartHardware cycle) with a per-PTT
 // SetTxEnabled gate. Captured frames always flow to the optional VOX tap;
-// they only flow to the Opus encoder + RTP send when SetTxEnabled(true)
+// they only flow to the IMBE encoder + RTP send when SetTxEnabled(true)
 // is the most recent call. The stream is opened once at StartHardware
 // and stays open for the lifetime of the comms run.
 type BroadcastCapture interface {
@@ -44,13 +44,18 @@ type BroadcastCapture interface {
 // incoming stream) and cleared by halfDuplexDecayLoop on a coarse 100 ms
 // ticker once every gate's window has expired.
 type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directly above the broadcastStream field it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
-	Encoder         codec.AudioEncoder
-	FECAdapter      *FECAdapter
-	WebBridge       *webaudio.Bridge
-	WebEvtSrc       *control.WebEventSource
-	LocalIP         atomic.Pointer[string]
-	BroadcastTap    atomic.Pointer[chan []float32]
-	Ports           []*PortChannel
+	Encoder      codec.AudioEncoder
+	WebBridge    *webaudio.Bridge
+	WebEvtSrc    *control.WebEventSource
+	LocalIP      atomic.Pointer[string]
+	BroadcastTap atomic.Pointer[chan []float32]
+	Ports        []*PortChannel
+	// txMu serializes sendToAllPorts: web clients inject frames from
+	// concurrent RPC goroutines, but rtp.Session.Send and a port's cipher
+	// TX state are single-writer.
+	txMu sync.Mutex
+	// FNE is the gateway bridge to a DVM FNE, nil when comms.fne is off.
+	FNE             *fneBridge
 	BeepBufferStart []int16
 	BeepBufferStop  []int16
 	// PlaybackOutputLatency is the actual output latency the backend
@@ -147,6 +152,12 @@ type LinkProbe struct {
 // owned by *Service (returned by Start via SetDefault) so the static
 // config and the per-startup runtime have distinct lifetimes.
 type CommsConfig struct {
+	// BluetoothSession is supplied only by the Bluetooth lifecycle owner. Saved
+	// comms configuration alone must never authorize radio connections or TX.
+	BluetoothSession    BluetoothSession
+	testToneC           <-chan chan error
+	BluetoothDevicePath string
+
 	Log        zerolog.Logger
 	AuxHandler control.AuxEventHandler
 	Interrupt  chan os.Signal
@@ -193,16 +204,31 @@ type CommsConfig struct {
 	ControlSource            string
 	NanoPTTDeviceName        string
 	RtpID                    string
-	McastPorts               []McastPortConfig
-	HalfDuplexThreshold      time.Duration
-	audioInitRetryDelay      time.Duration
-	ROIPMaxTXDuration        time.Duration
-	ROIPVOXHoldTime          time.Duration
-	EncoderComplexity        int
-	PttStartDelayMs          int
-	CaptureFramesPerBuffer   int
-	CaptureLatencyMs         int
-	PacketLossPerc           int
+	// VocoderPath is the imbe-vocoder helper program; empty means
+	// codec.DefaultHelperPath.
+	VocoderPath string
+	// ExternalVocoder is an operator-supplied vocoder library the helper
+	// uses instead of its built-in one; empty means built-in.
+	ExternalVocoder string
+	// KeyFile holds the AES-256 keys for encrypted talk groups, one
+	// "<key ID> <64 hex digits>" per line.
+	KeyFile string
+	// EncryptedTalkGroups maps talk group number → key ID for talk groups
+	// that carry P25 AES-256 voice, as read from config; Validate checks
+	// it. Empty means every talk group is clear.
+	EncryptedTalkGroups map[string]any
+	McastPorts          []McastPortConfig
+	// FNE is the gateway link to a DVM FNE (comms.fne).
+	FNE                 config.CommsFNE
+	HalfDuplexThreshold time.Duration
+	audioInitRetryDelay time.Duration
+	ROIPMaxTXDuration   time.Duration
+	ROIPVOXHoldTime     time.Duration
+	PttStartDelayMs     int
+	// RadioID is this node's P25 radio ID, sent with its voice; 0 = none.
+	RadioID                int
+	CaptureFramesPerBuffer int
+	CaptureLatencyMs       int
 	// DSCP is applied to both sender sockets of every Send-enabled port
 	// at build time (IP_TOS = DSCP<<2, SO_PRIORITY = 256 + DSCP>>3). The
 	// config layer resolves absent-vs-zero before this struct is built:
@@ -230,12 +256,16 @@ type CommsConfig struct {
 	ROIPCOSGPIOMask    byte
 }
 
+const bs22SCODeviceSpec = "bt_sco"
+
 // NewComms copies cfg and returns a pointer ready for Start.
 func NewComms(cfg CommsConfig) *CommsConfig {
 	mcastPorts := make([]McastPortConfig, len(cfg.McastPorts))
 	copy(mcastPorts, cfg.McastPorts)
 
 	return &CommsConfig{
+		BluetoothSession:         cfg.BluetoothSession,
+		BluetoothDevicePath:      cfg.BluetoothDevicePath,
 		Log:                      cfg.Log,
 		Interrupt:                cfg.Interrupt,
 		Enable:                   cfg.Enable,
@@ -261,8 +291,12 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		ROIPVOXHoldTime:          cfg.ROIPVOXHoldTime,
 		ROIPMaxTXDuration:        cfg.ROIPMaxTXDuration,
 		HalfDuplexThreshold:      cfg.HalfDuplexThreshold,
-		EncoderComplexity:        cfg.EncoderComplexity,
-		PacketLossPerc:           cfg.PacketLossPerc,
+		VocoderPath:              cfg.VocoderPath,
+		ExternalVocoder:          cfg.ExternalVocoder,
+		KeyFile:                  cfg.KeyFile,
+		EncryptedTalkGroups:      cfg.EncryptedTalkGroups,
+		FNE:                      cfg.FNE,
+		RadioID:                  cfg.RadioID,
 		DSCP:                     cfg.DSCP,
 		PlaybackLatencyMs:        cfg.PlaybackLatencyMs,
 		CaptureLatencyMs:         cfg.CaptureLatencyMs,
@@ -316,6 +350,8 @@ func (cfg *CommsConfig) applyDefaults() {
 
 	cfg.ControlSource = normalizeControlSource(cfg.ControlSource)
 
+	cfg.applyBluetoothAudioDefaults()
+
 	// Apply ROIP-specific defaults after ControlSource is normalised.
 	if cfg.ControlSource == controlSourceROIP {
 		if cfg.ROIPCOSGPIOMask == 0 && cfg.ROIPVOXThreshold == 0 {
@@ -336,16 +372,6 @@ func (cfg *CommsConfig) applyDefaults() {
 	if cfg.RtpID == "" {
 		if hostname, err := os.Hostname(); err == nil && hostname != "" {
 			cfg.RtpID = hostname
-		}
-	}
-
-	if cfg.BluetoothAudioDeviceHint != "" {
-		if cfg.BluetoothInputDevice == "" {
-			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
-		}
-
-		if cfg.BluetoothOutputDevice == "" {
-			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
 		}
 	}
 
@@ -376,4 +402,45 @@ func (cfg *CommsConfig) linkSettings() linkwatch.Settings {
 	}
 
 	return s
+}
+
+func (cfg *CommsConfig) applyBluetoothAudioDefaults() {
+	// BS-22 HM uses Bluetooth SCO. In the combined BS-22 mode, resolve the
+	// audio path to BlueALSA SCO by default.
+	if cfg.ControlSource == controlSourceBS22 {
+		spec := bs22SCODeviceSpec
+		if selected, err := cfg.selectedBluetoothAudioSpec(); err == nil {
+			spec = selected
+		}
+
+		cfg.BluetoothAudioDeviceHint = spec
+		cfg.BluetoothInputDevice = spec
+		cfg.BluetoothOutputDevice = spec
+	}
+
+	// XEVENT-only mode accepts explicit BlueALSA ALSA device specs. If none
+	// are supplied, use the logical SCO alias for both directions.
+	if cfg.ControlSource == controlSourceBlueALSAXEvent {
+		if cfg.BluetoothAudioDeviceHint == "" {
+			cfg.BluetoothAudioDeviceHint = bs22SCODeviceSpec
+		}
+
+		if cfg.BluetoothInputDevice == "" {
+			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
+		}
+
+		if cfg.BluetoothOutputDevice == "" {
+			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
+		}
+	}
+
+	if cfg.BluetoothAudioDeviceHint != "" {
+		if cfg.BluetoothInputDevice == "" {
+			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
+		}
+
+		if cfg.BluetoothOutputDevice == "" {
+			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
+		}
+	}
 }

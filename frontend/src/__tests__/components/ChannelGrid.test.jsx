@@ -150,3 +150,19 @@ describe('TestChannelGridReplay', () => {
     expect(props.onReplay).toHaveBeenCalledWith(2);
   });
 });
+
+describe('TestChannelGridSecure', () => {
+  it('marks encrypted channels with a SEC tag and key ID', () => {
+    renderGrid({ tiles: true, secureChannels: { 2: '1234' } });
+
+    const tags = screen.getAllByText('SEC');
+    expect(tags).toHaveLength(1);
+    expect(tags[0].title).toBe('AES-256 encrypted, key ID 1234');
+    expect(tags[0].closest('.ch-tile').textContent).toContain('CH 2');
+  });
+
+  it('shows no SEC tag when every channel is clear', () => {
+    renderGrid({ tiles: true });
+    expect(screen.queryByText('SEC')).toBeNull();
+  });
+});

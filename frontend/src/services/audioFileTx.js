@@ -10,12 +10,10 @@
 // we play the file through an AudioBufferSourceNode and tap the output with
 // a ScriptProcessorNode.  The ScriptProcessorNode's onaudioprocess callback
 // fires at exact hardware-clock intervals (every 1024 samples at 48kHz =
-// ~21.3ms), giving us jitter-free frame delivery to the Opus encoder.
+// ~21.3ms), giving us jitter-free frame delivery to the IMBE encoder.
 //
 // The audio never reaches the speakers — the ScriptProcessor is connected
 // to a silent gain node.  It only captures samples for encoding.
-
-import { SAMPLE_RATE } from '../constants.js';
 
 // -----------------------------------------------------------------------------
 // Module state
@@ -25,7 +23,6 @@ let filePlaying = false;
 let sourceNode = null;       // AudioBufferSourceNode — the file playback
 let captureNode = null;      // ScriptProcessorNode — taps audio for encoding
 let silentGain = null;       // Gain node at 0 — prevents file audio from speakers
-let txTimestamp = 0;
 
 // -----------------------------------------------------------------------------
 // loadFile(file, audioCtx)
@@ -52,25 +49,24 @@ export async function loadFile(file, audioCtx) {
 // Streams the audio file through the Web Audio graph for encoding.
 //
 // The AudioBufferSourceNode plays the file at the exact sample rate.
-// A ScriptProcessorNode captures the output and feeds it to the Opus
-// encoder frame by frame.  This gives hardware-clock precision — no
+// A ScriptProcessorNode captures the output and feeds it to the IMBE
+// encoder, which cuts it into 20 ms frames.  This gives hardware-clock precision — no
 // setTimeout drift, no choppy audio.
 //
 // Parameters:
 //   audioBuffer — decoded AudioBuffer (from loadFile)
-//   encoder     — WebCodecs AudioEncoder instance
+//   encoder     — IMBE encoder from audioEngine.getEncoder()
 //   loop        — boolean, whether to loop playback
 //   onLog       — function(msg, cls) for log messages
 //   audioCtx    — the AudioContext (needed to create nodes)
 //
 // Returns: a stop function.
 export function startPlayback(audioBuffer, encoder, loop, onLog, audioCtx) {
-  if (!audioBuffer || !encoder || encoder.state === 'closed' || !audioCtx) {
+  if (!audioBuffer || !encoder || !audioCtx) {
     return () => {};
   }
 
   filePlaying = true;
-  txTimestamp = 0;
   const log = onLog || (() => {});
   log('File TX start', 'tx');
 
@@ -81,30 +77,13 @@ export function startPlayback(audioBuffer, encoder, loop, onLog, audioCtx) {
 
   // ScriptProcessorNode captures the audio output for encoding.
   // Buffer size must be a power of 2 (browser requirement).  We use 1024
-  // (~21.3ms at 48kHz) which is close to the 960-sample Opus frame size.
-  // The Opus encoder handles the frame size mismatch internally.
+  // (~21.3ms at 48kHz); the encoder buffers it into 960-sample frames.
   captureNode = audioCtx.createScriptProcessor(1024, 1, 1);
 
   captureNode.onaudioprocess = (e) => {
-    if (!filePlaying || !encoder || encoder.state === 'closed') return;
+    if (!filePlaying) return;
 
-    const input = e.inputBuffer.getChannelData(0);
-
-    try {
-      const ad = new AudioData({
-        format: 'f32-planar',
-        sampleRate: SAMPLE_RATE,
-        numberOfFrames: input.length,
-        numberOfChannels: 1,
-        timestamp: txTimestamp,
-        data: input,
-      });
-      txTimestamp += (input.length / SAMPLE_RATE) * 1000000; // microseconds
-      encoder.encode(ad);
-      ad.close();
-    } catch {
-      // Encoder may have been closed during stop — ignore.
-    }
+    encoder.encode(e.inputBuffer.getChannelData(0));
   };
 
   // Connect: source → capture → silent gain → destination
