@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/digineo/go-uci/v2"
+	"github.com/openmanet/openmanetd/internal/espgroup"
 	"github.com/openmanet/openmanetd/internal/macsecgroup"
 )
 
@@ -394,4 +395,68 @@ func (f *fakeSystem) setStatus(out string) {
 	defer f.mu.Unlock()
 
 	f.status[macsecgroup.NetworkName] = out
+}
+
+// fakeESP stands in for espgroup.Daemon.
+type fakeESP struct {
+	mu       sync.Mutex
+	cfg      espgroup.Config
+	stats    espgroup.Stats
+	startErr error
+	starts   int
+	stops    int
+}
+
+func (f *fakeESP) Start(_ context.Context, cfg espgroup.Config) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.starts++
+	if f.startErr != nil {
+		return f.startErr
+	}
+
+	f.cfg = cfg
+	f.cfg.CAK = append([]byte(nil), cfg.CAK...)
+	f.stats.Running = true
+
+	return nil
+}
+
+func (f *fakeESP) Stop() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.stops++
+	f.stats = espgroup.Stats{}
+
+	return nil
+}
+
+func (f *fakeESP) Stats() espgroup.Stats {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.stats
+}
+
+func (f *fakeESP) setStats(s espgroup.Stats) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.stats = s
+}
+
+func (f *fakeESP) config() espgroup.Config {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.cfg
+}
+
+func (f *fakeESP) counts() (starts, stops int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.starts, f.stops
 }
