@@ -194,8 +194,9 @@ const (
 // guard against the resulting nil BroadcastStream / PlaybackStream. The Run
 // loop's audio recovery ticker keeps re-attempting init in the background.
 //
-// Returns the malgo cleanup function (nil when there is nothing to clean
-// up) so Start can defer it.
+// Returns the cleanup function (the malgo teardown, or closing the web
+// bridge in web mode; nil when there is nothing to clean up) so Start can
+// defer it.
 func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func() {
 	if cfg.ControlSource == controlSourceWeb {
 		// Web mode: skip the malgo pipeline entirely; the browser provides audio I/O.
@@ -211,7 +212,9 @@ func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func(
 			cfg.sendToAllPorts(rt, payload)
 		})
 
-		return nil
+		// Ends the RPC streams attached to this bridge when comms stops, so
+		// the web server reattaches to the next runtime's bridge.
+		return rt.WebBridge.Close
 	}
 
 	startHA := cfg.startHardwareAudioFn

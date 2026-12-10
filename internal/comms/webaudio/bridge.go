@@ -85,20 +85,20 @@ func (f Frame) Release() {
 //     from the jitter buffer; the RPC handler reads them from RxFrames
 //     and streams them back to the browser.
 type Bridge struct {
-	log      zerolog.Logger
-	send     SendFn
-	rxFrames chan Frame
+	log zerolog.Logger
 
 	// framePool recycles RX frame buffers so the steady-state push →
 	// consume → release cycle is allocation-free. Buffers are fixed at
 	// maxFrameBytes capacity; Frame.n carries the payload length.
 	framePool sync.Pool
 
-	// consumers counts the RPC streams currently reading RxFrames. The
-	// producer side (webPlayoutLoop) checks HasConsumer before doing any
-	// per-frame work, so an idle web node (no browser tab attached) pays
-	// nothing for RX traffic beyond draining the jitter buffer.
-	consumers atomic.Int32
+	send     SendFn
+	rxFrames chan Frame
+
+	// done is closed by Close when the comms runtime that owns the bridge
+	// stops, so RPC streams attached to it end and the client reattaches
+	// to the next runtime's bridge.
+	done chan struct{}
 
 	// Diagnostic counters for the RX side. All are monotonic since
 	// bridge construction; consumers compute deltas across reporting
@@ -110,6 +110,14 @@ type Bridge struct {
 	RxPushIn          atomic.Int64
 	RxPushDrop        atomic.Int64
 	RxGatedNoConsumer atomic.Int64
+
+	closeOnce sync.Once
+
+	// consumers counts the RPC streams currently reading RxFrames. The
+	// producer side (webPlayoutLoop) checks HasConsumer before doing any
+	// per-frame work, so an idle web node (no browser tab attached) pays
+	// nothing for RX traffic beyond draining the jitter buffer.
+	consumers atomic.Int32
 }
 
 // NewBridge creates a bridge wired to the given send callback and logger.
@@ -118,6 +126,7 @@ func NewBridge(log zerolog.Logger, send SendFn) *Bridge {
 		log:      log,
 		send:     send,
 		rxFrames: make(chan Frame, rxFrameDepth),
+		done:     make(chan struct{}),
 	}
 
 	b.framePool.New = func() any {
@@ -140,7 +149,35 @@ func (b *Bridge) InjectTxFrame(payload []byte) {
 		return
 	}
 
+	// A closed bridge's SendFn points at a stopped runtime's sockets.
+	select {
+	case <-b.done:
+		return
+	default:
+	}
+
 	b.send(payload)
+}
+
+// Close marks the bridge finished: Done is closed and InjectTxFrame drops
+// frames. The comms runtime calls it when it stops. Safe to call more than
+// once.
+func (b *Bridge) Close() {
+	if b == nil {
+		return
+	}
+
+	b.closeOnce.Do(func() { close(b.done) })
+}
+
+// Done is closed once Close has been called. A nil bridge returns a nil
+// channel, which never fires.
+func (b *Bridge) Done() <-chan struct{} {
+	if b == nil {
+		return nil
+	}
+
+	return b.done
 }
 
 // AddConsumer registers an RPC stream as a reader of RxFrames. The producer

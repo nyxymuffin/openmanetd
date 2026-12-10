@@ -14,8 +14,8 @@ import (
 // assert on the number of forwarded frames and their contents. It is
 // mutex-protected so it can be exercised from parallel tests in the future.
 type recordingSink struct {
-	mu       sync.Mutex
 	payloads [][]byte
+	mu       sync.Mutex
 }
 
 func (s *recordingSink) send(p []byte) {
@@ -380,4 +380,43 @@ func TestBridge_RxFrames_ReturnsReadOnlyChannel(t *testing.T) {
 
 	// Verify it is a receive-only channel (compile-time check via type).
 	var _ <-chan Frame = ch
+}
+
+// TestBridge_Close pins the restart contract: Close fires Done exactly once
+// (a second Close is harmless) and stops TX frames reaching the stopped
+// runtime's SendFn. A nil bridge's Done never fires.
+func TestBridge_Close(t *testing.T) {
+	var sent int
+
+	bridge := NewBridge(zerolog.Nop(), func(_ []byte) { sent++ })
+	frame := make([]byte, codec.IMBEFrameBytes)
+
+	bridge.InjectTxFrame(frame)
+
+	if sent != 1 {
+		t.Fatalf("open bridge: sent %d frames, want 1", sent)
+	}
+
+	bridge.Close()
+	bridge.Close()
+
+	select {
+	case <-bridge.Done():
+	default:
+		t.Fatal("Done not closed after Close")
+	}
+
+	bridge.InjectTxFrame(frame)
+
+	if sent != 1 {
+		t.Errorf("closed bridge forwarded a TX frame: sent %d, want 1", sent)
+	}
+
+	var nilBridge *Bridge
+
+	nilBridge.Close()
+
+	if nilBridge.Done() != nil {
+		t.Error("nil bridge Done must be a nil channel")
+	}
 }

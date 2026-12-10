@@ -454,6 +454,14 @@ func (c *CommsService) StreamAudioTx(_ context.Context, stream *connect.ClientSt
 	var count uint32
 
 	for stream.Receive() {
+		// Comms restarted: end the stream so the client reopens it on the
+		// new bridge instead of sending into the stopped one.
+		select {
+		case <-bridge.Done():
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("comms restarted; reopen the stream"))
+		default:
+		}
+
 		msg := stream.Msg()
 		bridge.InjectTxFrame(msg.GetOpusData())
 
@@ -489,6 +497,10 @@ func (c *CommsService) StreamAudioRx(ctx context.Context, _ *commsv1.StreamAudio
 	for {
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-bridge.Done():
+			// Comms restarted: end the stream so the client reattaches to
+			// the new runtime's bridge.
 			return nil
 		case frame, ok := <-bridge.RxFrames():
 			if !ok {
