@@ -223,3 +223,19 @@ func TestSetTalkGroupName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[int32]string{3: "Fire"}, status.GetTalkgroupNames(), "every client sees the name")
 }
+
+func TestGetCommsStatus_radioID(t *testing.T) {
+	svc, _, _ := newP25Service(t, true)
+	ctx := context.Background()
+
+	status, err := svc.GetCommsStatus(ctx, &emptypb.Empty{})
+	require.NoError(t, err)
+	assert.Zero(t, status.GetRadioId(), "unset")
+
+	_, err = svc.UpdateP25Config(ctx, &commsv1.UpdateP25ConfigRequest{RadioId: proto.Uint32(1001)})
+	require.NoError(t, err)
+
+	status, err = svc.GetCommsStatus(ctx, &emptypb.Empty{})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1001), status.GetRadioId(), "the poll picks up a saved radio ID")
+}

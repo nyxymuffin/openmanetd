@@ -13,7 +13,7 @@ import { CHANNELS_DEF, LINK_CUE, MSG_TYPE, RX_WAVE_HISTORY, VOX_HANGTIME_MS } fr
 import { connect as wsConnect, disconnect as wsDisconnect, setCallbacks as wsSetCallbacks, sendToggle as wsSendToggle, sendByte as wsSendByte, send as wsSend, isOpen as wsIsOpen } from '../services/websocketService.js';
 import { initAudio, decodeAndPlay, resetEncoder, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
 import { isReady as whisperIsReady, initWhisper, feedAudio as whisperFeedAudio, checkSilenceAndTranscribe, checkWhisperAvailable } from '../services/whisperService.js';
-import { fetchCommsStatus, fetchP25Config, setTalkGroupName } from '../services/commsApi.js';
+import { fetchCommsStatus, setTalkGroupName } from '../services/commsApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 import { useMeshStatus } from '../hooks/useMeshStatus.js';
 import { synthCue } from '../services/linkCues.js';
@@ -106,7 +106,6 @@ export default function CommsPage() {
   const rxLastSourceRef = useRef(null); // { ch, ip, ts } most recent RX
   const rxRadioIdRef = useRef({});      // { [ch]: talker's radio ID, 0 = unknown }
   const [rxSource, setRxSource] = useState(null);
-  const [radioId, setRadioId] = useState(0);       // this node's P25 radio ID, 0 = unset or unknown
 
   // RX waveform — buffer + write position are refs so audio frames (~50/s)
   // don't drive React re-renders. RxWaveform reads both refs inside its own
@@ -142,12 +141,6 @@ export default function CommsPage() {
 
   useEffect(() => { pttActiveRef.current = pttActive; }, [pttActive]);
 
-  // This node's radio ID; P25Panel reports changes saved there.
-  useEffect(() => {
-    let live = true;
-    fetchP25Config().then((cfg) => { if (live && cfg) setRadioId(cfg.radioId); });
-    return () => { live = false; };
-  }, []);
   useEffect(() => { whisperEnabledRef.current = whisperEnabled; }, [whisperEnabled]);
   useEffect(() => { rxEnabledRef.current = rxEnabled; }, [rxEnabled]);
   useEffect(() => { txEnabledRef.current = txEnabled; }, [txEnabled]);
@@ -610,6 +603,11 @@ export default function CommsPage() {
     });
   }, [addLog]);
 
+  // A save in P25Panel shows at once instead of on the next status poll.
+  const handleRadioId = useCallback((rid) => {
+    setCommsStatus((s) => (s ? { ...s, radioId: rid } : s));
+  }, []);
+
   // ---------------------------------------------------------------------------
   // Replay
   // ---------------------------------------------------------------------------
@@ -832,7 +830,7 @@ export default function CommsPage() {
           NODE-{hostTag}
           <span className="ip">
             CH {activeCh} · {activeChName}
-            {' · RID '}{radioId || '—'}
+            {' · RID '}{commsStatus?.radioId || '—'}
             {codec ? ` · ${codec}` : ' · —'}
             {' · PTIME '}{ptimeMs || '—'}MS
           </span>
@@ -948,7 +946,7 @@ export default function CommsPage() {
               </div>
               <DeviceAudioPanel />
               <LinkAlertsPanel onPreview={previewLinkCue} />
-              <P25Panel channelNames={channelAliases} onRadioId={setRadioId} />
+              <P25Panel channelNames={channelAliases} onRadioId={handleRadioId} />
             </>
           )}
         </div>

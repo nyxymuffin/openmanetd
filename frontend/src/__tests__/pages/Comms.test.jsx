@@ -724,14 +724,16 @@ describe('TestCommsRxRadioId', () => {
 });
 
 describe('TestCommsRadioId', () => {
-  it("shows this node's radio ID in the node line", async () => {
-    const { fetchP25Config } = await import('../../services/commsApi.js');
-    fetchP25Config.mockResolvedValueOnce({ radioId: 1001 });
+  it("shows this node's radio ID from the comms status", async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: {}, channelNames: {}, radioId: 1001 });
     const { container } = renderCommsPage();
     await waitFor(() => expect(container.querySelector('.node-id .ip').textContent).toMatch(/· RID 1001 ·/));
   });
 
   it('shows a dash when the radio ID is unset or unknown', async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue(null);
     const { container } = renderCommsPage();
     expect(container.querySelector('.node-id .ip').textContent).toMatch(/· RID — ·/);
   });

@@ -37,6 +37,7 @@ describe('TestFetchCommsStatus', () => {
             roundTripMs: 18,
             callsign: 'NODE-A',
             talkgroupNames: { 2: 'Ops' },
+            radioId: 1001,
           };
         },
       });
@@ -53,6 +54,7 @@ describe('TestFetchCommsStatus', () => {
       callsign: 'NODE-A',
       secureChannels: {},
       channelNames: { 2: 'Ops' },
+      radioId: 1001,
     });
   });
 
@@ -101,6 +103,7 @@ describe('TestFetchCommsStatus', () => {
       callsign: '',
       secureChannels: {},
       channelNames: {},
+      radioId: 0,
     });
   });
 

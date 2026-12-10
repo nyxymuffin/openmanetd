@@ -34,6 +34,7 @@ func (m *GetCommsStatusResponse) CloneVT() *GetCommsStatusResponse {
 	r.Codec = m.Codec
 	r.PtimeMs = m.PtimeMs
 	r.RoundTripMs = m.RoundTripMs
+	r.RadioId = m.RadioId
 	if rhs := m.AvailableTalkgroups; rhs != nil {
 		tmpContainer := make([]int32, len(rhs))
 		copy(tmpContainer, rhs)
@@ -145,6 +146,9 @@ func (this *GetCommsStatusResponse) EqualVT(that *GetCommsStatusResponse) bool {
 			return false
 		}
 	}
+	if this.RadioId != that.RadioId {
+		return false
+	}
 	return string(this.unknownFields) == string(that.unknownFields)
 }
 
@@ -218,6 +222,11 @@ func (m *GetCommsStatusResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.RadioId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.RadioId))
+		i--
+		dAtA[i] = 0x48
 	}
 	if len(m.TalkgroupNames) > 0 {
 		for k := range m.TalkgroupNames {
@@ -408,6 +417,11 @@ func (m *GetCommsStatusResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int,
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.RadioId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.RadioId))
+		i--
+		dAtA[i] = 0x48
 	}
 	if len(m.TalkgroupNames) > 0 {
 		for k := range m.TalkgroupNames {
@@ -612,6 +626,9 @@ func (m *GetCommsStatusResponse) SizeVT() (n int) {
 			mapEntrySize := 1 + protohelpers.SizeOfVarint(uint64(k)) + 1 + len(v) + protohelpers.SizeOfVarint(uint64(len(v)))
 			n += mapEntrySize + 1 + protohelpers.SizeOfVarint(uint64(mapEntrySize))
 		}
+	}
+	if m.RadioId != 0 {
+		n += 1 + protohelpers.SizeOfVarint(uint64(m.RadioId))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -1021,6 +1038,25 @@ func (m *GetCommsStatusResponse) UnmarshalVT(dAtA []byte) error {
 			}
 			m.TalkgroupNames[mapkey] = mapvalue
 			iNdEx = postIndex
+		case 9:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RadioId", wireType)
+			}
+			m.RadioId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.RadioId |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -1644,6 +1680,25 @@ func (m *GetCommsStatusResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 			}
 			m.TalkgroupNames[mapkey] = mapvalue
 			iNdEx = postIndex
+		case 9:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RadioId", wireType)
+			}
+			m.RadioId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.RadioId |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

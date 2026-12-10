@@ -190,6 +190,7 @@ func (c *CommsService) GetCommsStatus(_ context.Context, _ *emptypb.Empty) (*com
 		// RTP session tracks receiver reports.
 		RoundTripMs:    0,
 		TalkgroupNames: talkGroupNamesToProto(c.Cfg),
+		RadioId:        uint32(max(c.Cfg.GetCommsRadioID(), 0)), //nolint:gosec // validated 0-0xFFFFFF
 	}, nil
 }
 

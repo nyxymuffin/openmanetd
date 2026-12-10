@@ -26,6 +26,7 @@ const UPDATE_TIMEOUT_MS = 10000;
 //     callsign: string,
 //     secureChannels: { [ch]: '1234' }, // encrypted talk groups → hex key ID
 //     channelNames: { [ch]: string },   // names stored on the node
+//     radioId: number,                  // this node's P25 radio ID, 0 = unset
 //   }
 // Maps the encrypted talk groups in TalkGroupState[] to { ch: hex key ID },
 // written the way P25 tools show key IDs (4 hex digits).
@@ -49,6 +50,7 @@ export async function fetchCommsStatus() {
       callsign: resp.callsign ?? '',
       secureChannels: secureChannels(resp.talkgroupStates),
       channelNames: { ...(resp.talkgroupNames ?? {}) },
+      radioId: resp.radioId,
     };
   } catch {
     return null;

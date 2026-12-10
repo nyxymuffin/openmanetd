@@ -101,8 +101,10 @@ type GetCommsStatusResponse struct {
 	// the node with SetTalkGroupName, so every client shows the same names.
 	// Talk groups without a name are absent.
 	TalkgroupNames map[int32]string `protobuf:"bytes,8,rep,name=talkgroup_names,json=talkgroupNames,proto3" json:"talkgroup_names,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// This node's 24-bit P25 radio ID (comms.radioId); 0 when unset.
+	RadioId       uint32 `protobuf:"varint,9,opt,name=radio_id,json=radioId,proto3" json:"radio_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetCommsStatusResponse) Reset() {
@@ -189,6 +191,13 @@ func (x *GetCommsStatusResponse) GetTalkgroupNames() map[int32]string {
 		return x.TalkgroupNames
 	}
 	return nil
+}
+
+func (x *GetCommsStatusResponse) GetRadioId() uint32 {
+	if x != nil {
+		return x.RadioId
+	}
+	return 0
 }
 
 // LinkState is a point-in-time reading of mesh connectivity.
@@ -290,7 +299,7 @@ var File_openmanet_comms_v1_status_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_status_proto_rawDesc = "" +
 	"\n" +
-	"\x1fopenmanet/comms/v1/status.proto\x12\x12openmanet.comms.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"openmanet/comms/v1/talkgroup.proto\"\xe2\x03\n" +
+	"\x1fopenmanet/comms/v1/status.proto\x12\x12openmanet.comms.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"openmanet/comms/v1/talkgroup.proto\"\xfd\x03\n" +
 	"\x16GetCommsStatusResponse\x12)\n" +
 	"\x10active_talkgroup\x18\x01 \x01(\x05R\x0factiveTalkgroup\x121\n" +
 	"\x14available_talkgroups\x18\x02 \x03(\x05R\x13availableTalkgroups\x12M\n" +
@@ -299,7 +308,8 @@ const file_openmanet_comms_v1_status_proto_rawDesc = "" +
 	"\x05codec\x18\x05 \x01(\tR\x05codec\x12\x19\n" +
 	"\bptime_ms\x18\x06 \x01(\x05R\aptimeMs\x12\"\n" +
 	"\rround_trip_ms\x18\a \x01(\x05R\vroundTripMs\x12g\n" +
-	"\x0ftalkgroup_names\x18\b \x03(\v2>.openmanet.comms.v1.GetCommsStatusResponse.TalkgroupNamesEntryR\x0etalkgroupNames\x1aA\n" +
+	"\x0ftalkgroup_names\x18\b \x03(\v2>.openmanet.comms.v1.GetCommsStatusResponse.TalkgroupNamesEntryR\x0etalkgroupNames\x12\x19\n" +
+	"\bradio_id\x18\t \x01(\rR\aradioId\x1aA\n" +
 	"\x13TalkgroupNamesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x05R\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xce\x02\n" +
