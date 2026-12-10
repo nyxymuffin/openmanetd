@@ -1,0 +1,157 @@
+package mind_test
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/openmanet/openmanetd/internal/meshgroup"
+	"github.com/openmanet/openmanetd/internal/mind"
+)
+
+// Vector computed independently with Python's hmac/hashlib (RFC 5869
+// extract and one expand block): ikm = bytes 0x00-0x1f,
+// salt = "openmanet-mind-v1", info = "mind" || 0x12 0x34.
+const (
+	vectorKeyHex = "fdf38b036d772f67673815681c5a568166bfbc9ba4b0ab9de503a2cf96c1749b"
+	vectorKeyID  = 0x39
+)
+
+func seqCAK(t *testing.T, start byte) meshgroup.CAK {
+	t.Helper()
+
+	cak, err := meshgroup.CAKFromBytes(seqBytes(meshgroup.CAKLen, start))
+	require.NoError(t, err)
+
+	return cak
+}
+
+func mustKey(t *testing.T, start byte, gid meshgroup.GroupID) *mind.GroupKey {
+	t.Helper()
+
+	k, err := mind.DeriveGroupKey(seqCAK(t, start), gid)
+	require.NoError(t, err)
+
+	return k
+}
+
+func vectorGroup() meshgroup.GroupID { return meshgroup.GroupID{0x12, 0x34} }
+
+func TestDeriveGroupKey_vector(t *testing.T) {
+	k := mustKey(t, 0, vectorGroup())
+	assert.Equal(t, uint8(vectorKeyID), k.ID())
+	assert.Equal(t, vectorGroup(), k.Group())
+
+	// The derived key must be the vector: a frame sealed with it opens
+	// under the vector key used directly.
+	raw, err := hex.DecodeString(vectorKeyHex)
+	require.NoError(t, err)
+
+	aead, err := chacha20poly1305.NewX(raw)
+	require.NoError(t, err)
+
+	h := sampleHeader(t)
+	h.Type = mind.TypeGatewayRequest
+	h.Scope = mind.ScopeGroup
+
+	frame, err := mind.EncodeFrame(h, []byte("body"), k, nil)
+	require.NoError(t, err)
+
+	plain, err := aead.Open(nil, h.Nonce[:], frame[mind.BodyOffset:], frame[:mind.BodyOffset])
+	require.NoError(t, err)
+	assert.Equal(t, []byte("body"), plain)
+}
+
+func TestDeriveGroupKey_refuses(t *testing.T) {
+	_, err := mind.DeriveGroupKey(meshgroup.CAK{}, vectorGroup())
+	require.ErrorIs(t, err, mind.ErrZeroCAK)
+
+	_, err = mind.DeriveGroupKey(seqCAK(t, 0), meshgroup.GroupID{})
+	require.ErrorIs(t, err, mind.ErrZeroGroup)
+}
+
+func TestDeriveGroupKey_separatesGroupsAndCAKs(t *testing.T) {
+	a := mustKey(t, 0, vectorGroup())
+	assert.True(t, a.Equal(mustKey(t, 0, vectorGroup())))
+	assert.False(t, a.Equal(mustKey(t, 0, meshgroup.GroupID{0x12, 0x35})))
+	assert.False(t, a.Equal(mustKey(t, 1, vectorGroup())))
+	assert.False(t, a.Equal(nil))
+}
+
+func TestGroupKey_redacted(t *testing.T) {
+	k := mustKey(t, 0, vectorGroup())
+
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%d", "%q"} {
+		out := fmt.Sprintf(verb, k)
+		assert.NotContains(t, out, vectorKeyHex[:8], verb)
+		assert.Contains(t, out, "redacted", verb)
+	}
+
+	j, err := json.Marshal(struct{ K *mind.GroupKey }{K: k})
+	require.NoError(t, err)
+	assert.NotContains(t, string(j), vectorKeyHex[:8])
+	assert.Contains(t, string(j), "redacted")
+}
+
+func TestKeyring_currentAndPrevious(t *testing.T) {
+	clk := newFakeClock()
+	old := mustKey(t, 0, vectorGroup())
+	next := mustKey(t, 1, vectorGroup())
+
+	var r mind.Keyring
+
+	assert.Nil(t, r.Current())
+	assert.True(t, r.Group().IsZero(), "an empty keyring has no group")
+
+	_, err := r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.ErrorIs(t, err, mind.ErrNoGroupKey)
+
+	r.Set(old, clk.Now())
+	assert.Equal(t, vectorGroup(), r.Group())
+
+	keys, err := r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.True(t, keys[0].Equal(old))
+
+	_, err = r.Lookup(meshgroup.GroupID{9, 9}, old.ID(), clk.Now())
+	require.ErrorIs(t, err, mind.ErrNoGroupKey, "another group's ID")
+
+	if next.ID() != old.ID() {
+		_, err = r.Lookup(vectorGroup(), next.ID(), clk.Now())
+		require.ErrorIs(t, err, mind.ErrNoGroupKey, "an unknown key ID")
+	}
+
+	clk.Advance(time.Minute)
+	r.Set(next, clk.Now())
+	assert.True(t, r.Current().Equal(next))
+
+	keys, err = r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.NoError(t, err, "the previous key still opens frames")
+	assert.True(t, keys[len(keys)-1].Equal(old))
+
+	r.Set(mustKey(t, 1, vectorGroup()), clk.Now()) // same key again changes nothing
+
+	clk.Advance(mind.PreviousKeyLifetime - time.Second)
+	_, err = r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.NoError(t, err)
+
+	clk.Advance(time.Second)
+	keys, err = r.Lookup(vectorGroup(), old.ID(), clk.Now())
+
+	if old.ID() == next.ID() {
+		require.NoError(t, err)
+		assert.Len(t, keys, 1)
+	} else {
+		require.ErrorIs(t, err, mind.ErrNoGroupKey, "the previous key expires after 1,260 s")
+	}
+
+	r.Set(nil, clk.Now())
+	assert.True(t, r.Group().IsZero(), "clearing the key leaves the node with no group")
+}

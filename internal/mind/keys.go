@@ -1,0 +1,215 @@
+package mind
+
+import (
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/openmanet/openmanetd/internal/meshgroup"
+)
+
+const (
+	// KeyLen is the length of a MIND group key.
+	KeyLen = chacha20poly1305.KeySize
+
+	// PreviousKeyLifetime is how long a node keeps opening frames sealed
+	// with its previous group key after the key changes, so a rolling
+	// change does not cut lookups. It matches the claimant expiry.
+	PreviousKeyLifetime = 1260 * time.Second
+
+	// keySalt changes whenever the key layout does.
+	keySalt = "openmanet-mind-v1"
+	// keyInfo is followed by the 2-byte group ID.
+	keyInfo = "mind"
+
+	redactedKey = "mind.GroupKey(redacted)"
+)
+
+var (
+	// ErrNoGroupKey is returned when a group-scope frame names a group or
+	// key ID the node holds no key for.
+	ErrNoGroupKey = errors.New("mind: no group key for this frame")
+	// ErrZeroCAK is returned when deriving a key from an all-zero CAK,
+	// which means "no key".
+	ErrZeroCAK = errors.New("mind: CAK is all zero")
+)
+
+// GroupKey is one group's MIND key, ready to seal and open frames. It
+// prints redacted under every fmt verb and as JSON, so passing one to a
+// logger or an error leaks nothing.
+type GroupKey struct {
+	aead  cipher.AEAD
+	key   [KeyLen]byte
+	group meshgroup.GroupID
+	id    uint8
+}
+
+// DeriveGroupKey derives the group key for the group gid from its CAK:
+// HKDF-SHA256(ikm = CAK, salt = "openmanet-mind-v1",
+// info = "mind" || group ID, 32 bytes), following espgroup.HelloKey. The
+// group ID is its 2 raw bytes. The key ID carried in the frame header is
+// the first byte of SHA-256 of the derived key.
+func DeriveGroupKey(cak meshgroup.CAK, gid meshgroup.GroupID) (*GroupKey, error) {
+	if cak.IsZero() {
+		return nil, ErrZeroCAK
+	}
+
+	if gid.IsZero() {
+		return nil, ErrZeroGroup
+	}
+
+	ikm := cak.Bytes()
+	defer clear(ikm)
+
+	info := make([]byte, 0, len(keyInfo)+meshgroup.IDLen)
+	info = append(info, keyInfo...)
+	info = append(info, gid[:]...)
+
+	raw, err := hkdf.Key(sha256.New, ikm, []byte(keySalt), string(info), KeyLen)
+	if err != nil {
+		return nil, fmt.Errorf("mind: derive group key: %w", err)
+	}
+	defer clear(raw)
+
+	return newGroupKey(raw, gid)
+}
+
+func newGroupKey(raw []byte, gid meshgroup.GroupID) (*GroupKey, error) {
+	k := &GroupKey{group: gid}
+	copy(k.key[:], raw)
+
+	sum := sha256.Sum256(k.key[:])
+	k.id = sum[0]
+
+	aead, err := chacha20poly1305.NewX(k.key[:])
+	if err != nil {
+		return nil, fmt.Errorf("mind: group cipher: %w", err)
+	}
+
+	k.aead = aead
+
+	return k, nil
+}
+
+// ID returns the key ID: the first byte of SHA-256 of the key.
+func (k *GroupKey) ID() uint8 { return k.id }
+
+// Group returns the ID of the group the key belongs to.
+func (k *GroupKey) Group() meshgroup.GroupID { return k.group }
+
+// Equal reports, in constant time, whether two keys hold the same material
+// for the same group.
+func (k *GroupKey) Equal(o *GroupKey) bool {
+	if k == nil || o == nil {
+		return k == o
+	}
+
+	return k.group == o.group && subtle.ConstantTimeCompare(k.key[:], o.key[:]) == 1
+}
+
+// String hides the key material.
+func (*GroupKey) String() string { return redactedKey }
+
+// GoString hides the key material from %#v.
+func (*GroupKey) GoString() string { return redactedKey }
+
+// Format hides the key material from every fmt verb.
+func (*GroupKey) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, redactedKey) // fmt.State writes to a buffer; nothing to report
+}
+
+// MarshalJSON writes the redacted placeholder, never the key.
+func (*GroupKey) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + redactedKey + `"`), nil
+}
+
+// Keyring holds the node's current group key and, for PreviousKeyLifetime
+// after a change, the previous one. An empty keyring means the node has no
+// group and speaks only mesh scope. It is safe for concurrent use.
+type Keyring struct { //nolint:govet // fieldalignment: mu sits directly above the fields it guards (concurrency rule)
+	mu        sync.Mutex // protects the fields below
+	current   *GroupKey
+	previous  *GroupKey
+	prevUntil time.Time
+}
+
+// Set makes k the current key at now (a monotonic time.Now reading). The
+// old current key, if different, becomes the previous key until
+// now + PreviousKeyLifetime. Setting the current key again changes
+// nothing. A nil k clears the group: the old key is still kept as the
+// previous key, but the node no longer has a group.
+func (r *Keyring) Set(k *GroupKey, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.current.Equal(k) {
+		return
+	}
+
+	if r.current != nil {
+		r.previous = r.current
+		r.prevUntil = now.Add(PreviousKeyLifetime)
+	}
+
+	r.current = k
+}
+
+// Current returns the current key, or nil when the node has no group.
+func (r *Keyring) Current() *GroupKey {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.current
+}
+
+// Group returns the current key's group ID, or 0 when the node has no
+// group.
+func (r *Keyring) Group() meshgroup.GroupID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.current == nil {
+		return meshgroup.GroupID{}
+	}
+
+	return r.current.group
+}
+
+// Lookup returns the keys that may open a frame for group gid with key ID
+// id at now: the current key and the unexpired previous key, each only if
+// its group and key ID match. Two keys can share a key ID (1 in 256), so
+// up to two are returned, current first. It returns ErrNoGroupKey when
+// none match.
+func (r *Keyring) Lookup(gid meshgroup.GroupID, id uint8, now time.Time) ([]*GroupKey, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var keys []*GroupKey
+
+	if r.current != nil && r.current.group == gid && r.current.id == id {
+		keys = append(keys, r.current)
+	}
+
+	if r.previous != nil {
+		switch {
+		case !now.Before(r.prevUntil):
+			r.previous = nil // expired: let the GC have it
+		case r.previous.group == gid && r.previous.id == id:
+			keys = append(keys, r.previous)
+		}
+	}
+
+	if len(keys) == 0 {
+		return nil, ErrNoGroupKey
+	}
+
+	return keys, nil
+}
