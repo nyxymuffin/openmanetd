@@ -40,6 +40,14 @@ const (
 // index in its superframe (1). Clear frames carry no extension.
 const CryptExtensionID = 1
 
+// RIDExtensionID is the RFC 8285 one-byte header extension ID carrying the
+// talker's 24-bit P25 radio ID (big-endian), so an FNE gateway can show
+// who is talking. Sent when the session has a radio ID set.
+const RIDExtensionID = 2
+
+// MaxRID is the largest P25 radio ID.
+const MaxRID = 0xFFFFFF
+
 // ErrPayloadType is returned for an RTP packet that does not carry IMBE.
 var ErrPayloadType = errors.New("rtp: payload type is not IMBE")
 
@@ -89,6 +97,7 @@ type Session struct {
 	hdr       pionrtp.Header
 	ssrc      uint32
 	timestamp uint32
+	rid       [3]byte // RIDExtensionID payload; zero means none
 }
 
 // SSRCFromID returns a deterministic uint32 SSRC derived from an ID string
@@ -211,7 +220,7 @@ func NewSession(
 	// one frame per packet, so every packet ends a talkspurt frame
 	// (matches pion Packetize, which marks the last packet of each frame).
 	s.hdr.Version = rtpVersion
-	s.hdr.Extensions = make([]pionrtp.Extension, 0, 1) // reused by Send
+	s.hdr.Extensions = make([]pionrtp.Extension, 0, 2) // reused by Send
 	s.hdr.Marker = true
 	s.hdr.PayloadType = PayloadTypeIMBE
 	s.hdr.SSRC = ssrc
@@ -254,6 +263,12 @@ func (s *Session) Send(payload, ext []byte) error {
 		}
 	}
 
+	if s.rid != [3]byte{} {
+		if err := s.hdr.SetExtension(RIDExtensionID, s.rid[:]); err != nil {
+			return fmt.Errorf("rtp extension: %w", err)
+		}
+	}
+
 	s.hdr.SequenceNumber = s.sequencer.NextSequenceNumber()
 	s.hdr.Timestamp = s.timestamp
 	s.timestamp += FrameSamples
@@ -265,6 +280,24 @@ func (s *Session) Send(payload, ext []byte) error {
 	}
 
 	return nil
+}
+
+// SetSourceRID sets the radio ID sent with every packet (0 sends none;
+// values above MaxRID are truncated to 24 bits). Call it only from the
+// goroutine that calls Send.
+func (s *Session) SetSourceRID(rid uint32) {
+	s.rid = [3]byte{byte(rid >> 16), byte(rid >> 8), byte(rid)}
+}
+
+// SourceRID returns the radio ID in a parsed packet's RIDExtensionID
+// extension, or 0 when there is none.
+func SourceRID(pkt *pionrtp.Packet) uint32 {
+	b := pkt.GetExtension(RIDExtensionID)
+	if len(b) != 3 {
+		return 0
+	}
+
+	return uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
 }
 
 // Close shuts down the interceptor chain, stopping internal timer goroutines.

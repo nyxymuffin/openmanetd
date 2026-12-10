@@ -46,6 +46,27 @@ comms:
   #   keyFile: /etc/openmanetd/keys
   #   talkGroups:
   #     2: 0x1234
+  # This node's 24-bit P25 radio ID (1-16777215), sent with its voice so
+  # an FNE gateway (and dispatch behind it) can show who is talking. 0 or
+  # unset sends none; the gateway then uses its own.
+  # radioId: 1234567
+  # DVM FNE gateway: enable on ONE node per mesh (two would echo each
+  # other's calls). Mapped talk groups are carried to and from the FNE as
+  # P25 voice; encrypted talk groups pass through as ciphertext, so the
+  # gateway needs no traffic keys. Works over a VPN (such as the BLOS
+  # overlay) or the open internet; for the internet, set a presharedKey to
+  # match the FNE's peer link encryption. The gateway needs radioId.
+  # secretFile (default /etc/openmanetd/fne, chmod 600) holds:
+  #   password <FNE peer password>
+  #   presharedKey <64 hex digits>   (optional)
+  # fne:
+  #   enable: false
+  #   address: fne.example.org:62031
+  #   peerId: 9000123
+  #   identity: MESH-GW
+  #   secretFile: /etc/openmanetd/fne
+  #   talkGroups:        # mesh talk group: P25 talk group ID
+  #     1: 31337
   # Playback device buffer depth in ms. The value becomes the ALSA period
   # size; the playback ring holds 3 periods, so device latency scales at
   # roughly 3x this value (USB audio devices round each period up to the

@@ -87,6 +87,8 @@ func (m *CommsManager) buildCommsConfig() *CommsConfig {
 		ExternalVocoder:          m.cfg.GetCommsExternalVocoder(),
 		KeyFile:                  m.cfg.GetCommsKeyFile(),
 		EncryptedTalkGroups:      m.cfg.GetCommsEncryptedTalkGroups(),
+		FNE:                      m.cfg.GetCommsFNE(),
+		RadioID:                  m.cfg.GetCommsRadioID(),
 		DSCP:                     m.cfg.GetCommsDSCP(),
 		PlaybackLatencyMs:        m.cfg.GetCommsPlaybackLatencyMs(),
 		CaptureLatencyMs:         m.cfg.GetCommsCaptureLatencyMs(),

@@ -372,6 +372,7 @@ func (cfg *CommsConfig) buildSinglePortChannel(
 			return
 		}
 
+		sess.SetSourceRID(uint32(cfg.RadioID)) //nolint:gosec // validated 0-MaxRID
 		pc.RTPSess = sess
 
 		cfg.Log.Debug().Msgf("comms: RTP sender %s:%d  RTCP %s:%d", mpc.Address, mpc.Port, mpc.Address, mpc.Port+1)

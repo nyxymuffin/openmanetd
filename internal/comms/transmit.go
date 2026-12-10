@@ -465,6 +465,10 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 		go rt.Link.Run(ctx)
 	}
 
+	if rt.FNE != nil {
+		go rt.FNE.Run(ctx)
+	}
+
 	events := src.Events(ctx)
 
 	if cfg.usesBluetooth() {

@@ -599,8 +599,16 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		return cryptErr
 	}
 
+	// FNE gateway. A broken gateway config is logged, not fatal: the mesh
+	// talk groups keep working without the FNE link.
+	fneBridge, fneErr := cfg.buildFNEBridge(ports)
+	if fneErr != nil {
+		cfg.Log.Error().Err(fneErr).Msg("comms: FNE gateway not started")
+	}
+
 	// ── assemble runtime ───────────────────────────────────────────────────
 	rt := &CommsRuntime{
+		FNE:             fneBridge,
 		Encoder:         enc,
 		Ports:           ports,
 		BeepBufferStart: beepStart,

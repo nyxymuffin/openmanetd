@@ -185,5 +185,9 @@ func (cfg *CommsConfig) Validate() error {
 		return err
 	}
 
+	if err := cfg.validateFNE(); err != nil {
+		return err
+	}
+
 	return nil
 }

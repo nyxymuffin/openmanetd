@@ -507,6 +507,49 @@ P25 encryption has no integrity check: a receiver with the right key ID
 but a different key plays noise, and frames are not protected against
 tampering or replay.
 
+### Radio IDs
+
+`comms.radioId` sets the node's 24-bit P25 radio ID. Every packet the node
+sends then carries it in RFC 8285 one-byte header extension ID
+`rtp.RIDExtensionID` (2), 3 bytes big-endian. Nodes that do not know the
+extension ignore it.
+
+### DVM FNE gateway
+
+One node per mesh can set `comms.fne.enable` to bridge mapped talk groups
+(`comms.fne.talkGroups`, mesh talk group → P25 talk group ID) to a
+DVMProject FNE. Package `fne` is the peer client: it logs in
+(RPTL/RPTK/RPTC), pings every 5 s, reconnects after 5 missed pings, a NAK
+or the FNE closing, announces a group affiliation for each mapped talk
+group, and, with a preshared key in the secret file, wraps every datagram
+in the FNE's AES-256 link encryption for use over the open internet.
+Without one it is plain UDP for use over a VPN such as the BLOS overlay.
+
+The bridge (`fne_bridge.go`) runs on one goroutine:
+
+- **Mesh → FNE.** `receiveLoop` hands every frame on a mapped port to the
+  bridge before the mute check and before decryption; `sendToAllPorts`
+  does the same for the gateway's own talk. Frames are grouped into
+  LDU1/LDU2 (9 frames each, about 180 ms toward the FNE): encrypted frames
+  by their superframe index, clear frames by RTP sequence. Lost frames
+  repeat their neighbour. The talker's radio ID (or the gateway's) is the
+  call's source. 200 ms of silence ends the call with a TDU.
+- **FNE → mesh.** LDUs are split into frames and paced onto the mesh every
+  20 ms from a separate RTP session per talk group (its own SSRC), carrying
+  the FNE talker's radio ID. For encrypted calls the bridge rebuilds the
+  mesh sync from the LDUs: an LDU1 header carries its superframe's MI, an
+  LDU2 the next one's. A call joined late waits for the first LDU2.
+- Encrypted voice stays ciphertext in both directions; the gateway needs
+  no traffic keys. Strict mode still applies: clear FNE calls are refused
+  on an encrypted mesh talk group, and mesh nodes drop calls they hold no
+  key for.
+- The talk group is half duplex across the bridge: whichever side is
+  talking keeps it, and the other side's frames are dropped and counted.
+
+Gateway config errors are logged ("FNE gateway not started") and the mesh
+talk groups keep running without the FNE. `comms.fne` in the snapshot shows
+the link and bridge counters.
+
 ### RTP ID and SSRC
 
 `comms.rtpId` controls SSRC derivation:

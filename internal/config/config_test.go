@@ -175,6 +175,34 @@ func TestGetCommsEncryption(t *testing.T) {
 	}
 }
 
+func TestGetCommsFNE(t *testing.T) {
+	v := viper.New()
+
+	if got := New(v).GetCommsFNE(); got.Enable || got.SecretFile != DefaultCommsFNESecretFile {
+		t.Errorf("GetCommsFNE() unset = %+v, want disabled with default secret file", got)
+	}
+
+	v.SetConfigType("yaml")
+
+	yml := "comms:\n  radioId: 1234567\n  fne:\n    enable: true\n    address: fne.example:62031\n" +
+		"    peerId: 9000123\n    identity: MESH-GW\n    talkGroups:\n      1: 31337\n"
+	if err := v.ReadConfig(strings.NewReader(yml)); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := New(v)
+	got := cfg.GetCommsFNE()
+
+	if !got.Enable || got.Address != "fne.example:62031" || got.PeerID != 9000123 || got.Identity != "MESH-GW" ||
+		got.TalkGroups["1"] != 31337 {
+		t.Errorf("GetCommsFNE() = %+v", got)
+	}
+
+	if rid := cfg.GetCommsRadioID(); rid != 1234567 {
+		t.Errorf("GetCommsRadioID() = %d, want 1234567", rid)
+	}
+}
+
 func TestGetCommsInterface_followsMeshNetInterfaceReload(t *testing.T) {
 	v := viper.New()
 	v.Set("meshNetInterface", "wlh0")

@@ -86,6 +86,10 @@ func (cfg *CommsConfig) sendToAllPorts(rt *CommsRuntime, payload []byte) {
 			continue
 		}
 
+		if pc.fne != nil {
+			pc.fne.tapTx(frame, sync)
+		}
+
 		if err := pc.RTPSess.Send(frame, sync); err != nil {
 			cfg.Log.Debug().Err(err).
 				Str("addr", pc.cfg.Address).

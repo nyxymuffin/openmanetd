@@ -43,7 +43,7 @@ Every snapshot is a single JSON object with this shape:
 
 ```json
 {
-  "schema_version": "2.1.0",
+  "schema_version": "2.2.0",
   "captured_at_start": "2026-04-09T12:34:56.789012345Z",
   "captured_at_end":   "2026-04-09T12:34:56.789013101Z",
   "daemon": { ... },
@@ -60,7 +60,7 @@ Every snapshot is a single JSON object with this shape:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `2.1.0` (2.0.0 removed `comms.fec_adapter` when comms switched from Opus to IMBE; 2.1.0 added the `comms.ports[*]` encryption fields). |
+| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `2.2.0` (2.0.0 removed `comms.fec_adapter` when comms switched from Opus to IMBE; 2.1.0 added the `comms.ports[*]` encryption fields; 2.2.0 added `comms.fne`). |
 | `captured_at_start` | RFC3339 timestamp | Wall-clock time when the capture loop began reading counters. |
 | `captured_at_end` | RFC3339 timestamp | Wall-clock time when the capture loop finished. The difference `captured_at_end - captured_at_start` bounds the counter-read skew window; in practice this is microseconds, but it can stretch into milliseconds when the `wireless` section's cache is cold (the first `Refresh` after the 5 s TTL walks netlink under the registry mutex). |
 | `daemon.version` | string | openmanetd build version. Empty until the build system populates it. |
@@ -114,6 +114,7 @@ so reading them does not stall the TX or RX paths.
   "announcer": { ... },
   "gpio_selector": { ... },
   "link_watch": { ... },
+  "fne": { ... },
   "ports": [ ... ]
 }
 ```
@@ -131,6 +132,7 @@ so reading them does not stall the TX or RX paths.
 | `announcer` | object | Voice-announcement player counters. See **comms.talkgroup** below. |
 | `gpio_selector` | object | Hardware talk group selector counters. See **comms.talkgroup** below. |
 | `link_watch` | object | Mesh link watcher behind the no-peers PTT block and restored cue. See **comms.link_watch** below. |
+| `fne` | object | DVM FNE gateway link; `enabled: false` on nodes that are not the gateway. See **comms.fne** below. |
 | `ports` | array | Per-talk-group counters. |
 
 #### `comms.broadcast_encoder`
@@ -208,6 +210,29 @@ after any comms restart.
 | `restored_cues` | count | Restored cues played since the current comms start. |
 | `restored_dropped` | count | Restored cues abandoned before they played: the channel stayed busy for more than 30 s after the link returned, the link dropped again while the cue waited, or the restored tone was turned off meanwhile. |
 | `last_outage_ns` | nanoseconds | Duration of the most recent completed outage; 0 if none yet. |
+
+#### `comms.fne`
+
+The gateway node (`comms.fne.enable`) carries mapped talk groups to and
+from a DVM FNE. Every other node reports `enabled: false` and zeros.
+Counters restart from zero on every comms start.
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `enabled` | bool | This node is the FNE gateway and its config loaded. `false` with `comms.fne.enable: true` means the gateway failed to start; the daemon log says why ("FNE gateway not started"). |
+| `master` | string | The FNE address (`comms.fne.address`). |
+| `connected` | bool | Logged in to the FNE right now. |
+| `logins` | count | Successful logins. More than 1 means the link dropped (5 missed pings, a NAK, or the FNE closing) and came back. |
+| `naks` | count | Times the FNE refused the gateway: wrong password, or a peer ID the FNE does not allow. |
+| `rx_bad` | count | FNE datagrams dropped as malformed or undecryptable. Rising with `connected: false` usually means a preshared key mismatch. |
+| `up_calls` | count | Mesh calls carried to the FNE. |
+| `up_ldus` | count | LDUs sent to the FNE (one per 9 frames, ~5.5 per second of talk). |
+| `down_calls` | count | FNE calls carried onto the mesh. |
+| `down_frames` | count | Frames sent onto the mesh from the FNE. |
+| `collisions` | count | Frames dropped because the talk group was busy the other way, or a second talker keyed up mid-call. |
+| `down_no_sync` | count | Encrypted FNE LDUs dropped because the call was joined late and its MI was not yet known; at most two per call. |
+| `down_clear_denied` | count | Clear FNE frames refused because the mesh talk group is encrypted (strict mode). |
+| `dropped` | count | Frames dropped because a bridge queue was full. Nonzero means the gateway is overloaded. |
 
 #### `comms.ports[*]`
 
@@ -534,6 +559,16 @@ thumb in order and flag anything that fits.
    P25 encryption has no integrity check, so this cannot be detected in
    the counters. The channel still counts as busy for half-duplex in all
    these cases.
+24. **FNE gateway is quiet.** On the gateway, check `comms.fne` in order:
+   `enabled: false` → the gateway config failed (see the log); `naks`
+   rising → the FNE refuses the password or peer ID; `connected: false`
+   with `rx_bad` rising → preshared key mismatch; `connected: false`
+   with nothing rising → the FNE is unreachable (VPN down, firewall,
+   address). Connected but `up_calls` flat while mesh nodes talk → the
+   talk group is not in `comms.fne.talkGroups`. `down_calls` rising but
+   nodes hear nothing → check their `crypt_rx_no_key` /
+   `crypt_rx_clear_denied`; `down_clear_denied` means the FNE talker is
+   in the clear on a talk group the mesh treats as encrypted.
 
 ## Skew note
 

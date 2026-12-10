@@ -243,6 +243,15 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 			continue
 		}
 
+		// FNE gateway: forward the frame before the mute check (the
+		// operator muting the talk group locally must not cut the FNE off)
+		// and before decryption (the FNE gets ciphertext).
+		if bp := pc.fne; bp != nil {
+			if rtp.ParseIncomingInto(buf[:n], &pkt) == nil {
+				bp.tapMesh(&pkt)
+			}
+		}
+
 		// Muted port: the packet is discarded regardless of content, so
 		// skip the RTP unmarshal (and its parse-error accounting)
 		// entirely. RxPkts and RxLoopback above still count while muted;

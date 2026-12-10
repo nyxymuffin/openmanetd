@@ -53,7 +53,9 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// txMu serializes sendToAllPorts: web clients inject frames from
 	// concurrent RPC goroutines, but rtp.Session.Send and a port's cipher
 	// TX state are single-writer.
-	txMu            sync.Mutex
+	txMu sync.Mutex
+	// FNE is the gateway bridge to a DVM FNE, nil when comms.fne is off.
+	FNE             *fneBridge
 	BeepBufferStart []int16
 	BeepBufferStop  []int16
 	// PlaybackOutputLatency is the actual output latency the backend
@@ -214,13 +216,17 @@ type CommsConfig struct {
 	// EncryptedTalkGroups maps talk group number → key ID for talk groups
 	// that carry P25 AES-256 voice, as read from config; Validate checks
 	// it. Empty means every talk group is clear.
-	EncryptedTalkGroups    map[string]any
-	McastPorts             []McastPortConfig
-	HalfDuplexThreshold    time.Duration
-	audioInitRetryDelay    time.Duration
-	ROIPMaxTXDuration      time.Duration
-	ROIPVOXHoldTime        time.Duration
-	PttStartDelayMs        int
+	EncryptedTalkGroups map[string]any
+	McastPorts          []McastPortConfig
+	// FNE is the gateway link to a DVM FNE (comms.fne).
+	FNE                 config.CommsFNE
+	HalfDuplexThreshold time.Duration
+	audioInitRetryDelay time.Duration
+	ROIPMaxTXDuration   time.Duration
+	ROIPVOXHoldTime     time.Duration
+	PttStartDelayMs     int
+	// RadioID is this node's P25 radio ID, sent with its voice; 0 = none.
+	RadioID                int
 	CaptureFramesPerBuffer int
 	CaptureLatencyMs       int
 	// DSCP is applied to both sender sockets of every Send-enabled port
@@ -289,6 +295,8 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		ExternalVocoder:          cfg.ExternalVocoder,
 		KeyFile:                  cfg.KeyFile,
 		EncryptedTalkGroups:      cfg.EncryptedTalkGroups,
+		FNE:                      cfg.FNE,
+		RadioID:                  cfg.RadioID,
 		DSCP:                     cfg.DSCP,
 		PlaybackLatencyMs:        cfg.PlaybackLatencyMs,
 		CaptureLatencyMs:         cfg.CaptureLatencyMs,

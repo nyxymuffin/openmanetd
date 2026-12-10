@@ -80,6 +80,9 @@ type Peer struct {
 	ts           atomic.Uint32
 }
 
+// Counters returns the peer's live counters.
+func (p *Peer) Counters() *Stats { return &p.Stats }
+
 // NewPeer validates cfg and returns a Peer; call Run to connect.
 func NewPeer(cfg Config) (*Peer, error) {
 	if cfg.PeerID == 0 || cfg.Address == "" || cfg.Password == "" {

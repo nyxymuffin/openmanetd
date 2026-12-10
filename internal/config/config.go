@@ -245,6 +245,10 @@ type Config struct {
 	CommsExternalVocoder                      string
 	CommsKeyFile                              string
 	CommsEncryptedTalkGroups                  map[string]any
+	CommsFNETalkGroups                        map[string]any
+	CommsFNEAddress                           string
+	CommsFNEIdentity                          string
+	CommsFNESecretFile                        string
 	onChangeCallbacks                         []func(*Config)
 	AlfredNodeExpiry                          time.Duration
 	BLOSStatusWorkerInterval                  int
@@ -260,12 +264,15 @@ type Config struct {
 	CommsAudioMicVolume                       int
 	RuntimeGoGC                               int
 	RuntimeGOMAXPROCS                         int
+	CommsRadioID                              int
+	CommsFNEPeerID                            int
 	AuthSessionMaxAgeSecs                     int
 	AuthSessionMaxSize                        int
 	mu                                        sync.RWMutex
 	persistMu                                 sync.Mutex // serializes Persist*Config file I/O
 	CommsMicGain                              float32
 	AlfredDataTypeAddressReserv               bool
+	CommsFNEEnable                            bool
 	AlfredDataTypeNode                        bool
 	BatmanMulticastForceflood                 bool
 	CommsDebug                                bool
@@ -479,6 +486,13 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	c.CommsExternalVocoder = c.v.GetString("comms.externalVocoder")
 	c.CommsKeyFile = c.v.GetString("comms.encryption.keyFile")
 	c.CommsEncryptedTalkGroups = c.v.GetStringMap("comms.encryption.talkGroups")
+	c.CommsRadioID = c.v.GetInt("comms.radioId")
+	c.CommsFNEEnable = c.v.GetBool("comms.fne.enable")
+	c.CommsFNEAddress = c.v.GetString("comms.fne.address")
+	c.CommsFNEPeerID = c.v.GetInt("comms.fne.peerId")
+	c.CommsFNEIdentity = c.v.GetString("comms.fne.identity")
+	c.CommsFNESecretFile = c.v.GetString("comms.fne.secretFile")
+	c.CommsFNETalkGroups = c.v.GetStringMap("comms.fne.talkGroups")
 
 	if c.v.IsSet("comms.debug") {
 		c.CommsDebug = c.v.GetBool("comms.debug")
@@ -1416,6 +1430,53 @@ func (c *Config) GetCommsEncryptedTalkGroups() map[string]any {
 	defer c.mu.RUnlock()
 
 	return c.CommsEncryptedTalkGroups
+}
+
+// GetCommsRadioID returns comms.radioId, this node's 24-bit P25 radio ID
+// (sent with its voice so an FNE gateway can identify the talker). 0 means
+// none.
+func (c *Config) GetCommsRadioID() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRadioID
+}
+
+// DefaultCommsFNESecretFile holds the FNE password and optional link
+// preshared key when comms.fne.secretFile is unset.
+const DefaultCommsFNESecretFile = "/etc/openmanetd/fne" //nolint:gosec // G101: a file path, not a credential
+
+// CommsFNE is the comms.fne block: the gateway's link to a DVM FNE.
+type CommsFNE struct {
+	// TalkGroups maps mesh talk group numbers to P25 talk group IDs, as
+	// read; comms validates them.
+	TalkGroups map[string]any
+	Address    string // FNE master host:port
+	Identity   string // name the FNE shows for this peer
+	SecretFile string // password and optional preshared key
+	PeerID     int
+	Enable     bool
+}
+
+// GetCommsFNE returns the comms.fne block, with SecretFile defaulted.
+func (c *Config) GetCommsFNE() CommsFNE {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	f := CommsFNE{
+		Enable:     c.CommsFNEEnable,
+		Address:    c.CommsFNEAddress,
+		PeerID:     c.CommsFNEPeerID,
+		Identity:   c.CommsFNEIdentity,
+		SecretFile: c.CommsFNESecretFile,
+		TalkGroups: c.CommsFNETalkGroups,
+	}
+
+	if f.SecretFile == "" {
+		f.SecretFile = DefaultCommsFNESecretFile
+	}
+
+	return f
 }
 
 // GetCommsDSCP returns the DSCP for outgoing RTP/RTCP voice sockets,

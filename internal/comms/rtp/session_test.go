@@ -405,6 +405,8 @@ func TestPionRTPSession_SendAllocs(t *testing.T) {
 
 	payload, sync := make([]byte, 11), make([]byte, 13)
 
+	sess.SetSourceRID(0x123456)
+
 	for name, ext := range map[string][]byte{"clear": nil, "encrypted": sync} {
 		if n := testing.AllocsPerRun(100, func() { _ = sess.Send(payload, ext) }); n != 0 {
 			t.Errorf("%s Send: %v allocs, want 0", name, n)
@@ -415,3 +417,42 @@ func TestPionRTPSession_SendAllocs(t *testing.T) {
 type nopWriter struct{}
 
 func (nopWriter) Write(b []byte) (int, error) { return len(b), nil }
+
+func TestPionRTPSession_SourceRID(t *testing.T) {
+	rtpW := &mockWriter{}
+
+	sess, err := NewSession(0x1234, rtpW, &mockWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close() //nolint:errcheck
+
+	sync := make([]byte, 13)
+	sync[0] = 0x84
+
+	_ = sess.Send(make([]byte, 11), nil)
+	sess.SetSourceRID(0xABCDEF)
+	_ = sess.Send(make([]byte, 11), sync)
+	_ = sess.Send(make([]byte, 11), nil)
+
+	var pkt pionrtp.Packet
+
+	want := []struct {
+		rid   uint32
+		crypt bool
+	}{{0, false}, {0xABCDEF, true}, {0xABCDEF, false}}
+
+	for i, w := range want {
+		if err := ParseIncomingInto(rtpW.Packets[i], &pkt); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := SourceRID(&pkt); got != w.rid {
+			t.Errorf("packet %d: RID %#x, want %#x", i, got, w.rid)
+		}
+
+		if got := pkt.GetExtension(CryptExtensionID) != nil; got != w.crypt {
+			t.Errorf("packet %d: crypt extension present %v, want %v", i, got, w.crypt)
+		}
+	}
+}

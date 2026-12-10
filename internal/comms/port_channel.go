@@ -101,7 +101,11 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	PlaybackBuffer chan []int16 // set once, with Receiver (buildSinglePortChannel); read lock-free
 	// crypt is the talk group's encryption state, nil for a clear talk
 	// group. Set by buildPortCrypt before the runtime is published.
-	crypt  *portCrypt
+	crypt *portCrypt
+	// fne is the FNE gateway's state for this talk group, nil unless this
+	// node bridges it. Set by buildFNEBridge before the runtime is
+	// published.
+	fne    *fneBridgePort
 	cfg    McastPortConfig
 	RxGate control.HalfDuplexGate
 	// mutedRxAt is the unix nanos of the last peer RTP that arrived while the
