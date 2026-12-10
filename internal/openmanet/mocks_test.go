@@ -9,6 +9,7 @@ import (
 	"github.com/vishvananda/netlink"
 
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 )
 
 // callLog records the order calls arrive in across several fakes.
@@ -98,3 +99,11 @@ func (f *fakeMindBatman) GetMeshConfig(string) (*batmanadv.MeshConfig, error) {
 
 	return f.meshCfg, nil
 }
+
+// fakeGroupLoader returns a fixed group record or error.
+type fakeGroupLoader struct {
+	err error
+	rec meshgroup.Record
+}
+
+func (f fakeGroupLoader) Load() (meshgroup.Record, error) { return f.rec, f.err }

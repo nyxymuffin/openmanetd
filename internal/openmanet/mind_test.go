@@ -15,6 +15,7 @@ import (
 
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/config"
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 	"github.com/openmanet/openmanetd/internal/mind"
 )
 
@@ -148,9 +149,18 @@ func TestStartMind_disabledOrBadSubnetStartsNothing(t *testing.T) {
 				v.Set(k, val)
 			}
 
-			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, mindNodeInfo{}, zerolog.Nop()))
+			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, mindNodeInfo{}, nil, zerolog.Nop()))
 		})
 	}
+}
+
+func TestStartMind_unkeyableGroupStartsNothing(t *testing.T) {
+	v := viper.New()
+	v.Set("mind.enable", true)
+
+	groups := fakeGroupLoader{err: meshgroup.ErrCorrupt}
+
+	assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, mindNodeInfo{}, groups, zerolog.Nop()))
 }
 
 func TestMindOriginators(t *testing.T) {

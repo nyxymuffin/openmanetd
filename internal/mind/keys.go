@@ -219,3 +219,52 @@ func (r *Keyring) Lookup(gid meshgroup.GroupID, id uint8, now time.Time) ([]*Gro
 
 	return keys, nil
 }
+
+// GroupLoader reads the stored group (*meshgroup.Store).
+type GroupLoader interface {
+	Load() (meshgroup.Record, error)
+}
+
+// LoadKeyring builds the node's keyring from the group store, at now (a
+// monotonic time.Now reading). With no group stored, or a stored group that
+// is not enabled (a MACsec-era record switched off), the keyring is empty
+// and the node speaks mesh scope, the mesh-wide default. A store that cannot
+// be read or holds an unusable group is an error: the node was put in a
+// group it cannot key, and falling back to mesh scope would quietly take it
+// out of that group, so the caller does not start MIND. The store's errors
+// never quote the key (meshgroup.ErrCorrupt), so they are safe to log.
+//
+// The keyring is read once at start: a group created, changed or deleted
+// later takes an openmanetd restart, since nothing on this branch changes
+// the group at runtime yet.
+func LoadKeyring(store GroupLoader, now time.Time) (*Keyring, error) {
+	rec, err := store.Load()
+	if errors.Is(err, meshgroup.ErrNotFound) {
+		return &Keyring{}, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("mind: load group: %w", err)
+	}
+
+	defer func() { rec.CAK = meshgroup.CAK{} }()
+
+	if !rec.Enabled {
+		return &Keyring{}, nil
+	}
+
+	gid, err := rec.ID()
+	if err != nil {
+		return nil, fmt.Errorf("mind: group ID: %w", err)
+	}
+
+	key, err := DeriveGroupKey(rec.CAK, gid)
+	if err != nil {
+		return nil, err
+	}
+
+	ring := &Keyring{}
+	ring.Set(key, now)
+
+	return ring, nil
+}

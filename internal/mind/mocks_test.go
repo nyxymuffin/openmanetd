@@ -14,6 +14,7 @@ import (
 	"github.com/vishvananda/netlink"
 
 	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 	"github.com/openmanet/openmanetd/internal/mind"
 )
 
@@ -1172,3 +1173,11 @@ func (c *countingLinks) Reads() int {
 
 	return c.reads
 }
+
+// fakeGroupLoader returns a fixed group record or error.
+type fakeGroupLoader struct {
+	err error
+	rec meshgroup.Record
+}
+
+func (f fakeGroupLoader) Load() (meshgroup.Record, error) { return f.rec, f.err }

@@ -25,6 +25,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/gpsd"
 	"github.com/openmanet/openmanetd/internal/instrumentation"
 	"github.com/openmanet/openmanetd/internal/logs"
+	"github.com/openmanet/openmanetd/internal/meshgroup"
 	"github.com/openmanet/openmanetd/internal/mgmt"
 	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/openmanet/openmanetd/internal/openmanet/server"
@@ -163,7 +164,7 @@ func Start(staticFS fs.FS) {
 	// clear, since its viewer writes that file.
 	mindInfo := newMindNodeInfo(mindTopo, db, gps)
 
-	if startMind(ctx, cfg, batctlSnapshotter, mindInfo, logger.GetLogger("mind")) {
+	if startMind(ctx, cfg, batctlSnapshotter, mindInfo, meshgroup.NewStore(meshgroup.DefaultStoreDir), logger.GetLogger("mind")) {
 		log.Info().Msg("MIND enabled; ALFRED gateway, address reservation, node and neighbours workers stay off")
 	}
 

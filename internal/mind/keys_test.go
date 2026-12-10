@@ -218,3 +218,42 @@ func TestKeyring_sharedKeyID(t *testing.T) {
 	require.Len(t, keys, 1, "the previous key expires")
 	assert.True(t, keys[0].Equal(next))
 }
+
+func TestLoadKeyring(t *testing.T) {
+	now := time.Unix(1000, 0)
+	alpha, err := meshgroup.DeriveID("alpha")
+	require.NoError(t, err)
+
+	t.Run("no group is mesh scope", func(t *testing.T) {
+		ring, loadErr := mind.LoadKeyring(fakeGroupLoader{err: meshgroup.ErrNotFound}, now)
+		require.NoError(t, loadErr)
+		assert.Nil(t, ring.Current())
+		assert.True(t, ring.Group().IsZero())
+	})
+
+	t.Run("disabled group is mesh scope", func(t *testing.T) {
+		rec := meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 1)}
+		ring, loadErr := mind.LoadKeyring(fakeGroupLoader{rec: rec}, now)
+		require.NoError(t, loadErr)
+		assert.Nil(t, ring.Current())
+	})
+
+	t.Run("enabled group keys the ring", func(t *testing.T) {
+		rec := meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 1), Enabled: true}
+		ring, loadErr := mind.LoadKeyring(fakeGroupLoader{rec: rec}, now)
+		require.NoError(t, loadErr)
+		assert.Equal(t, alpha, ring.Group())
+		assert.True(t, ring.Current().Equal(mustKey(t, 1, alpha)))
+	})
+
+	t.Run("corrupt store is an error", func(t *testing.T) {
+		_, loadErr := mind.LoadKeyring(fakeGroupLoader{err: meshgroup.ErrCorrupt}, now)
+		require.ErrorIs(t, loadErr, meshgroup.ErrCorrupt)
+	})
+
+	t.Run("zero CAK is an error", func(t *testing.T) {
+		rec := meshgroup.Record{Name: "alpha", Enabled: true}
+		_, loadErr := mind.LoadKeyring(fakeGroupLoader{rec: rec}, now)
+		require.ErrorIs(t, loadErr, mind.ErrZeroCAK)
+	})
+}

@@ -35,10 +35,18 @@ func alfredWorkerEnabled(dataType, mindEnabled bool) bool {
 // startMind starts the MIND manager on its own goroutine when mind.enable
 // is set, and reports whether it did; the manager runs until ctx ends.
 // snap is the cached batctl reader the claims and node info roles read;
-// info carries the node info role's shared pieces. The
-// group keyring is left empty (mesh scope) until the group key store is
-// wired to it.
-func startMind(ctx context.Context, cfg *config.Config, snap mindBatman, info mindNodeInfo, log zerolog.Logger) bool {
+// info carries the node info role's shared pieces; groups is the group key
+// store (meshgroup.Store), read once here: a node with no group speaks mesh
+// scope, and one whose stored group cannot be keyed does not start MIND
+// (mind.LoadKeyring).
+func startMind(
+	ctx context.Context,
+	cfg *config.Config,
+	snap mindBatman,
+	info mindNodeInfo,
+	groups mind.GroupLoader,
+	log zerolog.Logger,
+) bool {
 	if !cfg.GetMindEnable() {
 		return false
 	}
@@ -57,6 +65,19 @@ func startMind(ctx context.Context, cfg *config.Config, snap mindBatman, info mi
 		return false
 	}
 
+	keys, err := mind.LoadKeyring(groups, time.Now())
+	if err != nil {
+		log.Error().Err(err).Msg("mind: group key store; MIND not started")
+
+		return false
+	}
+
+	if gid := keys.Group(); !gid.IsZero() {
+		log.Info().Str("group", gid.String()).Msg("mind: group scope")
+	} else {
+		log.Info().Msg("mind: no group; mesh scope")
+	}
+
 	batIface := cfg.GetBatmanInterface()
 
 	boot := mindBoot{
@@ -69,6 +90,7 @@ func startMind(ctx context.Context, cfg *config.Config, snap mindBatman, info mi
 			Log:       log,
 			Subnet:    subnet,
 			Interface: cfg.GetMindInterface(),
+			Keys:      keys,
 			Gateways: func(context.Context) ([]mind.BatmanGateway, error) {
 				gws, gwErr := batmanadv.GetMeshGateways(batIface)
 				if gwErr != nil {
