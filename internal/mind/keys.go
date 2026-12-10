@@ -42,14 +42,22 @@ var (
 	ErrZeroCAK = errors.New("mind: CAK is all zero")
 )
 
-// GroupKey is one group's MIND key, ready to seal and open frames. It
-// prints redacted under every fmt verb and as JSON, so passing one to a
-// logger or an error leaks nothing.
+// GroupKey is one group's MIND key, ready to seal and open frames. A
+// *GroupKey prints redacted under every fmt verb and as JSON, so passing
+// one to a logger or an error leaks nothing. The key material sits behind
+// a pointer, so a GroupKey value (a dereferenced key, or a struct holding
+// one) prints only that pointer's address, never the key or the cipher's
+// key schedule.
 type GroupKey struct {
-	aead  cipher.AEAD
-	key   [KeyLen]byte
+	mat   *keyMaterial
 	group meshgroup.GroupID
 	id    uint8
+}
+
+// keyMaterial is the secret part of a GroupKey.
+type keyMaterial struct {
+	aead cipher.AEAD
+	key  [KeyLen]byte
 }
 
 // DeriveGroupKey derives the group key for the group gid from its CAK:
@@ -83,20 +91,18 @@ func DeriveGroupKey(cak meshgroup.CAK, gid meshgroup.GroupID) (*GroupKey, error)
 }
 
 func newGroupKey(raw []byte, gid meshgroup.GroupID) (*GroupKey, error) {
-	k := &GroupKey{group: gid}
-	copy(k.key[:], raw)
+	mat := &keyMaterial{}
+	copy(mat.key[:], raw)
 
-	sum := sha256.Sum256(k.key[:])
-	k.id = sum[0]
-
-	aead, err := chacha20poly1305.NewX(k.key[:])
+	aead, err := chacha20poly1305.NewX(mat.key[:])
 	if err != nil {
 		return nil, fmt.Errorf("mind: group cipher: %w", err)
 	}
 
-	k.aead = aead
+	mat.aead = aead
+	sum := sha256.Sum256(mat.key[:])
 
-	return k, nil
+	return &GroupKey{mat: mat, group: gid, id: sum[0]}, nil
 }
 
 // ID returns the key ID: the first byte of SHA-256 of the key.
@@ -112,7 +118,7 @@ func (k *GroupKey) Equal(o *GroupKey) bool {
 		return k == o
 	}
 
-	return k.group == o.group && subtle.ConstantTimeCompare(k.key[:], o.key[:]) == 1
+	return k.group == o.group && subtle.ConstantTimeCompare(k.mat.key[:], o.mat.key[:]) == 1
 }
 
 // String hides the key material.

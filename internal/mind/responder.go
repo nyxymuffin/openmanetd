@@ -17,6 +17,12 @@ const (
 	PerSourceRate = 10
 	// TotalRate is the most requests a responder answers per second in all.
 	TotalRate = 100
+	// ServeWorkers is the most requests Serve hands to handlers at once.
+	// A request that arrives while all are busy is dropped (Stats.Busy)
+	// rather than queued, so a slow handler never holds up reception of
+	// the replies this node's own requests are waiting for; the requester
+	// retries.
+	ServeWorkers = 4
 
 	// rateWindow is the sliding window the rates are counted over.
 	rateWindow = time.Second
@@ -59,6 +65,12 @@ type Reply struct {
 
 // HandlerFunc answers one request type. Returning an error or a zero Reply
 // sends nothing.
+//
+// Serve runs handlers on up to ServeWorkers goroutines at once, so a
+// handler must be safe for concurrent use, should answer from a snapshot
+// its manager keeps fresh rather than doing slow I/O (batctl, netlink, the
+// database) per request, and must return promptly once ctx is done. A
+// requester gives up after 2 s, so an answer that takes longer is wasted.
 type HandlerFunc func(ctx context.Context, req Request) (Reply, error)
 
 // Transport sends and receives whole MIND frames. *Socket satisfies it;
@@ -105,6 +117,9 @@ type Stats struct {
 	OpenFailed uint64
 	// Replayed counts group-scope requests already in the seen-set.
 	Replayed uint64
+	// Busy counts requests Serve dropped because ServeWorkers handlers
+	// were already running.
+	Busy uint64
 }
 
 // Responder answers MIND requests: it checks each frame, answers group
@@ -118,6 +133,7 @@ type Responder struct {
 	seen     *SeenSet
 	codec    *BodyCodec
 	limiter  *rateLimiter
+	notices  *rateLimiter
 	rand     io.Reader
 	now      func() time.Time
 	handlers map[MessageType]HandlerFunc
@@ -130,6 +146,7 @@ type Responder struct {
 	rateLimited atomic.Uint64
 	openFailed  atomic.Uint64
 	replayed    atomic.Uint64
+	busy        atomic.Uint64
 }
 
 // NewResponder builds a responder from cfg.
@@ -162,6 +179,7 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 		now:      cfg.Now,
 		handlers: handlers,
 		limiter:  &rateLimiter{sources: make(map[MAC]*slidingWindow)},
+		notices:  &rateLimiter{sources: make(map[MAC]*slidingWindow)},
 	}
 
 	if r.seen == nil {
@@ -197,6 +215,7 @@ func (r *Responder) Stats() Stats {
 		RateLimited: r.rateLimited.Load(),
 		OpenFailed:  r.openFailed.Load(),
 		Replayed:    r.replayed.Load(),
+		Busy:        r.busy.Load(),
 	}
 }
 
@@ -204,6 +223,16 @@ func (r *Responder) Stats() Stats {
 // nil and the reason the frame was dropped. ErrNotRequest marks a reply or
 // notice addressed to this node, which is the requester's to match; a nil
 // frame with a nil error means a handler chose not to answer.
+//
+// CLAIM_NOTICE frames pass through their own sliding windows, PerSourceRate
+// per source and TotalRate in all (kept apart from the request windows so
+// notices and requests do not spend each other's budget), and are dropped
+// with ErrRateLimited above them. A notice makes the claimant re-claim at
+// two rendezvous nodes, so without the limit a forged-notice flood would
+// turn into twice as many CLAIM frames on the air. The claimant should
+// still coalesce re-claims (at most one per rendezvous node per claim
+// check). Replies are not limited: the requester matches them against its
+// own pending requests, so an unsolicited reply costs a lookup.
 func (r *Responder) Handle(ctx context.Context, frame []byte) ([]byte, error) {
 	h, body, err := ParseHeader(frame)
 	if err != nil {
@@ -216,11 +245,17 @@ func (r *Responder) Handle(ctx context.Context, frame []byte) ([]byte, error) {
 		return nil, ErrNotForUs
 	}
 
+	now := r.now()
+
 	if !h.Type.IsRequest() {
+		if h.Type == TypeClaimNotice && !r.notices.allow(h.Src, now) {
+			r.rateLimited.Add(1)
+
+			return nil, ErrRateLimited
+		}
+
 		return nil, ErrNotRequest
 	}
-
-	now := r.now()
 
 	// Rate limits come before any crypto, so a flood costs a map lookup.
 	if !r.limiter.allow(h.Src, now) {
@@ -288,7 +323,7 @@ func (r *Responder) dispatch(ctx context.Context, h *Header, plain []byte, key *
 		return nil, ErrNoHandler
 	}
 
-	msg, err := r.codec.Decode(h.Type, plain)
+	msg, err := r.codec.DecodeReceived(h, plain)
 	if err != nil {
 		r.malformed.Add(1)
 
@@ -373,12 +408,25 @@ func (r *Responder) replyHeader(h *Header, t MessageType) Header {
 
 // ReplySink receives frames addressed to this node that are not requests:
 // replies and notices, for the requester to match. The frame is a copy the
-// sink may keep.
+// sink may keep. Serve calls it on its read goroutine, so it must not
+// block: hand the frame over (a buffered channel, a map of waiters) and
+// return.
 type ReplySink func(h Header, frame []byte)
 
 // Serve reads frames from t and answers them until ctx is canceled or t
 // fails. It owns t and closes it on return. Replies and notices for this
-// node go to sink, which may be nil.
+// node go to sink, which may be nil, on the read goroutine. Requests go to
+// up to ServeWorkers goroutines, so a slow handler does not stop reception;
+// Serve waits for them before it returns.
+//
+// Serve returns an error when t does, and never re-opens it: that is the
+// caller's job. With a *Socket, the caller (the MIND manager) must re-open
+// the socket with backoff after an error, and must also notice when
+// br-ahwlan is recreated under a new ifindex (a netifd reload, the setup
+// wizard's handover), because a packet socket bound to the old ifindex
+// then reads nothing and returns no error, so Serve blocks silently. Watch
+// netlink link events for the bridge, or compare Socket.Index with
+// net.InterfaceByName periodically, and re-listen when they differ.
 func (r *Responder) Serve(ctx context.Context, t Transport, sink ReplySink) error {
 	ctx, cancel := context.WithCancel(ctx)
 
@@ -394,6 +442,7 @@ func (r *Responder) Serve(ctx context.Context, t Transport, sink ReplySink) erro
 	defer cancel()
 
 	buf := make([]byte, MaxFrameLen+1)
+	workers := make(chan struct{}, ServeWorkers) // one token per running handler
 
 	for {
 		n, err := t.ReadFrame(buf)
@@ -407,22 +456,45 @@ func (r *Responder) Serve(ctx context.Context, t Transport, sink ReplySink) erro
 
 		frame := buf[:n]
 
-		reply, handleErr := r.Handle(ctx, frame)
-
-		switch {
-		case errors.Is(handleErr, ErrNotRequest):
-			if sink != nil {
-				h, _, _ := ParseHeader(frame) // Handle has parsed it already
+		h, _, parseErr := ParseHeader(frame)
+		if parseErr != nil || !h.Type.IsRequest() || h.Dst != r.self || h.Src == r.self {
+			// Cheap on the read goroutine: Handle only counts a malformed
+			// frame, drops one for another node, or rate-limits a notice.
+			if _, handleErr := r.Handle(ctx, frame); errors.Is(handleErr, ErrNotRequest) && sink != nil {
 				sink(h, append([]byte(nil), frame...))
 			}
-		case reply != nil:
-			if err := t.WriteFrame(reply); err != nil && ctx.Err() != nil {
-				return nil //nolint:nilerr // the write failed because ctx closed the transport
-			}
-			// A failed send of one reply is not fatal: the requester
-			// retries, and the next frame may go through.
+
+			continue
 		}
+
+		select {
+		case workers <- struct{}{}:
+		default:
+			r.busy.Add(1)
+
+			continue
+		}
+
+		req := append([]byte(nil), frame...) // buf is reused by the next read
+
+		wg.Go(func() {
+			defer func() { <-workers }()
+
+			r.answer(ctx, t, req)
+		})
 	}
+}
+
+// answer handles one request on a Serve worker and sends the reply. A
+// failed send is not reported: the requester retries, and once ctx is done
+// the transport is closed anyway.
+func (r *Responder) answer(ctx context.Context, t Transport, frame []byte) {
+	reply, err := r.Handle(ctx, frame)
+	if err != nil || reply == nil {
+		return
+	}
+
+	_ = t.WriteFrame(reply) // see above: nothing useful to do with the error
 }
 
 // rateLimiter admits at most PerSourceRate requests per source and

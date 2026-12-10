@@ -57,6 +57,12 @@ const (
 	// scope uses the same limit so a body fits whichever scope it is sent
 	// in.
 	MaxBodyLen = MaxPayloadLen - HeaderLen - TagLen
+	// MinFrameLen is the Ethernet minimum frame length (FCS excluded). A
+	// NIC pads a shorter frame with zero bytes up to it, and the header has
+	// no body length, so a mesh-scope frame of exactly this length may
+	// carry padding after its body; see BodyCodec.DecodeReceived. Group
+	// scope frames are always longer (BodyOffset + TagLen = 70).
+	MinFrameLen = 60
 
 	// header field offsets, from the start of the frame.
 	offEtherType = 12

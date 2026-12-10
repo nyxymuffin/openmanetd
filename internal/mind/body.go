@@ -85,6 +85,37 @@ func (c *BodyCodec) Decode(t MessageType, b []byte) (Message, error) {
 	return m, nil
 }
 
+// DecodeReceived decodes the plaintext body of a received frame with
+// header h: the body ParseHeader returned in mesh scope, or the one
+// OpenFrame returned in group scope.
+//
+// A mesh-scope frame shorter than MinFrameLen (an empty-body request is 54
+// bytes) arrives padded with zero bytes if any hop pads it, and the header
+// carries no body length. Stripping every trailing zero would be wrong: a
+// valid body can end in 0x00 (a bytes field such as an IPv4 address ending
+// in .0). Instead, when a mesh-scope frame is exactly MinFrameLen long and
+// fails to decode, the trailing zero bytes are dropped one at a time and
+// the longest prefix that decodes wins. That prefix is the real body: the
+// real body decodes, and any longer prefix is the real body followed by a
+// zero byte, which protobuf reads as field number 0 and rejects. Group
+// scope needs none of this, being at least 70 bytes and authenticated.
+func (c *BodyCodec) DecodeReceived(h *Header, body []byte) (Message, error) {
+	m, err := c.Decode(h.Type, body)
+	if err == nil || h.Scope != ScopeMesh || BodyOffset+len(body) != MinFrameLen {
+		return m, err
+	}
+
+	for trimmed := body; len(trimmed) > 0 && trimmed[len(trimmed)-1] == 0; {
+		trimmed = trimmed[:len(trimmed)-1]
+
+		if m, padErr := c.Decode(h.Type, trimmed); padErr == nil {
+			return m, nil
+		}
+	}
+
+	return nil, err
+}
+
 // Encode validates and marshals m as the body of a frame of type t. It
 // refuses a body over MaxBodyLen; callers that list rows (neighbours,
 // originators) trim them and count the rest before encoding.

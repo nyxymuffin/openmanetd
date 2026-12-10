@@ -218,11 +218,44 @@ func TestResponder_previousKeyAnswersWithPreviousKey(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestResponder_previousKeySharingKeyID(t *testing.T) {
+	old := mustKey(t, sharedIDStartA, vectorGroup())
+	next := mustKey(t, sharedIDStartB, vectorGroup())
+	f := newResponderFixture(t, old, nil)
+	f.keys.Set(next, f.clock.Now())
+
+	frame, req := f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, old)
+
+	reply, err := f.r.Handle(t.Context(), frame)
+	require.NoError(t, err, "the current key fails, the previous key with the same ID opens it")
+
+	h, body, err := mind.ParseHeader(reply)
+	require.NoError(t, err)
+	assert.Equal(t, old.ID(), h.KeyID)
+
+	_, _, err = mind.OpenFrame(reply, &h, body, []*mind.GroupKey{next}, &req.Nonce)
+	require.ErrorIs(t, err, mind.ErrOpen, "the reply is not sealed with the current key")
+
+	_, used, err := mind.OpenFrame(reply, &h, body, []*mind.GroupKey{old}, &req.Nonce)
+	require.NoError(t, err, "the reply is sealed with the key that opened the request")
+	assert.True(t, used.Equal(old))
+}
+
+func nodeHandler(f *responderFixture) mind.HandlerFunc {
+	return func(_ context.Context, _ mind.Request) (mind.Reply, error) {
+		f.mu.Lock()
+		f.calls++
+		f.mu.Unlock()
+
+		return mind.Reply{Type: mind.TypeNodeResponse, Body: &mindv1.NodeResponse{}}, nil
+	}
+}
+
 func TestResponder_groupMismatch(t *testing.T) {
 	mine := mustKey(t, 0, vectorGroup())
 	theirs := mustKey(t, 0, meshgroup.GroupID{0x56, 0x78})
 
-	tests := []struct {
+	cases := []struct {
 		name  string
 		group *mind.GroupKey
 		key   *mind.GroupKey
@@ -232,10 +265,41 @@ func TestResponder_groupMismatch(t *testing.T) {
 		{"mesh request from an ungrouped node to a grouped one", mine, nil},
 	}
 
+	types := []struct {
+		typ  mind.MessageType
+		body mind.Message
+	}{
+		{mind.TypeGatewayRequest, &mindv1.GatewayRequest{}},
+		{mind.TypeNodeRequest, &mindv1.NodeRequest{}},
+	}
+
+	type test struct {
+		name  string
+		group *mind.GroupKey
+		key   *mind.GroupKey
+		typ   mind.MessageType
+		body  mind.Message
+	}
+
+	var tests []test
+
+	for _, ty := range types {
+		for _, c := range cases {
+			tests = append(tests, test{ty.typ.String() + " " + c.name, c.group, c.key, ty.typ, ty.body})
+		}
+	}
+
+	handlers := func(f *responderFixture) map[mind.MessageType]mind.HandlerFunc {
+		return map[mind.MessageType]mind.HandlerFunc{
+			mind.TypeGatewayRequest: gatewayHandler(f),
+			mind.TypeNodeRequest:    nodeHandler(f),
+		}
+	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newResponderFixture(t, tc.group, nil)
-			frame, req := f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, tc.key)
+			f := newResponderFixture(t, tc.group, handlers)
+			frame, req := f.request(t, f.peer, tc.typ, tc.body, tc.key)
 
 			reply, err := f.r.Handle(t.Context(), frame)
 			require.NoError(t, err)
@@ -248,7 +312,7 @@ func TestResponder_groupMismatch(t *testing.T) {
 			assert.Equal(t, req.Seq, h.Seq)
 			assert.Equal(t, f.peer, h.Dst)
 			assert.Empty(t, body)
-			assert.True(t, mind.TypeGatewayRequest.IsReply(h.Type))
+			assert.True(t, tc.typ.IsReply(h.Type))
 			assert.Zero(t, f.Calls(), "the handler is not consulted")
 			assert.Equal(t, uint64(1), f.r.Stats().Mismatches)
 		})
@@ -293,7 +357,17 @@ func TestResponder_dropsUnopenable(t *testing.T) {
 	assert.Nil(t, reply)
 
 	// Same group and key ID, another CAK (as a removed member's forgery
-	// after a key change would look, or plain corruption).
+	// after a key change would look).
+	other := mustKey(t, sharedIDStartB, vectorGroup())
+	require.Equal(t, k.ID(), other.ID(), "precondition: the keys share a key ID")
+
+	frame, _ = f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, other)
+
+	reply, err = f.r.Handle(t.Context(), frame)
+	require.ErrorIs(t, err, mind.ErrOpen)
+	assert.Nil(t, reply)
+
+	// Plain corruption.
 	frame, _ = f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, k)
 	frame[len(frame)-1] ^= 1
 
@@ -301,8 +375,65 @@ func TestResponder_dropsUnopenable(t *testing.T) {
 	require.ErrorIs(t, err, mind.ErrOpen)
 	assert.Nil(t, reply)
 
-	assert.Equal(t, uint64(2), f.r.Stats().OpenFailed)
+	assert.Equal(t, uint64(3), f.r.Stats().OpenFailed)
 	assert.Zero(t, f.r.Stats().Answered, "a frame that fails to open is never answered")
+	assert.Zero(t, f.r.Stats().Mismatches, "a request for this node's own group is never a mismatch")
+	assert.Zero(t, f.Calls())
+}
+
+func TestResponder_paddedMeshRequest(t *testing.T) {
+	f := newResponderFixture(t, nil, nil)
+	frame, _ := f.request(t, f.peer, mind.TypeLinkRequest, &mindv1.LinkRequest{}, nil)
+	require.Len(t, frame, mind.BodyOffset, "an empty-body request is under the Ethernet minimum")
+
+	padded := append(append([]byte(nil), frame...), make([]byte, mind.MinFrameLen-len(frame))...)
+
+	reply, err := f.r.Handle(t.Context(), padded)
+	require.NoError(t, err, "zero padding to 60 bytes is tolerated")
+	require.NotNil(t, reply)
+	assert.Equal(t, 1, f.Calls())
+}
+
+func TestResponder_noticeRateLimit(t *testing.T) {
+	f := newResponderFixture(t, nil, nil)
+	notice := func(src mind.MAC) []byte {
+		frame, _ := f.request(t, src, mind.TypeClaimNotice, &mindv1.ClaimNotice{
+			Space: mindv1.SlotSpace_SLOT_SPACE_NODE, WinnerMac: src[:],
+		}, nil)
+
+		return frame
+	}
+
+	for i := range mind.PerSourceRate {
+		_, err := f.r.Handle(t.Context(), notice(f.peer))
+		require.ErrorIs(t, err, mind.ErrNotRequest, "notice %d goes to the sink", i)
+	}
+
+	_, err := f.r.Handle(t.Context(), notice(f.peer))
+	require.ErrorIs(t, err, mind.ErrRateLimited, "the 11th notice from one source inside a second")
+	assert.Equal(t, uint64(1), f.r.Stats().RateLimited)
+
+	frame, _ := f.request(t, f.peer, mind.TypeLinkRequest, &mindv1.LinkRequest{}, nil)
+	_, err = f.r.Handle(t.Context(), frame)
+	require.NoError(t, err, "notices do not spend the request budget")
+
+	for i := range mind.PerSourceRate {
+		reply, _ := f.request(t, f.peer, mind.TypeLinkResponse, &mindv1.LinkResponse{}, nil)
+		_, err = f.r.Handle(t.Context(), reply)
+		require.ErrorIs(t, err, mind.ErrNotRequest, "reply %d is not limited", i)
+	}
+
+	for i := range mind.TotalRate - mind.PerSourceRate {
+		_, err = f.r.Handle(t.Context(), notice(mind.MAC{0x02, 0, 0, 1, 0, byte(i)}))
+		require.ErrorIs(t, err, mind.ErrNotRequest, "notice %d", i)
+	}
+
+	_, err = f.r.Handle(t.Context(), notice(mind.MAC{0x02, 0, 0, 2, 0, 0}))
+	require.ErrorIs(t, err, mind.ErrRateLimited, "the 101st notice in one second")
+
+	f.clock.Advance(time.Second)
+	_, err = f.r.Handle(t.Context(), notice(f.peer))
+	require.ErrorIs(t, err, mind.ErrNotRequest, "the window slides")
 }
 
 func TestResponder_dropsReplay(t *testing.T) {
@@ -551,4 +682,115 @@ func TestResponder_serveTransportError(t *testing.T) {
 
 	err := f.r.Serve(t.Context(), tr, nil)
 	require.Error(t, err)
+}
+
+// blockingFixture is a responder whose LINK_REQ handler blocks until the
+// test releases it, signaling each start.
+func blockingFixture(t *testing.T) (*responderFixture, chan struct{}, chan struct{}) {
+	t.Helper()
+
+	started := make(chan struct{}, mind.ServeWorkers+1) // one signal per handler start
+	release := make(chan struct{})
+
+	f := newResponderFixture(t, nil, func(f *responderFixture) map[mind.MessageType]mind.HandlerFunc {
+		link := linkHandler(f)
+
+		return map[mind.MessageType]mind.HandlerFunc{
+			mind.TypeLinkRequest: func(ctx context.Context, req mind.Request) (mind.Reply, error) {
+				started <- struct{}{}
+
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return mind.Reply{}, ctx.Err()
+				}
+
+				return link(ctx, req)
+			},
+		}
+	})
+
+	return f, started, release
+}
+
+func startServe(t *testing.T, f *responderFixture, tr *fakeTransport, sink mind.ReplySink) context.CancelFunc {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1) // Serve's result
+
+	go func() { done <- f.r.Serve(ctx, tr, sink) }()
+
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
+
+	return cancel
+}
+
+func TestResponder_serveSlowHandlerDoesNotBlockReplies(t *testing.T) {
+	f, started, release := blockingFixture(t)
+	tr := newFakeTransport()
+
+	request, _ := f.request(t, f.peer, mind.TypeLinkRequest, &mindv1.LinkRequest{}, nil)
+	replyFrame, _ := f.request(t, f.peer, mind.TypeLinkResponse, &mindv1.LinkResponse{}, nil)
+
+	sunk := make(chan mind.Header, 1) // one reply frame is queued
+
+	tr.in <- request
+
+	tr.in <- replyFrame
+
+	startServe(t, f, tr, func(h mind.Header, _ []byte) { sunk <- h })
+
+	<-started
+
+	h := <-sunk // arrives while the handler is still blocked
+	assert.Equal(t, mind.TypeLinkResponse, h.Type)
+	assert.Empty(t, tr.Written(), "the request is not answered yet")
+
+	close(release)
+	<-tr.wrote
+
+	written := tr.Written()
+	require.Len(t, written, 1)
+
+	wh, _, err := mind.ParseHeader(written[0])
+	require.NoError(t, err)
+	assert.Equal(t, mind.TypeLinkResponse, wh.Type)
+}
+
+func TestResponder_serveDropsWhenWorkersBusy(t *testing.T) {
+	f, started, release := blockingFixture(t)
+	tr := newFakeTransport()
+
+	for range mind.ServeWorkers + 1 {
+		request, _ := f.request(t, f.peer, mind.TypeLinkRequest, &mindv1.LinkRequest{}, nil)
+		tr.in <- request
+	}
+
+	marker, _ := f.request(t, f.peer, mind.TypeLinkResponse, &mindv1.LinkResponse{}, nil)
+	tr.in <- marker
+
+	sunk := make(chan struct{}, 1) // the marker frame
+
+	startServe(t, f, tr, func(mind.Header, []byte) { sunk <- struct{}{} })
+
+	for range mind.ServeWorkers {
+		<-started
+	}
+
+	<-sunk // the read loop has passed every request
+
+	assert.Equal(t, uint64(1), f.r.Stats().Busy, "the request over ServeWorkers is dropped, not queued")
+
+	close(release)
+
+	for range mind.ServeWorkers {
+		<-tr.wrote
+	}
+
+	assert.Len(t, tr.Written(), mind.ServeWorkers)
+	assert.Equal(t, mind.ServeWorkers, f.Calls())
 }

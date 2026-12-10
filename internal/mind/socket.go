@@ -22,8 +22,17 @@ var ErrFrameDst = errors.New("mind: frame too short to send")
 // A packet socket sees every MIND frame the bridge passes up, including
 // unicast frames flooded to it for other nodes; the responder drops frames
 // not addressed to this node's bat0 MAC.
+//
+// The socket is bound to the interface's ifindex as it was at Listen. If
+// the interface goes down, reads fail (ENETDOWN) and Serve returns. If it
+// is deleted and recreated (netifd reloads br-ahwlan on a network restart
+// or the setup wizard's handover), the new bridge has a new ifindex and
+// this socket silently receives nothing more. The owner must re-open the
+// socket after a Serve error and whenever Index no longer matches
+// net.InterfaceByName for the same name.
 type Socket struct {
-	conn *packet.Conn
+	conn  *packet.Conn
+	index int
 }
 
 // Listen opens the MIND socket on the named interface.
@@ -38,8 +47,11 @@ func Listen(ifname string) (*Socket, error) {
 		return nil, fmt.Errorf("mind: listen on %s: %w", ifname, err)
 	}
 
-	return &Socket{conn: conn}, nil
+	return &Socket{conn: conn, index: ifi.Index}, nil
 }
+
+// Index returns the ifindex the socket was bound to at Listen.
+func (s *Socket) Index() int { return s.index }
 
 // ReadFrame reads one frame into buf and returns its length. A buf of
 // MaxFrameLen+1 bytes is enough to tell oversized frames apart.

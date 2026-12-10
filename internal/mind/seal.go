@@ -73,7 +73,7 @@ func EncodeFrame(h Header, body []byte, key *GroupKey, reqNonce *Nonce) ([]byte,
 
 		aad := groupAAD(&aadBuf, frame[:BodyOffset], reqNonce)
 
-		return key.aead.Seal(frame, h.Nonce[:], body, aad), nil
+		return key.mat.aead.Seal(frame, h.Nonce[:], body, aad), nil
 	default:
 		return nil, ErrScope
 	}
@@ -113,7 +113,7 @@ func OpenFrame(frame []byte, h *Header, body []byte, keys []*GroupKey, reqNonce 
 				continue
 			}
 
-			plain, err := k.aead.Open(nil, h.Nonce[:], body, aad)
+			plain, err := k.mat.aead.Open(nil, h.Nonce[:], body, aad)
 			if err == nil {
 				return plain, k, nil
 			}

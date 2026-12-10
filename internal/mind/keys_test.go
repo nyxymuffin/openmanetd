@@ -23,6 +23,15 @@ const (
 	vectorKeyID  = 0x39
 )
 
+// sharedIDStartA and sharedIDStartB are two seqCAK starts whose keys for
+// vectorGroup share key ID 0x39, found by searching starts 0-255. They
+// exercise the 1-in-256 case where the current and previous keys have the
+// same key ID.
+const (
+	sharedIDStartA = 0
+	sharedIDStartB = 34
+)
+
 func seqCAK(t *testing.T, start byte) meshgroup.CAK {
 	t.Helper()
 
@@ -93,6 +102,19 @@ func TestGroupKey_redacted(t *testing.T) {
 		assert.Contains(t, out, "redacted", verb)
 	}
 
+	// A dereferenced key, alone or held by value, prints only a pointer to
+	// the material, not the key bytes or the cipher's key schedule.
+	raw, err := hex.DecodeString(vectorKeyHex)
+	require.NoError(t, err)
+
+	for _, out := range []string{
+		fmt.Sprintf("%v", *k), fmt.Sprintf("%+v", *k), fmt.Sprintf("%#v", *k),
+		fmt.Sprintf("%+v", struct{ K mind.GroupKey }{K: *k}),
+	} {
+		assert.NotContains(t, out, fmt.Sprint(raw[:4])[1:12], "decimal key bytes")
+		assert.NotContains(t, out, vectorKeyHex[:8])
+	}
+
 	j, err := json.Marshal(struct{ K *mind.GroupKey }{K: k})
 	require.NoError(t, err)
 	assert.NotContains(t, string(j), vectorKeyHex[:8])
@@ -123,10 +145,10 @@ func TestKeyring_currentAndPrevious(t *testing.T) {
 	_, err = r.Lookup(meshgroup.GroupID{9, 9}, old.ID(), clk.Now())
 	require.ErrorIs(t, err, mind.ErrNoGroupKey, "another group's ID")
 
-	if next.ID() != old.ID() {
-		_, err = r.Lookup(vectorGroup(), next.ID(), clk.Now())
-		require.ErrorIs(t, err, mind.ErrNoGroupKey, "an unknown key ID")
-	}
+	require.NotEqual(t, old.ID(), next.ID(), "precondition: distinct key IDs; see TestKeyring_sharedKeyID")
+
+	_, err = r.Lookup(vectorGroup(), next.ID(), clk.Now())
+	require.ErrorIs(t, err, mind.ErrNoGroupKey, "an unknown key ID")
 
 	clk.Advance(time.Minute)
 	r.Set(next, clk.Now())
@@ -143,15 +165,56 @@ func TestKeyring_currentAndPrevious(t *testing.T) {
 	require.NoError(t, err)
 
 	clk.Advance(time.Second)
-	keys, err = r.Lookup(vectorGroup(), old.ID(), clk.Now())
-
-	if old.ID() == next.ID() {
-		require.NoError(t, err)
-		assert.Len(t, keys, 1)
-	} else {
-		require.ErrorIs(t, err, mind.ErrNoGroupKey, "the previous key expires after 1,260 s")
-	}
+	_, err = r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.ErrorIs(t, err, mind.ErrNoGroupKey, "the previous key expires after 1,260 s")
 
 	r.Set(nil, clk.Now())
 	assert.True(t, r.Group().IsZero(), "clearing the key leaves the node with no group")
+}
+
+func TestKeyring_sharedKeyID(t *testing.T) {
+	clk := newFakeClock()
+	old := mustKey(t, sharedIDStartA, vectorGroup())
+	next := mustKey(t, sharedIDStartB, vectorGroup())
+	require.Equal(t, old.ID(), next.ID(), "precondition: the keys share a key ID")
+	require.False(t, old.Equal(next))
+
+	var r mind.Keyring
+
+	r.Set(old, clk.Now())
+	clk.Advance(time.Minute)
+	r.Set(next, clk.Now())
+
+	keys, err := r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.NoError(t, err)
+	require.Len(t, keys, 2, "current and previous both match the key ID")
+	assert.True(t, keys[0].Equal(next), "current first")
+	assert.True(t, keys[1].Equal(old))
+
+	// A frame sealed with the previous key fails under the current key and
+	// opens under the previous one, which OpenFrame reports.
+	h := mind.Header{
+		Dst: mustMAC(t, "02:00:00:00:00:01"), Src: mustMAC(t, "02:00:00:00:00:02"),
+		Type: mind.TypeGatewayRequest, Scope: mind.ScopeGroup, Seq: 1,
+	}
+	h.Nonce[0] = 7
+
+	frame, err := mind.EncodeFrame(h, []byte{}, old, nil)
+	require.NoError(t, err)
+
+	parsed, body, err := mind.ParseHeader(frame)
+	require.NoError(t, err)
+
+	_, used, err := mind.OpenFrame(frame, &parsed, body, keys, nil)
+	require.NoError(t, err)
+	assert.True(t, used.Equal(old))
+
+	_, _, err = mind.OpenFrame(frame, &parsed, body, keys[:1], nil)
+	require.ErrorIs(t, err, mind.ErrOpen, "the current key with the same ID cannot open it")
+
+	clk.Advance(mind.PreviousKeyLifetime)
+	keys, err = r.Lookup(vectorGroup(), old.ID(), clk.Now())
+	require.NoError(t, err)
+	require.Len(t, keys, 1, "the previous key expires")
+	assert.True(t, keys[0].Equal(next))
 }
