@@ -482,36 +482,118 @@ func TestGetResetDBOnStart(t *testing.T) {
 	}
 }
 
-func TestGetAlfredBatInterface(t *testing.T) {
+func TestGetBatmanInterface(t *testing.T) {
 	tests := []struct {
-		name     string
-		setValue *string
-		want     string
+		batman *string
+		alias  *string
+		name   string
+		want   string
 	}{
-		{
-			name:     "returns configured interface",
-			setValue: strPtr("bat1"),
-			want:     "bat1",
-		},
-		{
-			name:     "returns default when empty",
-			setValue: strPtr(""),
-			want:     DefaultAlfredBatInterface,
-		},
+		{name: "returns batman.interface", batman: strPtr("bat1"), want: "bat1"},
+		{name: "batman.interface wins over the alias", batman: strPtr("bat1"), alias: strPtr("bat2"), want: "bat1"},
+		{name: "alfred.batInterface is a fallback alias", alias: strPtr("bat2"), want: "bat2"},
+		{name: "empty batman.interface falls back to the alias", batman: strPtr(""), alias: strPtr("bat2"), want: "bat2"},
+		{name: "empty values fall back to the default", batman: strPtr(""), alias: strPtr(""), want: DefaultBatmanInterface},
+		{name: "returns default when not set", want: DefaultBatmanInterface},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			if tt.batman != nil {
+				v.Set("batman.interface", *tt.batman)
+			}
+
+			if tt.alias != nil {
+				v.Set("alfred.batInterface", *tt.alias)
+			}
+
+			if got := New(v).GetBatmanInterface(); got != tt.want {
+				t.Errorf("GetBatmanInterface() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDefaultBatmanInterface_IsBat0(t *testing.T) {
+	if DefaultBatmanInterface != "bat0" {
+		t.Errorf("DefaultBatmanInterface = %q, want bat0", DefaultBatmanInterface)
+	}
+}
+
+func TestGetMindEnable(t *testing.T) {
+	tests := []struct {
+		setValue *bool
+		name     string
+		want     bool
+	}{
+		{name: "returns true when set", setValue: boolPtr(true), want: true},
+		{name: "returns false when set", setValue: boolPtr(false), want: false},
+		{name: "defaults to true", setValue: nil, want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			v := viper.New()
 			if tt.setValue != nil {
-				v.Set("alfred.batInterface", *tt.setValue)
+				v.Set("mind.enable", *tt.setValue)
 			}
 
-			cfg := New(v)
+			if got := New(v).GetMindEnable(); got != tt.want {
+				t.Errorf("GetMindEnable() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
-			got := cfg.GetAlfredBatInterface()
-			if got != tt.want {
-				t.Errorf("GetAlfredBatInterface() = %v, want %v", got, tt.want)
+func TestGetMindInterface(t *testing.T) {
+	tests := []struct {
+		setValue *string
+		name     string
+		want     string
+	}{
+		{name: "returns configured interface", setValue: strPtr("br-lan"), want: "br-lan"},
+		{name: "empty falls back to default", setValue: strPtr(""), want: "br-ahwlan"},
+		{name: "returns default when not set", setValue: nil, want: "br-ahwlan"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			if tt.setValue != nil {
+				v.Set("mind.interface", *tt.setValue)
+			}
+
+			if got := New(v).GetMindInterface(); got != tt.want {
+				t.Errorf("GetMindInterface() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetMindNodeExpiry(t *testing.T) {
+	tests := []struct {
+		setValue any
+		name     string
+		want     time.Duration
+	}{
+		{name: "returns configured duration", setValue: "30m", want: 30 * time.Minute},
+		{name: "zero disables expiry", setValue: "0", want: 0},
+		{name: "numeric zero from YAML disables expiry", setValue: 0, want: 0},
+		{name: "unparsable falls back to default", setValue: "soon", want: 24 * time.Hour},
+		{name: "negative falls back to default", setValue: "-1h", want: 24 * time.Hour},
+		{name: "returns default when not set", setValue: nil, want: 24 * time.Hour},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			if tt.setValue != nil {
+				v.Set("mind.nodeExpiry", tt.setValue)
+			}
+
+			if got := New(v).GetMindNodeExpiry(); got != tt.want {
+				t.Errorf("GetMindNodeExpiry() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1267,6 +1349,43 @@ func TestConfigOnChangeCallback(t *testing.T) {
 
 	if got := receivedConfig.GetMeshNetInterface(); got != "wlh0" {
 		t.Errorf("Callback config GetMeshNetInterface() = %v, want wlh0", got)
+	}
+}
+
+func TestTimeSyncSettings(t *testing.T) {
+	tests := []struct {
+		set                 map[string]bool
+		name                string
+		wantEnable          bool
+		wantAlwaysBroadcast bool
+	}{
+		{name: "defaults", wantEnable: DefaultTimeSyncEnable, wantAlwaysBroadcast: DefaultTimeSyncAlwaysBroadcast},
+		{name: "disabled", set: map[string]bool{"timesync.enable": false}, wantEnable: false},
+		{
+			name:                "anchor node",
+			set:                 map[string]bool{"timesync.alwaysBroadcast": true},
+			wantEnable:          true,
+			wantAlwaysBroadcast: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			for k, val := range tt.set {
+				v.Set(k, val)
+			}
+
+			cfg := New(v)
+
+			if got := cfg.GetTimeSyncEnable(); got != tt.wantEnable {
+				t.Errorf("GetTimeSyncEnable() = %v, want %v", got, tt.wantEnable)
+			}
+
+			if got := cfg.GetTimeSyncAlwaysBroadcast(); got != tt.wantAlwaysBroadcast {
+				t.Errorf("GetTimeSyncAlwaysBroadcast() = %v, want %v", got, tt.wantAlwaysBroadcast)
+			}
+		})
 	}
 }
 

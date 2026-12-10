@@ -7,6 +7,10 @@ alfred:
   # 0 keeps rows until resetDBOnStart. Default 24h.
   nodeExpiry: 24h
 batman:
+  # batman-adv soft interface read by BLOS, status, topology and the
+  # mesh-info services. Default bat0. The older alfred.batInterface key is
+  # still honoured when this one is unset.
+  interface: bat0
   # batman-adv multicast handling on bat0. multicastForceflood=true (the
   # default and the shipped state) writes bat0.multicast_mode=0, so every
   # node classic-floods every multicast frame — comms RTP stays audible
@@ -16,12 +20,28 @@ batman:
   # to nodes that announced membership. The daemon reconciles bat0's
   # multicast_mode from this value on every boot. Default true.
   multicastForceflood: true
+mind:
+  # MIND, the mesh-info service replacing ALFRED. On by default; set
+  # enable: false to fall back to ALFRED. interface is the bridge its packet socket binds (default
+  # br-ahwlan); nodeExpiry drops a peer not heard for this long from the
+  # node table (Go duration string, 0 disables, default 24h).
+  enable: true
+  interface: br-ahwlan
+  nodeExpiry: 24h
 gnss:
   enable: true
   # source selects which position provider feeds the GNSS subsystem:
   # "internal" (local gpsd receiver, default) or "external_cot" (adopt the
   # position broadcast by a connected EUD, e.g. ATAK, as Cursor-on-Target).
   source: internal
+timesync:
+  # Manage ntpd for mesh time: GPS nodes broadcast authenticated NTP to the
+  # mesh, every node follows those broadcasts and serves time to its EUDs.
+  enable: true
+  # Always broadcast, even without a GPS receiver. Without a GPS node the
+  # nodes elect a time anchor on their own; set this on one node to make it
+  # the anchor instead.
+  alwaysBroadcast: false
 blos:
   enable: false
 comms:

@@ -1,0 +1,141 @@
+package macsecgroup
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+
+	"github.com/openmanet/openmanetd/internal/espgroup"
+)
+
+// ESPRunner runs ESP group keying (espgroup.Daemon). When the Manager has
+// one, a group is carried by ESP between mesh nodes on the plain mesh
+// bridge instead of a MACsec link on a VLAN.
+type ESPRunner interface {
+	Start(ctx context.Context, cfg espgroup.Config) error
+	Stop() error
+	Stats() espgroup.Stats
+}
+
+// ESPSettings are what the Manager needs to start ESP for a group.
+type ESPSettings struct {
+	// Local returns this node's mesh address.
+	Local func() (netip.Addr, error)
+	// Peers returns the mesh nodes' addresses.
+	Peers  func(ctx context.Context) ([]netip.Addr, error)
+	Runner ESPRunner
+	// Configure fills the rest of the daemon's config (its logger).
+	Configure func(cfg *espgroup.Config)
+}
+
+// GroupID returns the 2-byte group ID ESP frames carry: the identity's ID
+// (the first two bytes of the name hash) as bytes.
+func (id Identity) GroupID() (espgroup.GroupID, error) {
+	var gid espgroup.GroupID
+
+	b, err := hex.DecodeString(id.ID)
+	if err != nil || len(b) != len(gid) {
+		return gid, fmt.Errorf("group id %q is not 4 hex characters", id.ID)
+	}
+
+	copy(gid[:], b)
+
+	return gid, nil
+}
+
+// startESP removes anything a MACsec group left on the node, then starts
+// ESP for rec. A run that is already going is left alone: groups change
+// only through stop.
+func (m *Manager) startESP(ctx context.Context, rec Record) error {
+	if m.macsecPresent(rec) {
+		if err := m.stopMACsec(ctx, rec); err != nil {
+			return fmt.Errorf("remove the MACsec group: %w", err)
+		}
+	}
+
+	if m.ESP.Runner.Stats().Running {
+		return nil
+	}
+
+	gid, err := rec.Identity().GroupID()
+	if err != nil {
+		return err
+	}
+
+	local, err := m.ESP.Local()
+	if err != nil {
+		return fmt.Errorf("mesh address: %w", err)
+	}
+
+	cfg := espgroup.Config{
+		Peers:        m.ESP.Peers,
+		Local:        local,
+		CaptureIface: m.MeshBridge(),
+		CAK:          rec.CAK,
+		Group:        gid,
+	}
+
+	if m.ESP.Configure != nil {
+		m.ESP.Configure(&cfg)
+	}
+
+	if err := m.ESP.Runner.Start(ctx, cfg); err != nil {
+		return fmt.Errorf("start ESP: %w", err)
+	}
+
+	m.started.set(m.now())
+
+	return nil
+}
+
+func (m *Manager) stopESP(ctx context.Context, rec Record) error {
+	err := m.ESP.Runner.Stop()
+
+	if m.macsecPresent(rec) {
+		err = errors.Join(err, m.stopMACsec(ctx, rec))
+	}
+
+	m.started.clear()
+
+	return err
+}
+
+// espStatus maps the daemon's counters onto the group status: secured once
+// at least one peer's SA is installed.
+func (m *Manager) espStatus(st Status) Status {
+	s := m.ESP.Runner.Stats()
+
+	st.Interface = "esp"
+	st.Bridge = m.MeshBridge()
+	st.PeerCount = s.InboundSenders
+	st.Detail = s.LastError
+
+	switch {
+	case !s.Running:
+		st.State = StateFailed
+		if st.Detail == "" {
+			st.Detail = "ESP is not running"
+		}
+	case s.InboundSenders > 0:
+		st.State = StateSecured
+	case s.Peers == 0:
+		st.State = StateNoPeers
+		st.Detail = joinDetail(st.Detail, "no mesh nodes known yet")
+	default:
+		st.State = StateNoPeers
+		st.Detail = joinDetail(st.Detail, strconv.Itoa(s.Peers)+" mesh nodes known, no group member has sent yet")
+	}
+
+	return st
+}
+
+func joinDetail(a, b string) string {
+	if a == "" {
+		return b
+	}
+
+	return a + "; " + b
+}

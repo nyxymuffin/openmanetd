@@ -27,6 +27,7 @@ const SettingsLogs = lazy(() => import('./pages/SettingsLogs.jsx'));
 const SettingsVideo = lazy(() => import('./pages/SettingsVideo.jsx'));
 const SettingsWireless = lazy(() => import('./pages/SettingsWireless.jsx'));
 const SettingsNetwork = lazy(() => import('./pages/SettingsNetwork.jsx'));
+const SettingsGroups = lazy(() => import('./pages/SettingsGroups.jsx'));
 const SettingsFirmware = lazy(() => import('./pages/SettingsFirmware.jsx'));
 const SetupWizard = lazy(() => import('./pages/SetupWizard.jsx'));
 
@@ -49,6 +50,7 @@ export default function AppRouter() {
               <Route path="video" element={<SettingsVideo />} />
               <Route path="wireless" element={<SettingsWireless />} />
               <Route path="network" element={<SettingsNetwork />} />
+              <Route path="groups" element={<SettingsGroups />} />
               <Route path="firmware" element={<SettingsFirmware />} />
               <Route path="terminal" element={<SettingsTerminal />} />
               <Route path="logs" element={<SettingsLogs />} />

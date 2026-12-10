@@ -16,7 +16,7 @@ func TestBLOSWithStatusWorker(t *testing.T) {
 	// Create a mock config
 	v := viper.New()
 	v.Set("BLOS.statusWorkerInterval", 1) // 1 second for testing
-	v.Set("alfred.batInterface", "bat0")
+	v.Set("batman.interface", "bat0")
 	cfg := config.New(v)
 
 	logger := zerolog.Nop()

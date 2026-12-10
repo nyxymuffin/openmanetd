@@ -66,5 +66,5 @@ func TestNewBLOS_meshConfigError(t *testing.T) {
 	})
 	require.ErrorIs(t, err, wantErr)
 	assert.Nil(t, b)
-	assert.Equal(t, config.NewWithoutWatch(viper.New()).GetAlfredBatInterface(), gotIface, "mesh config must be read for the configured bat interface")
+	assert.Equal(t, config.NewWithoutWatch(viper.New()).GetBatmanInterface(), gotIface, "mesh config must be read for the configured bat interface")
 }

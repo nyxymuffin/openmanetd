@@ -39,14 +39,6 @@ func gatewayFNE() *commsv1.FNEConfig {
 	}
 }
 
-func requireCode(t *testing.T, err error, code connect.Code) {
-	t.Helper()
-
-	var ce *connect.Error
-	require.ErrorAs(t, err, &ce)
-	assert.Equal(t, code, ce.Code())
-}
-
 func TestUpdateP25Config_gateway(t *testing.T) {
 	svc, mgr, dir := newP25Service(t, true)
 	ctx := context.Background()

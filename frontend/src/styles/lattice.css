@@ -191,6 +191,9 @@ html, body {
 .lat-chip.warn .dot { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
 .lat-chip.crit { color: var(--crit); border-color: rgba(255, 59, 77, 0.4); }
 .lat-chip.crit .dot { background: var(--crit); box-shadow: 0 0 6px var(--crit); }
+/* Inactive or off: no accent and no glow, which are reserved for live state. */
+.lat-chip.muted { color: var(--muted); border-color: var(--border); }
+.lat-chip.muted .dot { background: var(--dim); box-shadow: none; }
 
 /* ------------------------------------------------------------------ buttons */
 
@@ -848,6 +851,9 @@ input[type="range"].lat-slider:disabled {
 .dot-i.ok { background: var(--ok); box-shadow: 0 0 4px var(--ok); }
 .dot-i.warn { background: var(--warn); box-shadow: 0 0 4px var(--warn); }
 .dot-i.crit { background: var(--crit); box-shadow: 0 0 4px var(--crit); }
+/* Hollow, dashed dot for "present but not part of this set" (topology:
+   radios outside the node's group). */
+.dot-i.hollow { background: transparent; border: 1px dashed var(--dim); }
 
 /* ------------------------------------------------------------------ PTT */
 

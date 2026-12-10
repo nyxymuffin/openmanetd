@@ -13,12 +13,16 @@
 //   props.compact          — smaller canvas + drop segment chrome for
 //                             Dashboard's inlined mini-map
 //   props.fitSignal        — counter; change resets zoom/pan to identity
+//   props.groupView        — when true (this node is in a MACsec group),
+//                            hosts outside the group are drawn dashed and
+//                            dim and labelled "NOT IN GROUP"
 //   props.myPathsOverlay   — when true, brighten edges on the serving
 //                             node's best-route tree and dim the rest
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import { zoom, zoomIdentity } from 'd3-zoom';
 import { select } from 'd3-selection';
+import { isOutsideGroup } from '../utils/groupKey.js';
 import { buildTopologyView, formatAge, shortHostname } from './topologyGraph.js';
 
 const NODE_RADIUS = 28;
@@ -507,8 +511,9 @@ function InterfaceBadges({ interfaces, yOffset }) {
 //                     see *how* stale; ageMissing falls through)
 //   - gateway       → "GATEWAY" (anchor of a remote segment)
 //   - peer          → "" (suppressed)
-function formatHostLabel(host, isGateway) {
+function formatHostLabel(host, isGateway, outside) {
   if (host.isSelf) return 'SELF';
+  if (outside) return 'NOT IN GROUP';
   if (host.gossipStale && Number.isFinite(host.gossipAgeSeconds) && host.gossipAgeSeconds >= 0) {
     return `STALE · ${formatAge(host.gossipAgeSeconds)}`;
   }
@@ -516,14 +521,15 @@ function formatHostLabel(host, isGateway) {
   return '';
 }
 
-function HostNode({ host, pos, kind, onSelect, selectedId, compact, isGateway }) {
+function HostNode({ host, pos, kind, onSelect, selectedId, compact, isGateway, outside }) {
   if (!pos) return null;
   const isSelected = selectedId === host.id;
   const classes = ['topo-node', kind];
   if (isSelected) classes.push('selected');
   if (host.gossipStale && !host.isSelf) classes.push('stale');
+  if (outside) classes.push('outside-group');
   const radius = compact ? NODE_RADIUS - 4 : NODE_RADIUS;
-  const label = compact ? '' : formatHostLabel(host, isGateway);
+  const label = compact ? '' : formatHostLabel(host, isGateway, outside);
   return (
     <g
       className={classes.join(' ')}
@@ -637,6 +643,7 @@ const TopologyMap = React.memo(function TopologyMap({
   compact = false,
   fitSignal = 0,
   myPathsOverlay = false,
+  groupView = false,
 }) {
   const view = useMemo(() => buildTopologyView(topology), [topology]);
   const { positions, segmentBoxes, viewBox } = useMemo(
@@ -741,6 +748,7 @@ const TopologyMap = React.memo(function TopologyMap({
                 selectedId={selectedId}
                 compact={compact}
                 isGateway={isGateway}
+                outside={groupView && isOutsideGroup(host)}
               />
             );
           })}

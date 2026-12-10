@@ -389,3 +389,13 @@
   }
   .topo-node circle { transition: none; }
 }
+
+/* Radios on the shared mesh outside this node's MACsec group: dashed and
+   dim, so members stand out. Only drawn while the group runs. */
+.topo-node.outside-group circle {
+  stroke: var(--dim);
+  stroke-dasharray: 3 3;
+  fill: var(--surface);
+}
+.topo-node.outside-group text { fill: var(--dim); }
+.topo-node.outside-group .topo-host-label { fill: var(--dim); }

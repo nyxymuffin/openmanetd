@@ -209,3 +209,16 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Mesh time: two kv columns that stack on phones. */
+.gps-time-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 24px;
+}
+
+@media (max-width: 640px) {
+  .gps-time-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -76,7 +76,7 @@ func (s *StatusService) GetServiceStatus(_ context.Context, _ *emptypb.Empty) (*
 
 	numMeshInterfaces = int32(len(meshInterfaces))
 
-	meshCfg, err := s.getMeshCfg(s.Cfg.GetAlfredBatInterface())
+	meshCfg, err := s.getMeshCfg(s.Cfg.GetBatmanInterface())
 	if err != nil {
 		s.Log.Error().Err(err).Msg("Error getting mesh config")
 
@@ -90,7 +90,7 @@ func (s *StatusService) GetServiceStatus(_ context.Context, _ *emptypb.Empty) (*
 	// this node is itself the gateway in server mode).
 	var selectedGatewayMac string
 
-	if gws, gwErr := s.getMeshGateways(s.Cfg.GetAlfredBatInterface()); gwErr != nil {
+	if gws, gwErr := s.getMeshGateways(s.Cfg.GetBatmanInterface()); gwErr != nil {
 		s.Log.Debug().Err(gwErr).Msg("list mesh gateways (non-fatal)")
 	} else if best := gws.GetBest(); best != nil {
 		selectedGatewayMac = best.OrigAddress

@@ -14,6 +14,7 @@ import (
 	commsconnect "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1/commsv1connect"
 	dashboardconnect "github.com/openmanet/openmanetd/internal/api/openmanet/dashboard/v1/dashboardv1connect"
 	gnssconnect "github.com/openmanet/openmanetd/internal/api/openmanet/gnss/v1/gnssv1connect"
+	groupkeyconnect "github.com/openmanet/openmanetd/internal/api/openmanet/group_key/v1/group_keyv1connect"
 	logsconnect "github.com/openmanet/openmanetd/internal/api/openmanet/logs/v1/logsv1connect"
 	meshjoinconnect "github.com/openmanet/openmanetd/internal/api/openmanet/mesh_join/v1/mesh_joinv1connect"
 	meshtopoconnect "github.com/openmanet/openmanetd/internal/api/openmanet/mesh_topology/v1/mesh_topologyv1connect"
@@ -21,6 +22,7 @@ import (
 	services "github.com/openmanet/openmanetd/internal/api/openmanet/service/v1/servicev1connect"
 	setupconnect "github.com/openmanet/openmanetd/internal/api/openmanet/setup/v1/setupv1connect"
 	supconnect "github.com/openmanet/openmanetd/internal/api/openmanet/sysupgrade/v1/sysupgradev1connect"
+	timesyncconnect "github.com/openmanet/openmanetd/internal/api/openmanet/timesync/v1/timesyncv1connect"
 	videoconnect "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1/videov1connect"
 	wificonfigconnect "github.com/openmanet/openmanetd/internal/api/openmanet/wifi_config/v1/wifi_configv1connect"
 	"github.com/openmanet/openmanetd/internal/auth"
@@ -61,13 +63,18 @@ type APIServer struct {
 	MeshOrigProvider      batmanadv.OriginatorTopologyProvider
 	MeshVisProvider       batmanadv.VisProvider
 	MeshNeighborsProvider batmanadv.MeshNeighborsProvider
-	BatctlSnapshotter     *handlers.BatctlSnapshotter
-	SystemSnapshotter     *handlers.SystemSnapshotter
-	Logread               logs.LogProvider
-	Dmesg                 logs.LogProvider
-	SessionStore          *auth.SessionStore
-	Authenticator         auth.Authenticator
-	Sysupgrade            *sysupgrade.Manager
+	// MeshWatcher is told when the mesh pages poll (MIND's viewer); nil
+	// when MIND is off.
+	MeshWatcher       handlers.MeshWatcher
+	BatctlSnapshotter *handlers.BatctlSnapshotter
+	SystemSnapshotter *handlers.SystemSnapshotter
+	Logread           logs.LogProvider
+	Dmesg             logs.LogProvider
+	SessionStore      *auth.SessionStore
+	Authenticator     auth.Authenticator
+	Sysupgrade        *sysupgrade.Manager
+	// TimeSync is nil when mesh time sync is disabled.
+	TimeSync handlers.TimeSyncStateProvider
 	// Setup wizard dependencies. Each is constructed in
 	// internal/openmanet/openmanet.go and passed through here so the
 	// server registration block can stay declarative.
@@ -77,7 +84,10 @@ type APIServer struct {
 	SetupHostnameSetter handlers.HostnameSetter
 	SetupReloader       system.ServiceReloader
 	SetupRNG            *rand.Rand
-	AuthEnabled         bool
+	// GroupKeys manages MACsec group keys; nil leaves GroupKeyService
+	// answering CodeFailedPrecondition.
+	GroupKeys   handlers.GroupKeyManager
+	AuthEnabled bool
 }
 
 func NewAPIServer(cfg APIServer) *APIServer {
@@ -110,8 +120,9 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	wifi := handlers.EnsureCachedWireless(cfg.Wifi)
 
 	nodeSvc := &handlers.NodeService{
-		DB:  cfg.DB,
-		Log: cfg.Log,
+		DB:      cfg.DB,
+		Log:     cfg.Log,
+		Watcher: cfg.MeshWatcher,
 	}
 	api.Handle(services.NewNodeServiceHandler(nodeSvc, connect.WithInterceptors(validateInterceptor)))
 
@@ -202,6 +213,11 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		GPS: cfg.GPS,
 	}, connect.WithInterceptors(validateInterceptor)))
 
+	api.Handle(timesyncconnect.NewTimeSyncServiceHandler(&handlers.TimeSyncService{
+		Log:     cfg.Log.With().Str("service", "timesync").Logger(),
+		Manager: cfg.TimeSync,
+	}, connect.WithInterceptors(validateInterceptor)))
+
 	// SetupService runs the first-boot wizard. The middleware exempts
 	// both RPCs from auth (see auth/middleware.go isAPISkipPath); the
 	// handler enforces its own enabled/complete gate as
@@ -226,11 +242,12 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		OrigProvider:      cfg.MeshOrigProvider,
 		NeighborsProvider: cfg.MeshNeighborsProvider,
 		DeltaTracker:      cfg.MeshDeltaTracker,
-		BatInterface:      cfg.Cfg.GetAlfredBatInterface(),
+		BatInterface:      cfg.Cfg.GetBatmanInterface(),
 		StatusSvc:         statusSvc,
 		NodeSvc:           nodeSvc,
 		MeshSvc:           meshSvc,
 		InterfaceSvc:      ifaceSvc,
+		Watcher:           cfg.MeshWatcher,
 	}
 	if cfg.BatctlSnapshotter != nil {
 		meshTopoSvc.ParseBatHosts = cfg.BatctlSnapshotter.ParseBatHosts
@@ -262,6 +279,14 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		Log:          cfg.Log.With().Str("service", "mesh_join").Logger(),
 		ConfigReader: wifiSvc.ConfigReader,
 		Radios:       wifiSvc,
+	}, connect.WithInterceptors(validateInterceptor)))
+
+	// GroupKeyService creates, shares and applies MACsec group keys.
+	// ExportGroupKey returns key material, so it is session-gated like
+	// mesh join (not in isAPISkipPath).
+	api.Handle(groupkeyconnect.NewGroupKeyServiceHandler(&handlers.GroupKeyService{
+		Log:     cfg.Log.With().Str("service", "group_key").Logger(),
+		Manager: cfg.GroupKeys,
 	}, connect.WithInterceptors(validateInterceptor)))
 
 	api.Handle(logsconnect.NewLogsServiceHandler(&handlers.LogsService{
