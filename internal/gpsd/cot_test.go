@@ -1,6 +1,7 @@
 package gpsd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"strings"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreywagehoft/go-tak/pkg/cot"
+	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -109,6 +112,34 @@ func TestSendCoTToMulticast(t *testing.T) {
 	typ, uid := decodeMesh(t, packets[0])
 	assert.Equal(t, radioUnitType, typ)
 	assert.Equal(t, nodeCallsign(), uid)
+}
+
+func TestDisplayCallsign_configuredOrFallback(t *testing.T) {
+	gps := &GPSService{Log: zerolog.Nop()}
+	assert.Equal(t, "host-MANET", gps.displayCallsign("host-MANET"), "no config: hostname-based name")
+
+	gps.Config = &config.Config{}
+	assert.Equal(t, "host-MANET", gps.displayCallsign("host-MANET"), "no callsign set")
+
+	gps.Config = &config.Config{CommsCallsign: "ALPHA1"}
+	assert.Equal(t, "ALPHA1", gps.displayCallsign("host-MANET"))
+}
+
+func TestSendCoTToMulticast_callsignKeepsUID(t *testing.T) {
+	gps := &GPSService{Log: zerolog.Nop(), Config: &config.Config{CommsCallsign: "ALPHA1"}}
+	gps.position = PositionReport{Timestamp: time.Now(), Latitude: 37.7, Longitude: -122.4, Valid: true, Mode: 3}
+
+	sender := &fakeMulticastSender{}
+	gps.SendMulticast = sender.send
+	require.NoError(t, gps.sendCoTToMulticast())
+
+	packets := sender.sent()
+	require.Len(t, packets, 1)
+
+	msg, _, err := cot.ReadProtoMesh(bufio.NewReader(bytes.NewReader(packets[0])))
+	require.NoError(t, err)
+	assert.Equal(t, nodeCallsign(), msg.GetCotEvent().GetUid(), "UID stays hostname-based")
+	assert.Equal(t, "ALPHA1", msg.GetCotEvent().GetDetail().GetContact().GetCallsign())
 }
 
 func TestSendCoTToMulticast_InvalidPosition(t *testing.T) {

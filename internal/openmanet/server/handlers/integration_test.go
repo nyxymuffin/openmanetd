@@ -833,6 +833,35 @@ func TestIntegration_GetCommsConfig(t *testing.T) {
 	assert.Equal(t, commsv1.ControlSource_CONTROL_SOURCE_OPENVLM, resp.GetControlSource())
 }
 
+func TestIntegration_UpdateCommsConfig_callsignRoundTrip(t *testing.T) {
+	srv, _ := newCommsConfigTestServer(t)
+	client := commsconnect.NewCommsServiceClient(http.DefaultClient, srv.URL, connect.WithGRPCWeb())
+	ctx := context.Background()
+
+	_, err := client.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+		ControlSource: commsv1.ControlSource_CONTROL_SOURCE_WEB,
+		Callsign:      "ALPHA 1",
+	})
+	require.NoError(t, err)
+
+	// Without a callsign or a source (as the web UI and the MDM agent may send): both kept.
+	_, err = client.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{EnableComms: true})
+	require.NoError(t, err)
+
+	resp, err := client.GetCommsConfig(ctx, &emptypb.Empty{})
+	require.NoError(t, err)
+	assert.Equal(t, "ALPHA 1", resp.GetCallsign())
+	assert.Equal(t, commsv1.ControlSource_CONTROL_SOURCE_WEB, resp.GetControlSource())
+	assert.True(t, resp.GetCommsEnabled())
+
+	// The proto's limit and the handler's agree: 13 characters are refused.
+	_, err = client.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{Callsign: "ABCDEFGHIJKLM"})
+
+	var connectErr *connect.Error
+	require.ErrorAs(t, err, &connectErr)
+	assert.Equal(t, connect.CodeInvalidArgument, connectErr.Code())
+}
+
 func TestIntegration_UpdateCommsConfig_Enable(t *testing.T) {
 	srv, cfg := newCommsConfigTestServer(t)
 	client := commsconnect.NewCommsServiceClient(

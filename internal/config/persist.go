@@ -119,8 +119,14 @@ func setScalarValue(mapping *yaml.Node, key string, value string) {
 func setScalarWithTag(mapping *yaml.Node, key string, value string, tag string) {
 	for i := 0; i < len(mapping.Content)-1; i += 2 {
 		if mapping.Content[i].Value == key {
-			mapping.Content[i+1].Value = value
-			mapping.Content[i+1].Tag = tag
+			// Replace the node whole: an existing sequence, mapping or alias
+			// under this key becomes the scalar instead of keeping stale parts.
+			mapping.Content[i+1] = &yaml.Node{
+				Kind:        yaml.ScalarNode,
+				Tag:         tag,
+				Value:       value,
+				LineComment: mapping.Content[i+1].LineComment,
+			}
 
 			return
 		}
@@ -144,6 +150,16 @@ func setScalarWithTag(mapping *yaml.Node, key string, value string, tag string) 
 // in the YAML config file and refreshes the in-memory config state. It
 // preserves comments and key ordering by operating on the yaml.Node tree.
 func (c *Config) PersistCommsConfig(enable bool, controlSource string) error {
+	return c.PersistCommsSettings(enable, controlSource, "")
+}
+
+// PersistCommsSettings is PersistCommsConfig plus comms.callsign, in one write:
+// an empty callsign leaves the current one, any other must pass ValidCallsign.
+func (c *Config) PersistCommsSettings(enable bool, controlSource, callsign string) error {
+	if callsign != "" && !ValidCallsign(callsign) {
+		return fmt.Errorf("invalid callsign")
+	}
+
 	c.persistMu.Lock()
 	defer c.persistMu.Unlock()
 
@@ -164,7 +180,7 @@ func (c *Config) PersistCommsConfig(enable bool, controlSource string) error {
 		return fmt.Errorf("parsing config file: %w", err)
 	}
 
-	if err = setCommsConfig(&doc, enable, controlSource); err != nil {
+	if err = setCommsConfig(&doc, enable, controlSource, callsign); err != nil {
 		return fmt.Errorf("updating comms config: %w", err)
 	}
 
@@ -182,14 +198,19 @@ func (c *Config) PersistCommsConfig(enable bool, controlSource string) error {
 	// Update in-memory state immediately without waiting for fsnotify.
 	c.v.Set("comms.enable", enable)
 	c.v.Set("comms.controlSource", controlSource)
+
+	if callsign != "" {
+		c.v.Set("comms.callsign", callsign)
+	}
+
 	c.reload()
 
 	return nil
 }
 
 // setCommsConfig finds or creates the comms section in the YAML document and
-// sets the enable and controlSource keys.
-func setCommsConfig(doc *yaml.Node, enable bool, controlSource string) error {
+// sets the enable and controlSource keys, and callsign when not empty.
+func setCommsConfig(doc *yaml.Node, enable bool, controlSource, callsign string) error {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return fmt.Errorf("unexpected YAML structure: expected document node")
 	}
@@ -200,8 +221,16 @@ func setCommsConfig(doc *yaml.Node, enable bool, controlSource string) error {
 	}
 
 	commsMapping := findOrCreateMapping(root, "comms")
+	if commsMapping.Kind != yaml.MappingNode {
+		return fmt.Errorf("unexpected YAML structure: comms is not a mapping")
+	}
+
 	setScalarValue(commsMapping, "enable", fmt.Sprintf("%t", enable))
 	setScalarWithTag(commsMapping, "controlSource", controlSource, "!!str")
+
+	if callsign != "" {
+		setScalarWithTag(commsMapping, "callsign", callsign, "!!str")
+	}
 
 	return nil
 }

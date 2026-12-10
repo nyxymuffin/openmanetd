@@ -83,6 +83,7 @@ func TestGetCommsConfig_AllControlSources(t *testing.T) {
 		{"openvlm", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},
 		{"nanoptt", commsv1.ControlSource_CONTROL_SOURCE_NANOPTT},
 		{"web", commsv1.ControlSource_CONTROL_SOURCE_WEB},
+		{"bluealsa_xevent", commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT},
 		{"", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},        // empty defaults to openvlm
 		{"unknown", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM}, // unknown defaults to openvlm
 	}
@@ -265,6 +266,110 @@ func TestUpdateCommsConfig_DisableCallsManager(t *testing.T) {
 	assert.Equal(t, 1, mgr.getDisableCalls(), "should disable when disabling comms")
 	assert.Equal(t, 0, mgr.getEnableCalls(), "should not enable when disabling")
 	assert.False(t, mgr.IsRunning())
+}
+
+func TestUpdateCommsConfig_callsignPersistsAndIsReturned(t *testing.T) {
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: openvlm\n")
+	mgr := &fakeCommsManager{running: true}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+		EnableComms:   true,
+		ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+		Callsign:      "ALPHA 1",
+	})
+	require.NoError(t, err)
+
+	resp, err := svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
+	require.NoError(t, err)
+	assert.Equal(t, "ALPHA 1", resp.GetCallsign())
+
+	data, err := os.ReadFile(cfg.GetConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "callsign: ALPHA 1")
+
+	// Only the callsign changed, so the comms subsystem keeps running.
+	assert.Equal(t, 0, mgr.getDisableCalls())
+	assert.Equal(t, 0, mgr.getEnableCalls())
+}
+
+func TestUpdateCommsConfig_emptyCallsignKeepsCurrent(t *testing.T) {
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: false\n  controlSource: openvlm\n  callsign: BRAVO2\n")
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+
+	// The web UI saves enable and source without a callsign.
+	_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+		EnableComms:   true,
+		ControlSource: commsv1.ControlSource_CONTROL_SOURCE_WEB,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "BRAVO2", cfg.GetCommsCallsign())
+}
+
+func TestUpdateCommsConfig_badCallsignRefused(t *testing.T) {
+	for _, callsign := range []string{" ALPHA", "ALPHA\n", "AL\x00PHA", "ÄLPHA", "ABCDEFGHIJKL\n"} {
+		t.Run(fmt.Sprintf("%q", callsign), func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: false\n  controlSource: openvlm\n")
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+
+			_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+				ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+				Callsign:      callsign,
+			})
+
+			var connectErr *connect.Error
+			require.ErrorAs(t, err, &connectErr)
+			assert.Equal(t, connect.CodeInvalidArgument, connectErr.Code())
+			assert.Empty(t, cfg.GetCommsCallsign())
+		})
+	}
+}
+
+func TestUpdateCommsConfig_withoutCallsignStillRestarts(t *testing.T) {
+	// A web UI Save with nothing changed restarts comms, so it still recovers
+	// a crashed backend.
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: bluealsa_xevent\n")
+	mgr := &fakeCommsManager{running: true}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+		EnableComms:   true,
+		ControlSource: commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "bluealsa_xevent", cfg.GetCommsControlSource())
+	assert.Equal(t, 1, mgr.getDisableCalls())
+	assert.Equal(t, 1, mgr.getEnableCalls())
+}
+
+func TestUpdateCommsConfig_unspecifiedSourceKeepsCurrent(t *testing.T) {
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: roip\n")
+	mgr := &fakeCommsManager{running: true}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+		EnableComms: true,
+		Callsign:    "ALPHA1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "roip", cfg.GetCommsControlSource(), "roip has no proto value and must survive")
+	assert.Equal(t, 0, mgr.getDisableCalls(), "callsign only: comms keeps running")
+}
+
+func TestUpdateCommsConfig_retryStartsStoppedComms(t *testing.T) {
+	// Config already says enabled, but an earlier start failed: the same
+	// request again must start it.
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: openvlm\n")
+	mgr := &fakeCommsManager{}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+		EnableComms:   true,
+		ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, mgr.getEnableCalls())
+	assert.True(t, mgr.IsRunning())
 }
 
 func TestUpdateCommsConfig_NilManagerOK(t *testing.T) {

@@ -252,6 +252,7 @@ type Config struct {
 	CommsBluetoothPttBluetoothOutputDevice    string
 	DBFile                                    string
 	CommsControlSource                        string
+	CommsCallsign                             string
 	CommsProtocol                             string
 	CommsBluetoothPttBluetoothInputDevice     string
 	CommsBluetoothPttBluetoothAudioDeviceHint string
@@ -556,6 +557,8 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	} else {
 		c.CommsTrace = DefaultCommsTrace
 	}
+
+	c.CommsCallsign = NormalizeCallsign(c.v.GetString("comms.callsign"))
 
 	if val := strings.ToLower(c.v.GetString("comms.controlSource")); val != "" {
 		c.CommsControlSource = val
@@ -1178,6 +1181,46 @@ func (c *Config) GetCommsTrace() bool {
 	defer c.mu.RUnlock()
 
 	return c.CommsTrace
+}
+
+// MaxCallsignLength is the longest operator callsign, in characters.
+const MaxCallsignLength = 12
+
+// NormalizeCallsign trims surrounding space and returns "" unless the rest is
+// 1 to MaxCallsignLength printable ASCII characters. A bad value in the file
+// is ignored rather than sent out in CoT.
+func NormalizeCallsign(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !ValidCallsign(s) {
+		return ""
+	}
+
+	return s
+}
+
+// ValidCallsign reports whether s is 1 to MaxCallsignLength printable ASCII
+// characters with no surrounding space.
+func ValidCallsign(s string) bool {
+	if s == "" || len(s) > MaxCallsignLength || strings.TrimSpace(s) != s {
+		return false
+	}
+
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
+}
+
+// GetCommsCallsign returns the operator callsign (comms.callsign), or "" when
+// none is set and the hostname-based name applies.
+func (c *Config) GetCommsCallsign() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsCallsign
 }
 
 // GetCommsControlSource returns the comms control event source backend.
