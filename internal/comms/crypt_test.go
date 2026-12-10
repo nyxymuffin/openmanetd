@@ -114,13 +114,15 @@ func TestParseEncryptedTalkGroups(t *testing.T) {
 
 func TestParseEncryptedTalkGroups_rejects(t *testing.T) {
 	for name, raw := range map[string]map[string]any{
-		"talk group 0":       {"0": 1},
-		"talk group too big": {"99": 1},
-		"talk group name":    {"ops": 1},
-		"key ID 0":           {"1": 0},
-		"key ID too big":     {"1": 0x10000},
-		"key ID not number":  {"1": true},
-		"key ID bad string":  {"1": "abc"},
+		"talk group 0":        {"0": 1},
+		"talk group too big":  {"99": 1},
+		"talk group name":     {"ops": 1},
+		"talk group negative": {"-1": 1},
+		"talk group 16 bits":  {"65537": 1},
+		"key ID 0":            {"1": 0},
+		"key ID too big":      {"1": 0x10000},
+		"key ID not number":   {"1": true},
+		"key ID bad string":   {"1": "abc"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parseEncryptedTalkGroups(raw)

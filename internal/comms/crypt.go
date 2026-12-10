@@ -52,7 +52,10 @@ func parseEncryptedTalkGroups(raw map[string]any) ([]TalkGroupKey, error) {
 	channels := len(config.GetMulticastTalkGroups())
 
 	for k, v := range raw {
-		tg, err := strconv.Atoi(k)
+		// A fixed bit size, not Atoi, bounds tg for the uint32 API conversion.
+		u, err := strconv.ParseUint(k, 10, 16)
+		tg := int(u)
+
 		if err != nil || tg < 1 || tg > channels {
 			return nil, fmt.Errorf("%w: talk group %q is not 1-%d", errCryptConfig, k, channels)
 		}
