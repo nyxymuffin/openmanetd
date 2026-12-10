@@ -139,6 +139,7 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 
 	m.requester, err = NewRequester(RequesterConfig{
 		Keys: deps.Keys, Codec: codec, Rand: deps.Rand, Clock: deps.Clock, Self: deps.Self, Boot: deps.Boot,
+		Observe: m.observeBoot,
 	})
 	if err != nil {
 		return nil, err
@@ -164,11 +165,6 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 
 	handlers[TypeGatewayRequest] = m.gwResp.Handle
 
-	var observe func(Header)
-	if m.claimant != nil {
-		observe = func(h Header) { m.claimant.ObserveBoot(h.Src, h.Boot) }
-	}
-
 	m.responder, err = NewResponder(ResponderConfig{
 		Keys:     deps.Keys,
 		Seen:     m.seen,
@@ -176,7 +172,7 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 		Rand:     deps.Rand,
 		Now:      deps.Clock.Now,
 		Handlers: handlers,
-		Observe:  observe,
+		Observe:  m.observeBoot,
 		Self:     deps.Self,
 		Boot:     deps.Boot,
 	})
@@ -576,19 +572,23 @@ func (m *Manager) claimInput(ctx context.Context) (ClaimInput, error) {
 		return ClaimInput{}, err
 	}
 
+	// Past this point a failure still hands back the originators, so the
+	// rendezvous store's table stays fresh (ClaimInput.OriginatorsRead).
+	partial := ClaimInput{Originators: origs, OriginatorsRead: true}
+
 	gateway, err := m.deps.GatewayMode(ctx)
 	if err != nil {
-		return ClaimInput{}, err
+		return partial, err
 	}
 
 	configured, err := m.deps.DHCPConfigured()
 	if err != nil {
-		return ClaimInput{}, fmt.Errorf("mind: dhcpconfigured: %w", err)
+		return partial, fmt.Errorf("mind: dhcpconfigured: %w", err)
 	}
 
 	addrs, err := m.deps.Addrs(m.deps.Interface)
 	if err != nil {
-		return ClaimInput{}, err
+		return partial, err
 	}
 
 	in := ClaimInput{Originators: origs, Gateway: gateway, Configured: configured}
@@ -596,10 +596,19 @@ func (m *Manager) claimInput(ctx context.Context) (ClaimInput, error) {
 	if i := slices.IndexFunc(addrs, func(a netip.Addr) bool { return a.Unmap().Is4() }); i >= 0 {
 		in.Address = addrs[i].Unmap()
 	} else if configured {
-		return ClaimInput{}, errNoAddress
+		return partial, errNoAddress
 	}
 
 	return in, nil
+}
+
+// observeBoot hands the claimant the boot ID of a frame that matched a
+// pending request or passed the responder's checks. m.claimant is set
+// before Serve starts and never changes, so the read needs no lock.
+func (m *Manager) observeBoot(h Header) {
+	if m.claimant != nil {
+		m.claimant.ObserveBoot(h.Src, h.Boot)
+	}
 }
 
 // notify sends a rendezvous store's CLAIM_NOTICE; one for this node goes

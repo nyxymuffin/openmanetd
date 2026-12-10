@@ -795,7 +795,7 @@ func TestResponder_serveDropsWhenWorkersBusy(t *testing.T) {
 	assert.Equal(t, mind.ServeWorkers, f.Calls())
 }
 
-func TestResponder_serveObservesFramesForThisNode(t *testing.T) {
+func TestResponder_serveObservesAdmittedRequestsOnly(t *testing.T) {
 	f := newResponderFixture(t, nil, nil)
 
 	seen := make(chan mind.Header, 4) // one per frame queued below
@@ -822,7 +822,49 @@ func TestResponder_serveObservesFramesForThisNode(t *testing.T) {
 
 	startServe(t, f, tr, nil)
 
-	assert.Equal(t, mind.TypeLinkResponse, (<-seen).Type, "replies are observed")
+	// The reply and the frame for another node are handled on the read
+	// goroutine before the request reaches a worker, so they would be
+	// observed first.
 	assert.Equal(t, mind.TypeLinkRequest, (<-seen).Type, "requests are observed even with no handler")
-	assert.Empty(t, seen, "a frame for another node is not")
+	assert.Empty(t, seen, "replies (the requester's to observe) and frames for another node are not")
+}
+
+// TestResponder_observeAfterRateLimitAndOpen covers the boot-change
+// re-claim's input: a request over the rate limit, or a group frame that
+// does not open or is replayed, is never observed.
+func TestResponder_observeAfterRateLimitAndOpen(t *testing.T) {
+	gid := meshgroup.GroupID{0x12, 0x34}
+	key := mustKey(t, 1, gid)
+	f := newResponderFixture(t, key, nil)
+	obs := &fakeObserver{}
+
+	r, err := mind.NewResponder(mind.ResponderConfig{
+		Self: f.self, Keys: f.keys, Codec: f.codec, Now: f.clock.Now, Observe: obs.Observe,
+		Handlers: map[mind.MessageType]mind.HandlerFunc{mind.TypeGatewayRequest: gatewayHandler(f)},
+	})
+	require.NoError(t, err)
+
+	frame, _ := f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, key)
+	_, err = r.Handle(t.Context(), frame)
+	require.NoError(t, err)
+	assert.Len(t, obs.Headers(), 1, "an opened request is observed")
+
+	_, err = r.Handle(t.Context(), frame)
+	require.ErrorIs(t, err, mind.ErrReplay)
+
+	tampered, _ := f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, key)
+	tampered[len(tampered)-1] ^= 1
+	_, err = r.Handle(t.Context(), tampered)
+	require.Error(t, err)
+	assert.Len(t, obs.Headers(), 1, "a replay or a frame that fails to open is not")
+
+	for range mind.PerSourceRate {
+		next, _ := f.request(t, f.peer, mind.TypeGatewayRequest, &mindv1.GatewayRequest{}, key)
+		_, err = r.Handle(t.Context(), next)
+	}
+
+	// The replay and the tampered frame spent two of the window's
+	// PerSourceRate admissions, so the last two of the loop are limited.
+	require.ErrorIs(t, err, mind.ErrRateLimited)
+	assert.Len(t, obs.Headers(), mind.PerSourceRate-2, "a request over the rate limit is not")
 }

@@ -18,6 +18,7 @@ type requesterFixture struct {
 	resp  *mind.Responder
 	tr    *fakeTransport
 	clock *fakeClock
+	obs   *fakeObserver
 	self  mind.MAC
 	gw    mind.MAC
 }
@@ -30,6 +31,7 @@ func newRequesterFixture(t *testing.T, myKey, theirKey *mind.GroupKey) *requeste
 	f := &requesterFixture{
 		tr:    newFakeTransport(),
 		clock: newFakeClock(),
+		obs:   &fakeObserver{},
 		self:  mustMAC(t, "02:00:00:00:00:0a"),
 		gw:    mustMAC(t, "02:00:00:00:00:0b"),
 	}
@@ -48,6 +50,7 @@ func newRequesterFixture(t *testing.T, myKey, theirKey *mind.GroupKey) *requeste
 
 	f.req, err = mind.NewRequester(mind.RequesterConfig{
 		Keys: mine, Rand: &counterReader{n: 1}, Clock: f.clock, Self: f.self, Boot: mind.BootID{9},
+		Observe: f.obs.Observe,
 	})
 	require.NoError(t, err)
 	f.req.SetTransport(f.tr)
@@ -154,6 +157,11 @@ func TestRequester_meshRoundTrip(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "gw", body.GetHostname())
 	assert.Equal(t, f.gw, r.resp.Header.Src)
+
+	obs := f.obs.Headers()
+	require.Len(t, obs, 1, "an accepted reply is observed")
+	assert.Equal(t, f.gw, obs[0].Src)
+	assert.Equal(t, mind.BootID{7}, obs[0].Boot)
 }
 
 func TestRequester_groupRoundTrip(t *testing.T) {
@@ -287,6 +295,7 @@ func TestRequester_dropsUnmatchedReplies(t *testing.T) {
 	f.deliver(t, wrongSeq)
 
 	assert.Equal(t, uint64(5), f.req.Unmatched())
+	assert.Empty(t, f.obs.Headers(), "unmatched replies are not observed")
 
 	cancel()
 	require.ErrorIs(t, wait(t, done).err, context.Canceled)

@@ -171,3 +171,34 @@ func TestRequester_notify(t *testing.T) {
 	f.req.SetTransport(nil)
 	require.ErrorIs(t, f.req.Notify(f.gw, n), mind.ErrNoTransport)
 }
+
+// TestManager_claimInputErrorKeepsOriginators covers a configured node
+// whose mesh interface has no IPv4 yet: its claim check is skipped, but
+// its rendezvous store still learns the originators, so it answers other
+// nodes' claims rather than dropping them all.
+func TestManager_claimInputErrorKeepsOriginators(t *testing.T) {
+	hub := newFakeHub()
+	a, b := mustMAC(t, "02:00:00:00:00:0a"), mustMAC(t, "02:00:00:00:00:0b")
+
+	checks := make(chan struct{}, 1) // the latest claim check
+	deps := claimDeps(t, a, "10.41.1.1", []mind.MAC{b}, hub, checks)
+	deps.Addrs = func(string) ([]netip.Addr, error) { return nil, nil } // dhcpconfigured, no IPv4 yet
+
+	m, err := mind.New(true, deps)
+	require.NoError(t, err)
+
+	runManager(t, m)
+
+	subnet := testSubnet(t)
+	counter := uint64(0)
+
+	assert.Eventually(t, func() bool {
+		counter++
+		_, recErr := m.ClaimStore().Record(b, mind.BootID{2}, claimFor(t, subnet, mind.SpaceNode, 9, false, counter))
+
+		return recErr == nil
+	}, 5*time.Second, time.Millisecond, "B is in the store's originator table")
+
+	_, _, held := m.Claimant().HeldClaim()
+	assert.False(t, held, "the claim check itself was skipped")
+}

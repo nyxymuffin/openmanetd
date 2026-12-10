@@ -55,6 +55,11 @@ type RequesterConfig struct {
 	Rand io.Reader
 	// Clock times out tries; nil means SystemClock.
 	Clock Clock
+	// Observe, if set, sees the header of every reply Deliver accepts: one
+	// that matched a pending request and, in group scope, opened. It runs
+	// on Deliver's goroutine and must not block. The claimant uses it to
+	// notice a rendezvous node's boot ID changing.
+	Observe func(h Header)
 	// Self is this node's bat0 MAC.
 	Self MAC
 	// Boot is this node's boot ID.
@@ -66,13 +71,14 @@ type RequesterConfig struct {
 // Deliver, which the manager passes to Responder.Serve as its ReplySink.
 // It is safe for concurrent use.
 type Requester struct { //nolint:govet // fieldalignment: mu sits directly above the fields it guards (concurrency rule)
-	keys  *Keyring
-	codec *BodyCodec
-	rand  io.Reader
-	clock Clock
-	self  MAC
-	boot  BootID
-	seq   atomic.Uint32
+	keys    *Keyring
+	codec   *BodyCodec
+	rand    io.Reader
+	clock   Clock
+	observe func(h Header)
+	self    MAC
+	boot    BootID
+	seq     atomic.Uint32
 
 	unmatched atomic.Uint64
 
@@ -111,6 +117,7 @@ func NewRequester(cfg RequesterConfig) (*Requester, error) {
 		clock:   cfg.Clock,
 		self:    cfg.Self,
 		boot:    cfg.Boot,
+		observe: cfg.Observe,
 		pending: make(map[pendingKey]*waiter),
 	}
 
@@ -347,6 +354,10 @@ func (r *Requester) Deliver(h Header, frame []byte) {
 		r.unmatched.Add(1)
 
 		return
+	}
+
+	if r.observe != nil {
+		r.observe(h)
 	}
 
 	select {

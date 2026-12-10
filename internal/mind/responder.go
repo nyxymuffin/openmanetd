@@ -96,10 +96,13 @@ type ResponderConfig struct {
 	// Handlers answer requests by type. Only request types are allowed;
 	// GROUP_MISMATCH is the responder's own.
 	Handlers map[MessageType]HandlerFunc
-	// Observe, if set, sees the header of every well-formed frame addressed
-	// to this node, requests and replies alike, on the read goroutine
-	// before any other check; it must not block. The claimant uses it to
-	// notice a rendezvous node's boot ID changing.
+	// Observe, if set, sees the header of every request that passed the
+	// rate limit and, in group scope, opened and was not a replay, just
+	// before it is dispatched; it runs on a Serve worker and must not
+	// block. Replies are the requester's to observe (RequesterConfig.
+	// Observe), once matched. The claimant uses it to notice a rendezvous
+	// node's boot ID changing; observing unauthenticated, unlimited frames
+	// would let a forged header drive re-claims.
 	Observe func(h Header)
 	// Self is this node's bat0 MAC.
 	Self MAC
@@ -304,6 +307,10 @@ func (r *Responder) Handle(ctx context.Context, frame []byte) ([]byte, error) {
 		}
 	}
 
+	if r.observe != nil {
+		r.observe(h)
+	}
+
 	return r.dispatch(ctx, &h, plain, key)
 }
 
@@ -464,10 +471,6 @@ func (r *Responder) Serve(ctx context.Context, t Transport, sink ReplySink) erro
 		frame := buf[:n]
 
 		h, _, parseErr := ParseHeader(frame)
-		if parseErr == nil && r.observe != nil && h.Dst == r.self && h.Src != r.self {
-			r.observe(h)
-		}
-
 		if parseErr != nil || !h.Type.IsRequest() || h.Dst != r.self || h.Src == r.self {
 			// Cheap on the read goroutine: Handle only counts a malformed
 			// frame, drops one for another node, or rate-limits a notice.

@@ -1,8 +1,13 @@
 package mind_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +25,13 @@ type claimEnv struct {
 	clock  *fakeClock
 	net    *fakeClaimNet
 	subnet mind.Subnet
+	log    zerolog.Logger // the claimants' logger
 }
 
 func newClaimEnv(t *testing.T) *claimEnv {
 	t.Helper()
 
-	return &claimEnv{clock: newFakeClock(), net: newFakeClaimNet(), subnet: testSubnet(t)}
+	return &claimEnv{clock: newFakeClock(), net: newFakeClaimNet(), subnet: testSubnet(t), log: zerolog.Nop()}
 }
 
 // testClaimer is one node with a claimant.
@@ -67,7 +73,7 @@ func (e *claimEnv) node(t *testing.T, mac mind.MAC, in mind.ClaimInput, marked b
 		Renumber: n.ren,
 		Mark:     n.mark,
 		Clock:    e.clock,
-		Log:      zerolog.Nop(),
+		Log:      e.log,
 		Subnet:   e.subnet,
 		Self:     mac,
 		Boot:     mind.BootID{mac[5]},
@@ -294,7 +300,7 @@ func TestClaimant_joinsAndRenumbers(t *testing.T) {
 			assert.Equal(t, []slotCall{{space: tc.space, slot: want}}, a.ren.Calls())
 
 			sets, _ := a.mark.Counts()
-			assert.Equal(t, 1, sets, "the renumber hold is marked before the reboot")
+			assert.Zero(t, sets, "a join or a space switch is not a lost address: no renumber hold")
 
 			e.clock.Advance(mind.ClaimCheck)
 			a.check(t)
@@ -441,10 +447,70 @@ func TestClaimant_establishedLoserRenumbers(t *testing.T) {
 	yn.check(t)
 	assert.Equal(t, []slotCall{{space: mind.SpaceNode, slot: slot + 1}}, yn.ren.Calls())
 	assert.Empty(t, xn.ren.Calls())
+
+	sets, clears := yn.mark.Counts()
+	assert.Equal(t, 1, sets, "a yield marks the renumber hold before the reboot")
+	assert.Zero(t, clears)
+}
+
+func TestClaimant_failedYieldRenumberClearsMark(t *testing.T) {
+	e := newClaimEnv(t)
+	xn, yn, _ := establishedPair(t, e, false)
+	yn.ren.SetErr(errors.New("uci locked"))
+
+	xn.check(t)
+	yn.check(t)
+	e.clock.Advance(mind.ConfirmDelayMin)
+	require.Error(t, yn.claimant.Check(t.Context()))
+	require.Len(t, yn.ren.Calls(), 1)
+
+	sets, clears := yn.mark.Counts()
+	assert.Equal(t, 1, sets)
+	assert.Equal(t, 1, clears, "the mark does not outlive a renumber that failed")
+}
+
+// alertLog collects a claimant's log entries.
+type alertLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *alertLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.Write(p) //nolint:wrapcheck // an io.Writer passes its buffer's result through
+}
+
+// Alerts counts the error entries with alert=true.
+func (l *alertLog) Alerts(t *testing.T) int {
+	t.Helper()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	n := 0
+
+	for line := range strings.Lines(l.buf.String()) {
+		var entry struct {
+			Level string `json:"level"`
+			Alert bool   `json:"alert"`
+		}
+
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+
+		if entry.Level == "error" && entry.Alert {
+			n++
+		}
+	}
+
+	return n
 }
 
 func TestClaimant_renumberHoldRaisesAlertAndWaits(t *testing.T) {
 	e := newClaimEnv(t)
+	logs := &alertLog{}
+	e.log = zerolog.New(logs)
 	xn, yn, slot := establishedPair(t, e, true)
 
 	xn.check(t)
@@ -453,7 +519,12 @@ func TestClaimant_renumberHoldRaisesAlertAndWaits(t *testing.T) {
 	_, ySlot, yHeld := yn.claimant.HeldClaim()
 	assert.False(t, yHeld)
 	assert.Equal(t, slot, ySlot, "inside the hold the loser keeps its address")
+	assert.Equal(t, 1, logs.Alerts(t), "a loss inside the hold raises an operator alert")
 
+	asked := len(e.net.LinkRequests())
+
+	e.clock.Advance(mind.ClaimCheck)
+	yn.check(t)
 	e.clock.Advance(mind.ClaimRefresh)
 	xn.check(t)
 	yn.check(t)
@@ -461,8 +532,10 @@ func TestClaimant_renumberHoldRaisesAlertAndWaits(t *testing.T) {
 	_, ySlot, _ = yn.claimant.HeldClaim()
 	assert.Equal(t, slot, ySlot)
 	assert.Empty(t, yn.ren.Calls())
+	assert.Equal(t, 1, logs.Alerts(t), "the alert is raised once per hold, not at every check")
+	assert.Len(t, e.net.LinkRequests(), asked, "the winner is not asked again inside the hold once alerted")
 
-	e.clock.Advance(mind.RenumberHold - mind.ClaimRefresh)
+	e.clock.Advance(mind.RenumberHold - mind.ClaimRefresh - mind.ClaimCheck)
 	xn.check(t)
 	yn.check(t)
 
@@ -471,12 +544,24 @@ func TestClaimant_renumberHoldRaisesAlertAndWaits(t *testing.T) {
 
 	_, ySlot, _ = yn.claimant.HeldClaim()
 	assert.Equal(t, slot+1, ySlot, "after the hold the loser renumbers")
+	assert.Equal(t, 1, logs.Alerts(t))
+}
+
+func TestClaimant_noAlertOutsideHold(t *testing.T) {
+	e := newClaimEnv(t)
+	logs := &alertLog{}
+	e.log = zerolog.New(logs)
+	xn, yn, _ := establishedPair(t, e, false)
+
+	xn.check(t)
+	yn.check(t)
+	assert.Zero(t, logs.Alerts(t), "a first loss renumbers without an alert")
 }
 
 func TestClaimant_noYieldWithoutWinnerConfirmation(t *testing.T) {
 	e := newClaimEnv(t)
 	xn, yn, slot := establishedPair(t, e, false)
-	e.net.SetLink(xn.mac, &mindv1.LinkResponse{}) // the named winner holds nothing
+	e.net.SetLink(xn.mac, &mindv1.LinkResponse{}) // the named winner holds nothing (yet)
 
 	xn.check(t)
 	yn.check(t)
@@ -485,10 +570,63 @@ func TestClaimant_noYieldWithoutWinnerConfirmation(t *testing.T) {
 	assert.Equal(t, slot, ySlot)
 	assert.Len(t, e.net.LinkRequests(), 1)
 
+	e.clock.Advance(mind.ClaimCheck - time.Second)
+	yn.check(t)
+	assert.Len(t, e.net.LinkRequests(), 1, "the winner is asked at most once per claim check")
+
+	e.clock.Advance(time.Second)
+	yn.check(t)
+	assert.Len(t, e.net.LinkRequests(), 2, "the winner is asked again while the conflict lasts, not only on new answers")
+	assert.Empty(t, yn.ren.Calls())
+
+	_, ySlot, _ = yn.claimant.HeldClaim()
+	assert.Equal(t, slot, ySlot, "still not yielding")
+
+	// The winner finishes its first round and now reports the slot: the
+	// next check yields, well before the refresh.
+	e.net.SetLink(xn.mac, nil)
 	e.clock.Advance(mind.ClaimCheck)
 	yn.check(t)
-	assert.Len(t, e.net.LinkRequests(), 1, "the winner is asked again only on new answers")
-	assert.Empty(t, yn.ren.Calls())
+
+	_, ySlot, _ = yn.claimant.HeldClaim()
+	assert.Equal(t, slot+1, ySlot)
+}
+
+// TestClaimant_conflictRestartsConfirm covers a non-OK answer between the
+// two rounds: the renumber then needs two fresh consecutive all-OK rounds.
+func TestClaimant_conflictRestartsConfirm(t *testing.T) {
+	e := newClaimEnv(t)
+	e.rendezvous(macP1(), macA(), macP2())
+	p2 := e.rendezvous(macP2(), macA(), macP1(), macP3())
+
+	a := e.node(t, macA(), mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.9"), Originators: []mind.MAC{macP1(), macP2()}}, false)
+	want := firstChoice(t, mind.SpaceNode, macA())
+
+	a.check(t)
+	e.clock.Advance(mind.JoinSettleUp)
+	a.check(t) // first round: OK at both
+
+	// A lower joining MAC claims the slot at P2 only: the confirm round
+	// comes back OK at P1 and CONFLICT at P2.
+	_, err := p2.Record(macP3(), mind.BootID{3}, claimFor(t, e.subnet, mind.SpaceNode, want, false, 1))
+	require.NoError(t, err)
+
+	e.clock.Advance(mind.ConfirmDelayMin)
+	a.check(t)
+	assert.Empty(t, a.ren.Calls(), "a mixed confirm round does not renumber")
+
+	// The rival moves on; the refresh round is all OK, but it is only a
+	// first round again.
+	_, err = p2.Record(macP3(), mind.BootID{3}, claimFor(t, e.subnet, mind.SpaceNode, want+1, false, 2))
+	require.NoError(t, err)
+
+	e.clock.Advance(mind.ClaimRefresh)
+	a.check(t)
+	assert.Empty(t, a.ren.Calls(), "one OK round after a conflict is not enough")
+
+	e.clock.Advance(mind.ConfirmDelayMin)
+	a.check(t)
+	assert.Equal(t, []slotCall{{space: mind.SpaceNode, slot: want}}, a.ren.Calls())
 }
 
 func TestClaimant_silentRendezvousIsReplaced(t *testing.T) {
@@ -573,24 +711,32 @@ func TestClaimant_reclaimsOnBootChangeAndNotice(t *testing.T) {
 	assert.Equal(t, 2, countTo(e.net.Claims(macA()), macP1()))
 	assert.Equal(t, 1, countTo(e.net.Claims(macA()), macP2()))
 
+	a.claimant.ObserveBoot(macP1(), mind.BootID{1}) // a replayed or forged header flips it back
+	a.check(t)
+	assert.Equal(t, 2, countTo(e.net.Claims(macA()), macP1()), "boot-change re-claims are coalesced per claim check")
+
+	e.clock.Advance(mind.ClaimCheck)
+	a.check(t)
+	assert.Equal(t, 3, countTo(e.net.Claims(macA()), macP1()), "the pending boot change is acted on at the next check")
+
 	p2 := macP2()
 	other := &mindv1.ClaimNotice{Space: mindv1.SlotSpace_SLOT_SPACE_NODE, Slot: 5, WinnerMac: p2[:]}
 	a.claimant.OnNotice(macP2(), other)
 	a.check(t)
-	assert.Len(t, e.net.Claims(macA()), 3, "a notice for another slot is ignored")
+	assert.Len(t, e.net.Claims(macA()), 4, "a notice for another slot is ignored")
 
 	mine := &mindv1.ClaimNotice{Space: mindv1.SlotSpace_SLOT_SPACE_NODE, Slot: 4, WinnerMac: p2[:]}
 	a.claimant.OnNotice(macP2(), mine)
 	a.check(t)
-	assert.Len(t, e.net.Claims(macA()), 5, "a notice re-claims at both")
+	assert.Len(t, e.net.Claims(macA()), 6, "a notice re-claims at both")
 
 	a.claimant.OnNotice(macP2(), mine)
 	a.check(t)
-	assert.Len(t, e.net.Claims(macA()), 5, "notices within a claim check are coalesced")
+	assert.Len(t, e.net.Claims(macA()), 6, "notices within a claim check are coalesced")
 
 	e.clock.Advance(mind.ClaimCheck)
 	a.check(t)
-	assert.Len(t, e.net.Claims(macA()), 7, "the pending notice is acted on at the next check")
+	assert.Len(t, e.net.Claims(macA()), 8, "the pending notice is acted on at the next check")
 }
 
 func TestClaimant_provisionalWhenAlone(t *testing.T) {
@@ -666,6 +812,127 @@ func TestClaimant_inputErrorSkipsCheck(t *testing.T) {
 	a.input.err = errors.New("batctl")
 
 	require.Error(t, a.claimant.Check(t.Context()))
+}
+
+// TestClaimant_inputErrorStillRefreshesOriginators covers the rendezvous
+// role while this node's own claim input cannot be read: the store's
+// originator table still follows batctl oj.
+func TestClaimant_inputErrorStillRefreshesOriginators(t *testing.T) {
+	e := newClaimEnv(t)
+	a := e.node(t, macA(), mind.ClaimInput{Originators: []mind.MAC{macP1()}}, false)
+
+	claim := claimFor(t, e.subnet, mind.SpaceNode, 9, false, 1)
+	_, err := a.store.Record(macP2(), mind.BootID{2}, claim)
+	require.ErrorIs(t, err, mind.ErrClaimNotOriginator)
+
+	a.input.Set(mind.ClaimInput{Originators: []mind.MAC{macP1(), macP2()}, OriginatorsRead: true})
+	a.input.SetErr(errors.New("no IPv4 on br-ahwlan yet"))
+	require.Error(t, a.claimant.Check(t.Context()))
+
+	_, err = a.store.Record(macP2(), mind.BootID{2}, claim)
+	require.NoError(t, err, "P2 joined the table though the claim input failed")
+}
+
+// runClaimant runs n's claimant until the test ends.
+func runClaimant(t *testing.T, n *testClaimer) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() { n.claimant.Run(ctx) })
+
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+}
+
+// waitChecks waits until n's claimant has read its input calls times and
+// armed its next timer.
+func waitChecks(t *testing.T, e *claimEnv, n *testClaimer, calls int) {
+	t.Helper()
+
+	require.Eventually(t, func() bool { return n.input.Calls() >= calls }, 5*time.Second, time.Millisecond)
+	e.clock.BlockUntil(t, 1)
+	assert.Equal(t, calls, n.input.Calls(), "no check ran without its timer")
+}
+
+// TestClaimant_runWakeScheduling drives Run on the fake clock: a check
+// that stops early sleeps ClaimCheck however stale its deadlines are, and
+// one that planned sleeps until its next deadline.
+func TestClaimant_runWakeScheduling(t *testing.T) {
+	t.Run("input error", func(t *testing.T) {
+		e := newClaimEnv(t)
+		e.rendezvous(macP1(), macA())
+		a := e.node(t, macA(), mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.3"), Originators: []mind.MAC{macP1()}}, false)
+		a.input.SetErr(errors.New("batctl"))
+
+		runClaimant(t, a)
+		waitChecks(t, e, a, 1)
+		assert.Equal(t, []time.Duration{mind.ClaimCheck}, e.clock.Deadlines())
+
+		e.clock.Advance(mind.ClaimCheck)
+		waitChecks(t, e, a, 2)
+		assert.Equal(t, []time.Duration{mind.ClaimCheck}, e.clock.Deadlines())
+	})
+
+	t.Run("peers vanish with the confirm round overdue", func(t *testing.T) {
+		e := newClaimEnv(t)
+		e.rendezvous(macP1(), macA())
+		in := mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.3"), Originators: []mind.MAC{macP1()}}
+		a := e.node(t, macA(), in, false)
+
+		a.check(t)
+		e.clock.Advance(mind.JoinSettleUp)
+		a.check(t) // first round OK: the confirm round is due in 5 s
+
+		e.clock.Advance(mind.ConfirmDelayMax)
+
+		in.Originators = nil
+		a.input.Set(in)
+
+		runClaimant(t, a)
+		waitChecks(t, e, a, 3)
+		assert.Equal(t, []time.Duration{mind.ClaimCheck}, e.clock.Deadlines())
+		assert.Empty(t, a.ren.Calls())
+	})
+
+	t.Run("input error with the confirm round overdue", func(t *testing.T) {
+		e := newClaimEnv(t)
+		e.rendezvous(macP1(), macA())
+		a := e.node(t, macA(), mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.3"), Originators: []mind.MAC{macP1()}}, false)
+
+		a.check(t)
+		e.clock.Advance(mind.JoinSettleUp)
+		a.check(t) // first round OK: the confirm round is due in 5 s
+
+		e.clock.Advance(mind.ConfirmDelayMax)
+		a.input.SetErr(errors.New("no IPv4 on br-ahwlan yet"))
+
+		runClaimant(t, a)
+		waitChecks(t, e, a, 3)
+		assert.Equal(t, []time.Duration{mind.ClaimCheck}, e.clock.Deadlines(), "an overdue deadline the check could not act on does not spin")
+	})
+
+	t.Run("planned check sleeps to its deadline", func(t *testing.T) {
+		e := newClaimEnv(t)
+		e.rendezvous(macP1(), macA())
+		a := e.node(t, macA(), mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.3"), Originators: []mind.MAC{macP1()}}, false)
+
+		a.check(t)
+		e.clock.Advance(mind.JoinSettleUp)
+
+		runClaimant(t, a)
+		waitChecks(t, e, a, 2)
+		assert.Equal(t, []time.Duration{mind.ConfirmDelayMin}, e.clock.Deadlines(), "wakes for the confirm round")
+
+		e.clock.Advance(mind.ConfirmDelayMin)
+		waitChecks(t, e, a, 3)
+		assert.Len(t, a.ren.Calls(), 1)
+		assert.Equal(t, []time.Duration{mind.ClaimCheck}, e.clock.Deadlines(), "an applied slot sleeps a whole claim check")
+	})
 }
 
 func TestNewClaimant_validates(t *testing.T) {

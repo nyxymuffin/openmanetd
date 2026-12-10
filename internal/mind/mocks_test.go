@@ -95,6 +95,19 @@ func (c *fakeClock) Pending() int {
 	return len(c.timers)
 }
 
+// Deadlines returns how far ahead of now each armed timer fires.
+func (c *fakeClock) Deadlines() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := make([]time.Duration, 0, len(c.timers))
+	for _, t := range c.timers {
+		out = append(out, t.at.Sub(c.now))
+	}
+
+	return out
+}
+
 // BlockUntil waits until at least n timers are armed.
 func (c *fakeClock) BlockUntil(t *testing.T, n int) {
 	t.Helper()
@@ -751,9 +764,24 @@ func (s *fakeClaimSender) Link(ctx context.Context, dst mind.MAC) (*mindv1.LinkR
 
 // fakeClaimInput is a claimant's node state.
 type fakeClaimInput struct {
-	mu  sync.Mutex
-	in  mind.ClaimInput
-	err error
+	mu    sync.Mutex
+	in    mind.ClaimInput
+	err   error
+	calls int
+}
+
+func (f *fakeClaimInput) SetErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.err = err
+}
+
+func (f *fakeClaimInput) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.calls
 }
 
 func (f *fakeClaimInput) Set(in mind.ClaimInput) {
@@ -767,6 +795,7 @@ func (f *fakeClaimInput) Input(context.Context) (mind.ClaimInput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	f.calls++
 	in := f.in
 	in.Originators = append([]mind.MAC(nil), f.in.Originators...)
 
@@ -849,4 +878,24 @@ func (f *fakeRenumberMark) Counts() (sets, clears int) {
 	defer f.mu.Unlock()
 
 	return f.sets, f.clears
+}
+
+// fakeObserver records the headers handed to an Observe hook.
+type fakeObserver struct {
+	mu      sync.Mutex
+	headers []mind.Header
+}
+
+func (f *fakeObserver) Observe(h mind.Header) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.headers = append(f.headers, h)
+}
+
+func (f *fakeObserver) Headers() []mind.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]mind.Header(nil), f.headers...)
 }

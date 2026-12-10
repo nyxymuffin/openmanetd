@@ -46,6 +46,9 @@ const (
 	// applyRetry is how long the claimant waits to confirm and renumber
 	// again after the renumber itself failed.
 	applyRetry = 60 * time.Second
+	// minWake is the shortest sleep Run takes between checks, so a deadline
+	// already in the past can never make it spin.
+	minWake = time.Second
 )
 
 // ErrBadClaimAck is returned for a CLAIM_ACK about another slot than the
@@ -64,6 +67,12 @@ type ClaimInput struct {
 	Gateway bool
 	// Configured is openmanetd.config.dhcpconfigured.
 	Configured bool
+	// OriginatorsRead is set by an Input that fails after it has read
+	// Originators, so the rendezvous store's originator table is still
+	// refreshed: the table must not depend on this node's own claim
+	// inputs (gw_mode, dhcpconfigured, its address). It is ignored when
+	// Input succeeds.
+	OriginatorsRead bool
 }
 
 // ClaimSender sends the claimant's requests.
@@ -198,23 +207,26 @@ type Claimant struct { //nolint:govet // fieldalignment: mu sits directly above 
 	silent      map[MAC]struct{}
 	known       map[MAC]struct{}
 	counter     uint64
-	answerGen   uint64 // bumped by every new answer
-	linkGen     uint64 // answerGen when the winner was last asked
+	linkAt      time.Time // when the winner was last asked
+	answerGen   uint64    // bumped by every new answer
+	linkGen     uint64    // answerGen when the winner was last asked
 	hasChoice   bool
 	settledOnce bool
 	marked      bool
 	alerted     bool
+	planned     bool // the last check got as far as planning claims
 	phase       claimPhase
 
-	mu         sync.Mutex // protects the fields below
-	held       bool
-	pub        choice // the current choice, for OnNotice and HeldClaim
-	targets    map[MAC]struct{}
-	boots      map[MAC]BootID
-	reclaim    map[MAC]struct{}
-	lastNotice time.Time
-	noticed    bool
-	published  bool
+	mu          sync.Mutex // protects the fields below
+	held        bool
+	pub         choice // the current choice, for OnNotice and HeldClaim
+	targets     map[MAC]struct{}
+	boots       map[MAC]BootID
+	reclaim     map[MAC]struct{}
+	lastReclaim map[MAC]time.Time // when a boot change last re-claimed at each member
+	lastNotice  time.Time
+	noticed     bool
+	published   bool
 }
 
 // NewClaimant builds a claimant. Its join settle counts from now.
@@ -242,6 +254,8 @@ func NewClaimant(deps ClaimantDeps) (*Claimant, error) {
 		targets: make(map[MAC]struct{}),
 		boots:   make(map[MAC]BootID),
 		reclaim: make(map[MAC]struct{}),
+
+		lastReclaim: make(map[MAC]time.Time),
 	}
 
 	if deps.Mark != nil {
@@ -283,7 +297,11 @@ func (c *Claimant) HandleLink(_ context.Context, _ Request) (Reply, error) {
 
 // ObserveBoot notes the boot ID in a frame from src. When a current
 // rendezvous member's boot ID changes it has lost its records, so the
-// claimant re-claims at it at once. It never blocks.
+// claimant re-claims at it, at once but at most once per member per
+// ClaimCheck (takeSignals), so a forged header alternating two boot IDs
+// costs at most one CLAIM per member per ClaimCheck. The manager feeds it
+// only frames that passed the responder's rate limit (and opened, in
+// group scope) or matched a pending request. It never blocks.
 func (c *Claimant) ObserveBoot(src MAC, boot BootID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -348,8 +366,16 @@ func (c *Claimant) Run(ctx context.Context) {
 	}
 }
 
-// nextWake returns how long Run may sleep.
+// nextWake returns how long Run may sleep. Claim and confirm deadlines
+// count only when the last check reached plan, which is what acts on
+// them: a check that stopped early (an Input error, no peers, the join
+// settle, an applied slot) left them as they were, so the next one runs at
+// the ClaimCheck cadence. The sleep is never shorter than minWake.
 func (c *Claimant) nextWake() time.Duration {
+	if c.phase == phaseApplied || !c.planned {
+		return ClaimCheck
+	}
+
 	now := c.deps.Clock.Now()
 	d := ClaimCheck
 
@@ -361,19 +387,26 @@ func (c *Claimant) nextWake() time.Duration {
 		d = min(d, c.confirmAt.Sub(now))
 	}
 
-	return max(d, 0)
+	return max(d, minWake)
 }
 
 // Check runs one claim check: it reads the node state, picks or keeps the
 // slot, plans claims at new and refreshed rendezvous members, sends those
 // due, and acts on the answers.
 func (c *Claimant) Check(ctx context.Context) error {
+	c.planned = false
+
 	if c.phase == phaseApplied {
 		return nil
 	}
 
 	in, err := c.deps.Input(ctx)
 	if err != nil {
+		if in.OriginatorsRead {
+			c.deps.Store.SetOriginators(in.Originators)
+			c.deps.Store.Prune()
+		}
+
 		return fmt.Errorf("mind: claim input: %w", err)
 	}
 
@@ -404,8 +437,13 @@ func (c *Claimant) Check(ctx context.Context) error {
 	if len(in.Originators) == 0 {
 		// Alone: the first choice is taken provisionally and recorded
 		// locally, so a claimant that appears meets it here; it is claimed
-		// as soon as peers appear.
+		// as soon as peers appear. Answers from before the peers left are
+		// stale and a confirm round in progress starts over, so the two OK
+		// rounds a renumber needs are both taken after they return.
 		c.setHeld(false)
+		c.dropConfirm()
+		clear(c.answers)
+		clear(c.due)
 		c.recordSelf()
 
 		return nil
@@ -413,6 +451,7 @@ func (c *Claimant) Check(ctx context.Context) error {
 
 	for range maxYieldsPerCheck + 1 {
 		c.plan(in.Originators, now)
+		c.planned = true
 		c.runDue(ctx, in.Originators, now)
 
 		changed, evalErr := c.evaluate(ctx, now)
@@ -604,17 +643,36 @@ func (c *Claimant) publishTargets() {
 			delete(c.boots, m)
 		}
 	}
+
+	for m := range c.lastReclaim {
+		if _, ok := c.targets[m]; !ok {
+			delete(c.lastReclaim, m)
+		}
+	}
 }
 
 // takeSignals takes the pending boot-change re-claims and notice. A
 // notice within ClaimCheck of the last one acted on stays pending for a
-// later check, which coalesces a burst of notices into one re-claim.
+// later check, which coalesces a burst of notices into one re-claim; a
+// boot-change re-claim is coalesced the same way, per member.
 func (c *Claimant) takeSignals(now time.Time) (map[MAC]struct{}, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	reclaim := c.reclaim
-	c.reclaim = make(map[MAC]struct{})
+	reclaim := make(map[MAC]struct{}, len(c.reclaim))
+
+	for m := range c.reclaim {
+		if last, ok := c.lastReclaim[m]; ok && now.Sub(last) < ClaimCheck {
+			continue
+		}
+
+		reclaim[m] = struct{}{}
+		c.lastReclaim[m] = now
+	}
+
+	for m := range reclaim {
+		delete(c.reclaim, m)
+	}
 
 	notice := c.noticed && now.Sub(c.lastNotice) >= ClaimCheck
 	if notice {
@@ -778,8 +836,10 @@ func (c *Claimant) claimBody() *mindv1.Claim {
 // evaluate acts on the members' answers once every member has answered:
 // all OK holds the slot (and, for a slot not yet applied, starts or
 // finishes the confirm round); all CONFLICT naming one winner, confirmed
-// by the winner over LINK_REQ, yields. Mixed answers change nothing until
-// the next refresh or notice. It reports whether the choice changed.
+// by the winner over LINK_REQ, yields. Any answer other than OK drops a
+// confirm in progress, so a renumber needs two consecutive all-OK rounds;
+// mixed answers change nothing else until the next refresh or notice. It
+// reports whether the choice changed.
 func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 	members := slices.Clone(c.rv.Targets)
 	if c.rv.SelfInPair {
@@ -803,6 +863,10 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 		case !slices.Contains(winners, ans.winner):
 			winners = append(winners, ans.winner)
 		}
+	}
+
+	if len(winners) > 0 {
+		c.dropConfirm()
 	}
 
 	switch {
@@ -839,11 +903,28 @@ func (c *Claimant) acked(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// dropConfirm abandons a confirm in progress: the next all-OK round is a
+// first round again.
+func (c *Claimant) dropConfirm() {
+	if c.phase == phaseConfirmWait || c.phase == phaseConfirmRound {
+		c.phase = phaseClaiming
+		c.confirmAt = time.Time{}
+	}
+}
+
 // apply writes the slot and reboots, after both rounds came back OK.
+//
+// Only an established node's yield starts the renumber hold: a joining
+// node's renumber from the wizard's bootstrap address, a one-time move from
+// an out-of-range ALFRED address or a gateway-mode switch is not a lost
+// address. The mark is written before Renumber rather than after its UCI
+// writes, because Renumber ends by rebooting and the process may not live
+// to write it afterwards; a failed Renumber clears it again.
 func (c *Claimant) apply(ctx context.Context, now time.Time) error {
 	addr, _ := c.deps.Subnet.Address(c.cur.space, c.cur.slot) // the choice is always in range
 
-	if c.deps.Mark != nil {
+	mark := c.leaving.established && c.deps.Mark != nil
+	if mark {
 		if err := c.deps.Mark.SetRenumbered(); err != nil {
 			c.deps.Log.Warn().Err(err).Msg("mind: set renumber mark; the hold will not survive the reboot")
 		}
@@ -853,6 +934,12 @@ func (c *Claimant) apply(ctx context.Context, now time.Time) error {
 		Msg("mind: slot confirmed twice; writing address and DHCP window and rebooting")
 
 	if err := c.deps.Renumber.Renumber(ctx, c.cur.space, c.cur.slot); err != nil {
+		if mark {
+			if clearErr := c.deps.Mark.ClearRenumbered(); clearErr != nil {
+				c.deps.Log.Warn().Err(clearErr).Msg("mind: clear renumber mark after a failed renumber")
+			}
+		}
+
 		c.phase = phaseConfirmWait
 		c.confirmAt = now.Add(applyRetry)
 
@@ -868,13 +955,21 @@ func (c *Claimant) apply(ctx context.Context, now time.Time) error {
 // the winner, asked directly, reports that it holds the slot. A joining
 // node then moves to the next slot; an established node renumbers at most
 // once per RenumberHold and raises an operator alert on a loss inside it.
-// The winner is asked once per new set of answers, not at every check.
+// The winner is asked on every new set of answers, and again at most once
+// per ClaimCheck while the unanimous conflict lasts, so a winner that was
+// still in its first round, or a lost LINK_REQ, is retried within seconds
+// rather than at the next refresh. An established node inside its hold
+// that has already raised the alert asks no more until the hold ends.
 func (c *Claimant) lost(ctx context.Context, winner MAC, now time.Time) bool {
-	if c.linkGen == c.answerGen {
+	if c.cur.established && c.alerted && now.Before(c.holdUntil) {
 		return false
 	}
 
-	c.linkGen = c.answerGen
+	if c.linkGen == c.answerGen && now.Sub(c.linkAt) < ClaimCheck {
+		return false
+	}
+
+	c.linkGen, c.linkAt = c.answerGen, now
 
 	link, err := c.deps.Sender.Link(ctx, winner)
 	if err != nil || link.GetSlot() == nil ||
