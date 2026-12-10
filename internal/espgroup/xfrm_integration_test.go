@@ -380,3 +380,49 @@ func TestDaemon_endToEnd(t *testing.T) {
 	assert.Positive(t, db.Stats().RequestsSent, "the receiver asked")
 	assert.Positive(t, da.Stats().RequestsServed, "the sender answered")
 }
+
+// TestXfrm_flushAndProbe: Flush removes only what this package installs,
+// as a run that ended without Stop leaves it; Probe leaves nothing behind.
+func TestXfrm_flushAndProbe(t *testing.T) {
+	h := inNewNetns(t)
+	k := newKernel(t)
+
+	require.NoError(t, k.Probe())
+
+	lo, err := h.LinkByName("lo")
+	require.NoError(t, err)
+
+	require.NoError(t, k.InstallPolicies(append(
+		espgroup.BasePolicies(nodeA(), lo.Attrs().Index), espgroup.PeerPolicies(nodeA(), nodeB())...)))
+
+	key := make([]byte, espgroup.SAKeyLen)
+	require.NoError(t, k.AddOutbound(espgroup.SA{Src: nodeA(), Dst: nodeB(), Key: key, SPI: 0x5678}))
+	require.NoError(t, k.AddInbound(espgroup.SA{Src: nodeB(), Dst: nodeA(), Key: key, SPI: 0x1234}, 7))
+
+	// Someone else's policy and SA survive.
+	foreign := netlink.XfrmPolicy{
+		Src: &net.IPNet{IP: net.IPv4(10, 9, 0, 0).To4(), Mask: net.CIDRMask(16, 32)},
+		Dst: &net.IPNet{IP: net.IPv4(10, 8, 0, 0).To4(), Mask: net.CIDRMask(16, 32)},
+		Dir: netlink.XFRM_DIR_OUT, Priority: 500,
+	}
+	require.NoError(t, h.XfrmPolicyAdd(&foreign))
+
+	other := &netlink.XfrmState{
+		Src: net.IPv4(10, 9, 0, 1).To4(), Dst: net.IPv4(10, 8, 0, 1).To4(), Proto: netlink.XFRM_PROTO_ESP,
+		Mode: netlink.XFRM_MODE_TRANSPORT, Spi: 0x9999, Reqid: 7,
+		Aead: &netlink.XfrmStateAlgo{Name: "rfc4106(gcm(aes))", Key: key, ICVLen: 128},
+	}
+	require.NoError(t, h.XfrmStateAdd(other))
+
+	require.NoError(t, newKernel(t).Flush())
+
+	pols, err := h.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	require.Len(t, pols, 1)
+	assert.Equal(t, 500, pols[0].Priority)
+
+	states, err := h.XfrmStateList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, 0x9999, states[0].Spi)
+}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,6 +36,11 @@ const (
 	joinedCache = time.Second
 	// readTimeout lets blocking readers notice shutdown.
 	readTimeout = 500 * time.Millisecond
+	// errorBackoff spaces retries after an unexpected socket error.
+	errorBackoff = time.Second
+	// maxIgnore bounds the ignored-SPI table; past it, unknown SPIs are
+	// neither asked about nor filtered.
+	maxIgnore = 1024
 	// MaxPeers bounds the policy table.
 	MaxPeers = 1024
 	// maxTx bounds outbound SAs (peers plus multicast groups).
@@ -252,7 +258,7 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 	}
 
 	if err := r.open(ctx, procSys, cfg.CaptureIface); err != nil {
-		r.closeAll()
+		r.abort()
 
 		return nil, err
 	}
@@ -264,7 +270,7 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 
 	r.wg.Add(3)
 
-	go r.udpLoop()
+	go r.udpLoop(runCtx)
 	go r.acquireLoop(runCtx)
 	go r.tickLoop(runCtx)
 
@@ -295,6 +301,18 @@ func (r *run) open(ctx context.Context, procSys, captureIface string) error {
 		return err
 	}
 
+	// Refuse to require ESP the kernel cannot do: that would drop every
+	// packet to a peer instead of failing here.
+	if probeErr := r.kernel.Probe(); probeErr != nil {
+		return probeErr
+	}
+
+	// A run that ended without Stop left policies and SAs; stale SAs would
+	// keep ACQUIRE from firing and leave this run unable to answer.
+	if flushErr := r.kernel.Flush(); flushErr != nil {
+		return flushErr
+	}
+
 	if polErr := r.kernel.InstallPolicies(BasePolicies(r.local, r.loIndex)); polErr != nil {
 		return polErr
 	}
@@ -321,11 +339,27 @@ func (r *run) open(ctx context.Context, procSys, captureIface string) error {
 	return nil
 }
 
-func (r *run) closeAll() {
+// abort undoes a failed open: sockets, the base policies and the kernel
+// handle.
+func (r *run) abort() {
 	if r.conn != nil {
 		_ = r.conn.Close() // shutting down
 	}
 
+	r.closeReaders()
+
+	if r.kernel != nil {
+		_ = r.kernel.RemovePolicies(BasePolicies(r.local, r.loIndex)) // best effort; the next start flushes
+		r.kernel.Close()
+	}
+
+	clear(r.cak)
+	clear(r.helloKey)
+}
+
+// closeReaders closes the ACQUIRE and capture sockets. Their loops must
+// have exited: a closed fd number can be reused by another socket.
+func (r *run) closeReaders() {
 	if r.acquire != nil {
 		r.acquire.Close()
 	}
@@ -337,8 +371,9 @@ func (r *run) closeAll() {
 
 func (r *run) stop() error {
 	r.cancel()
-	r.closeAll()
+	_ = r.conn.Close() // unblocks udpLoop; the other loops time out within readTimeout
 	r.wg.Wait()
+	r.closeReaders()
 
 	r.mu.Lock()
 
@@ -377,6 +412,13 @@ func (r *run) stop() error {
 
 	r.kernel.Close()
 	clear(r.cak)
+	clear(r.helloKey)
+
+	r.mu.Lock()
+	for _, t := range r.tx {
+		clear(t.key)
+	}
+	r.mu.Unlock()
 
 	return errors.Join(errs...)
 }
@@ -476,6 +518,7 @@ func (r *run) syncPeers(ctx context.Context) {
 
 	for _, p := range added {
 		if err := r.kernel.InstallPolicies(PeerPolicies(r.local, p)); err != nil {
+			_ = r.kernel.RemovePolicies(PeerPolicies(r.local, p)) // undo a partial install; retried next sync
 			r.fail("install peer policies", err)
 
 			continue
@@ -522,6 +565,10 @@ func (r *run) dropPeer(p netip.Addr) {
 		_ = ignoreNotFound(r.kernel.DeleteSA(r.local, p, t.spi)) // best effort: the peer is gone
 	}
 
+	if t != nil {
+		clear(t.key)
+	}
+
 	for i, f := range gone {
 		r.checker.Forget(f.src, f.dst)
 		_ = ignoreNotFound(r.kernel.DeleteSA(f.src, f.dst, spis[i])) // best effort: the peer is gone
@@ -553,11 +600,14 @@ func (r *run) acquireLoop(ctx context.Context) {
 				continue // missed some ACQUIREs; the kernel re-raises them
 			}
 
-			if ctx.Err() == nil {
-				r.fail("read ACQUIRE", err)
+			if ctx.Err() != nil {
+				return
 			}
 
-			return
+			r.fail("read ACQUIRE", err)
+			pause(ctx)
+
+			continue
 		}
 
 		for _, f := range flows {
@@ -618,6 +668,18 @@ func (r *run) onAcquire(f Flow) {
 	r.mu.Unlock()
 
 	r.announce(f.Dst, spi, nonce, 0, f.Dst)
+}
+
+// pause waits errorBackoff after an unexpected read error, so a loop that
+// keeps failing neither spins nor dies.
+func pause(ctx context.Context) {
+	t := time.NewTimer(errorBackoff)
+	defer t.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
 }
 
 func jitter(d time.Duration) time.Duration {
@@ -715,6 +777,7 @@ func (r *run) installDue(now time.Time) {
 		case t == nil || t.spi != j.spi:
 		case err != nil:
 			// The next packet raises a fresh ACQUIRE with a new SPI.
+			clear(t.key)
 			delete(r.tx, j.dst)
 		default:
 			t.installed, t.busy = true, false
@@ -808,7 +871,7 @@ func (r *run) refreshDue(now time.Time) {
 
 // ---- inbound ----
 
-func (r *run) udpLoop() {
+func (r *run) udpLoop(ctx context.Context) {
 	defer r.wg.Done()
 
 	buf := make([]byte, FrameLen+1)
@@ -825,8 +888,9 @@ func (r *run) udpLoop() {
 			}
 
 			r.fail("receive", err)
+			pause(ctx)
 
-			return
+			continue
 		}
 
 		m, err := Decode(r.helloKey, r.group, buf[:n])
@@ -873,7 +937,14 @@ func (r *run) onAnnounce(m Message, from netip.Addr) {
 		_ = ignoreNotFound(r.kernel.DeleteSA(m.Src, m.Dst, m.SPI)) // a failure shows up as ErrExists below
 	}
 
-	if err := r.kernel.AddInbound(sa, m.Seq); err != nil {
+	err = r.kernel.AddInbound(sa, m.Seq)
+	if errors.Is(err, ErrExists) {
+		// Left by an earlier run or a lost delete: replace it.
+		_ = ignoreNotFound(r.kernel.DeleteSA(m.Src, m.Dst, m.SPI)) // a failure shows up in the retry
+		err = r.kernel.AddInbound(sa, m.Seq)
+	}
+
+	if err != nil {
 		r.checker.Forget(m.Src, m.Dst)
 
 		r.mu.Lock()
@@ -950,11 +1021,14 @@ func (r *run) captureLoop(ctx context.Context) {
 				continue
 			}
 
-			if ctx.Err() == nil {
-				r.fail("capture", err)
+			if ctx.Err() != nil {
+				return
 			}
 
-			return
+			r.fail("capture", err)
+			pause(ctx)
+
+			continue
 		}
 
 		if ok {
@@ -983,8 +1057,7 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 	}
 
 	if !want {
-		r.ignore[p.SPI] = now.Add(ignoreNotJoined)
-		r.filterDirt = true
+		r.ignoreLocked(p.SPI, now.Add(ignoreNotJoined))
 		r.mu.Unlock()
 
 		return
@@ -1000,16 +1073,19 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 	wait, more := askBackoff(a.try)
 	if !more {
 		delete(r.asks, k)
-		r.ignore[p.SPI] = now.Add(ignoreUnanswered)
-		r.filterDirt = true
+		r.ignoreLocked(p.SPI, now.Add(ignoreUnanswered))
 		r.mu.Unlock()
 
 		return
 	}
 
-	if len(r.asks) < maxTx {
-		r.asks[k] = ask{at: now.Add(wait), try: a.try + 1}
+	if _, known := r.asks[k]; !known && len(r.asks) >= maxTx {
+		r.mu.Unlock()
+
+		return // too many open asks: wait for some to finish
 	}
+
+	r.asks[k] = ask{at: now.Add(wait), try: a.try + 1}
 	r.mu.Unlock()
 
 	frame, err := Encode(r.helloKey, Message{
@@ -1030,6 +1106,17 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 	r.mu.Lock()
 	r.counters.RequestsSent++
 	r.mu.Unlock()
+}
+
+// ignoreLocked skips spi until the given time, unless the table is full.
+// r.mu must be held.
+func (r *run) ignoreLocked(spi uint32, until time.Time) {
+	if _, ok := r.ignore[spi]; !ok && len(r.ignore) >= maxIgnore {
+		return
+	}
+
+	r.ignore[spi] = until
+	r.filterDirt = true
 }
 
 func (r *run) joinedGroup(g netip.Addr, now time.Time) bool {
@@ -1111,9 +1198,20 @@ func (r *run) refilter(now time.Time) {
 		return
 	}
 
+	// Installed SPIs first: they carry the traffic, and the filter holds
+	// only FilterMax.
 	list := make([]uint32, 0, len(skip))
-	for spi := range skip {
+
+	r.mu.Lock()
+	for _, spi := range r.inbound {
 		list = append(list, spi)
+	}
+	r.mu.Unlock()
+
+	for spi := range skip {
+		if !slices.Contains(list, spi) {
+			list = append(list, spi)
+		}
 	}
 
 	if err := r.capture.SetFilter(list); err != nil {

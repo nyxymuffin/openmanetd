@@ -305,6 +305,97 @@ func (k *Kernel) DeleteSA(src, dst netip.Addr, spi uint32) error {
 	}
 }
 
+// Flush removes every policy and SA a previous run left: policies at this
+// package's priorities (bypass policies without templates, ESP policies
+// whose template carries ReqID) and SAs with ReqID. A run that ended
+// without Stop (crash, kill, power loss) leaves its policies in place, so
+// traffic stays fail-closed until the next run flushes and rebuilds them.
+func (k *Kernel) Flush() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	var errs []error
+
+	pols, err := k.h.XfrmPolicyList(netlink.FAMILY_V4)
+	if err != nil {
+		return fmt.Errorf("espgroup: list policies: %w", err)
+	}
+
+	for i := range pols {
+		if !ownPolicy(pols[i]) {
+			continue
+		}
+
+		if delErr := k.h.XfrmPolicyDel(&pols[i]); delErr != nil && !errors.Is(delErr, unix.ENOENT) {
+			errs = append(errs, fmt.Errorf("espgroup: flush policy: %w", delErr))
+		}
+	}
+
+	req := k.request(nl.XFRM_MSG_GETSA, unix.NLM_F_DUMP)
+	req.AddData(&nl.XfrmUsersaId{Family: nl.FAMILY_V4, Proto: unix.IPPROTO_ESP})
+
+	msgs, err := req.Execute(unix.NETLINK_XFRM, nl.XFRM_MSG_NEWSA)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("espgroup: list SAs: %w", err))...)
+	}
+
+	for _, m := range msgs {
+		if len(m) < nl.SizeofXfrmUsersaInfo {
+			continue
+		}
+
+		info := nl.DeserializeXfrmUsersaInfo(m)
+		if info.Family != nl.FAMILY_V4 || info.Id.Proto != unix.IPPROTO_ESP || info.Reqid != ReqID {
+			continue
+		}
+
+		delErr := k.h.XfrmStateDel(&netlink.XfrmState{
+			Src: net.IP(info.Saddr[:4]), Dst: net.IP(info.Id.Daddr[:4]),
+			Proto: netlink.XFRM_PROTO_ESP, Spi: int(nl.Swap32(info.Id.Spi)),
+		})
+		if delErr != nil && !errors.Is(delErr, unix.ESRCH) && !errors.Is(delErr, unix.ENOENT) {
+			errs = append(errs, fmt.Errorf("espgroup: flush SA: %w", delErr))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func ownPolicy(p netlink.XfrmPolicy) bool {
+	switch p.Priority {
+	case BypassPriority:
+		return len(p.Tmpls) == 0
+	case ESPPriority:
+		for _, t := range p.Tmpls {
+			if t.Reqid == ReqID {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// probeSPI names the throwaway SA Probe installs toward 127.0.0.2; nothing is
+// ever sent to 127.0.0.2.
+const probeSPI = 0x100
+
+// Probe installs and removes a throwaway SA with this package's cipher.
+// It fails when the kernel lacks ESP or AES-GCM support, before any
+// policy could make traffic depend on them.
+func (k *Kernel) Probe() error {
+	key := make([]byte, SAKeyLen)
+	sa := SA{Src: netip.AddrFrom4([4]byte{127, 0, 0, 1}), Dst: netip.AddrFrom4([4]byte{127, 0, 0, 2}), Key: key, SPI: probeSPI}
+
+	_ = ignoreNotFound(k.DeleteSA(sa.Src, sa.Dst, sa.SPI)) // a probe a crashed run left
+
+	if err := k.AddOutbound(sa); err != nil {
+		return fmt.Errorf("espgroup: kernel has no ESP with %s (kmod-ipsec4, kmod-crypto-gcm, kmod-crypto-seqiv): %w", aeadName, err)
+	}
+
+	return ignoreNotFound(k.DeleteSA(sa.Src, sa.Dst, sa.SPI))
+}
+
 // OutboundSeqs returns the 64-bit sequence number of every ESP SA whose
 // source is src, by SPI: what the next announce of each carries.
 func (k *Kernel) OutboundSeqs(src netip.Addr) (map[uint32]uint64, error) {
