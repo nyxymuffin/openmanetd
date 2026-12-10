@@ -76,6 +76,15 @@ const (
 	// CommsServiceUpdateLinkAlertsConfigProcedure is the fully-qualified name of the CommsService's
 	// UpdateLinkAlertsConfig RPC.
 	CommsServiceUpdateLinkAlertsConfigProcedure = "/openmanet.comms.v1.CommsService/UpdateLinkAlertsConfig"
+	// CommsServiceGetP25ConfigProcedure is the fully-qualified name of the CommsService's GetP25Config
+	// RPC.
+	CommsServiceGetP25ConfigProcedure = "/openmanet.comms.v1.CommsService/GetP25Config"
+	// CommsServiceUpdateP25ConfigProcedure is the fully-qualified name of the CommsService's
+	// UpdateP25Config RPC.
+	CommsServiceUpdateP25ConfigProcedure = "/openmanet.comms.v1.CommsService/UpdateP25Config"
+	// CommsServiceImportKeyContainerProcedure is the fully-qualified name of the CommsService's
+	// ImportKeyContainer RPC.
+	CommsServiceImportKeyContainerProcedure = "/openmanet.comms.v1.CommsService/ImportKeyContainer"
 )
 
 // CommsServiceClient is a client for the openmanet.comms.v1.CommsService service.
@@ -115,6 +124,16 @@ type CommsServiceClient interface {
 	GetLinkAlertsConfig(context.Context, *v1.GetLinkAlertsConfigRequest) (*v1.GetLinkAlertsConfigResponse, error)
 	// Applies a partial link alerts update and persists it; never restarts comms.
 	UpdateLinkAlertsConfig(context.Context, *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error)
+	// Retrieves the radio ID and DVM FNE gateway settings. Secrets are never
+	// returned, only whether they are set.
+	GetP25Config(context.Context, *v1.GetP25ConfigRequest) (*v1.GetP25ConfigResponse, error)
+	// Applies a partial radio ID / FNE gateway update, persists it and
+	// restarts comms if it is running.
+	UpdateP25Config(context.Context, *v1.UpdateP25ConfigRequest) (*v1.UpdateP25ConfigResponse, error)
+	// Unlocks a KFDtool / KFDEKC .ekc key container and replaces the node's
+	// talk group keys with its AES-256 traffic keys, then restarts comms if
+	// it is running. The container password is not stored.
+	ImportKeyContainer(context.Context, *v1.ImportKeyContainerRequest) (*v1.ImportKeyContainerResponse, error)
 }
 
 // NewCommsServiceClient constructs a client for the openmanet.comms.v1.CommsService service. By
@@ -212,6 +231,24 @@ func NewCommsServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(commsServiceMethods.ByName("UpdateLinkAlertsConfig")),
 			connect.WithClientOptions(opts...),
 		),
+		getP25Config: connect.NewClient[v1.GetP25ConfigRequest, v1.GetP25ConfigResponse](
+			httpClient,
+			baseURL+CommsServiceGetP25ConfigProcedure,
+			connect.WithSchema(commsServiceMethods.ByName("GetP25Config")),
+			connect.WithClientOptions(opts...),
+		),
+		updateP25Config: connect.NewClient[v1.UpdateP25ConfigRequest, v1.UpdateP25ConfigResponse](
+			httpClient,
+			baseURL+CommsServiceUpdateP25ConfigProcedure,
+			connect.WithSchema(commsServiceMethods.ByName("UpdateP25Config")),
+			connect.WithClientOptions(opts...),
+		),
+		importKeyContainer: connect.NewClient[v1.ImportKeyContainerRequest, v1.ImportKeyContainerResponse](
+			httpClient,
+			baseURL+CommsServiceImportKeyContainerProcedure,
+			connect.WithSchema(commsServiceMethods.ByName("ImportKeyContainer")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -231,6 +268,9 @@ type commsServiceClient struct {
 	updateAudioMixer       *connect.Client[v1.UpdateAudioMixerRequest, v1.UpdateAudioMixerResponse]
 	getLinkAlertsConfig    *connect.Client[v1.GetLinkAlertsConfigRequest, v1.GetLinkAlertsConfigResponse]
 	updateLinkAlertsConfig *connect.Client[v1.UpdateLinkAlertsConfigRequest, v1.UpdateLinkAlertsConfigResponse]
+	getP25Config           *connect.Client[v1.GetP25ConfigRequest, v1.GetP25ConfigResponse]
+	updateP25Config        *connect.Client[v1.UpdateP25ConfigRequest, v1.UpdateP25ConfigResponse]
+	importKeyContainer     *connect.Client[v1.ImportKeyContainerRequest, v1.ImportKeyContainerResponse]
 }
 
 // GetCommsConfig calls openmanet.comms.v1.CommsService.GetCommsConfig.
@@ -347,6 +387,33 @@ func (c *commsServiceClient) UpdateLinkAlertsConfig(ctx context.Context, req *v1
 	return nil, err
 }
 
+// GetP25Config calls openmanet.comms.v1.CommsService.GetP25Config.
+func (c *commsServiceClient) GetP25Config(ctx context.Context, req *v1.GetP25ConfigRequest) (*v1.GetP25ConfigResponse, error) {
+	response, err := c.getP25Config.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
+// UpdateP25Config calls openmanet.comms.v1.CommsService.UpdateP25Config.
+func (c *commsServiceClient) UpdateP25Config(ctx context.Context, req *v1.UpdateP25ConfigRequest) (*v1.UpdateP25ConfigResponse, error) {
+	response, err := c.updateP25Config.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
+// ImportKeyContainer calls openmanet.comms.v1.CommsService.ImportKeyContainer.
+func (c *commsServiceClient) ImportKeyContainer(ctx context.Context, req *v1.ImportKeyContainerRequest) (*v1.ImportKeyContainerResponse, error) {
+	response, err := c.importKeyContainer.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
 // CommsServiceHandler is an implementation of the openmanet.comms.v1.CommsService service.
 type CommsServiceHandler interface {
 	// Retrieves the current communications settings
@@ -384,6 +451,16 @@ type CommsServiceHandler interface {
 	GetLinkAlertsConfig(context.Context, *v1.GetLinkAlertsConfigRequest) (*v1.GetLinkAlertsConfigResponse, error)
 	// Applies a partial link alerts update and persists it; never restarts comms.
 	UpdateLinkAlertsConfig(context.Context, *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error)
+	// Retrieves the radio ID and DVM FNE gateway settings. Secrets are never
+	// returned, only whether they are set.
+	GetP25Config(context.Context, *v1.GetP25ConfigRequest) (*v1.GetP25ConfigResponse, error)
+	// Applies a partial radio ID / FNE gateway update, persists it and
+	// restarts comms if it is running.
+	UpdateP25Config(context.Context, *v1.UpdateP25ConfigRequest) (*v1.UpdateP25ConfigResponse, error)
+	// Unlocks a KFDtool / KFDEKC .ekc key container and replaces the node's
+	// talk group keys with its AES-256 traffic keys, then restarts comms if
+	// it is running. The container password is not stored.
+	ImportKeyContainer(context.Context, *v1.ImportKeyContainerRequest) (*v1.ImportKeyContainerResponse, error)
 }
 
 // NewCommsServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -477,6 +554,24 @@ func NewCommsServiceHandler(svc CommsServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(commsServiceMethods.ByName("UpdateLinkAlertsConfig")),
 		connect.WithHandlerOptions(opts...),
 	)
+	commsServiceGetP25ConfigHandler := connect.NewUnaryHandlerSimple(
+		CommsServiceGetP25ConfigProcedure,
+		svc.GetP25Config,
+		connect.WithSchema(commsServiceMethods.ByName("GetP25Config")),
+		connect.WithHandlerOptions(opts...),
+	)
+	commsServiceUpdateP25ConfigHandler := connect.NewUnaryHandlerSimple(
+		CommsServiceUpdateP25ConfigProcedure,
+		svc.UpdateP25Config,
+		connect.WithSchema(commsServiceMethods.ByName("UpdateP25Config")),
+		connect.WithHandlerOptions(opts...),
+	)
+	commsServiceImportKeyContainerHandler := connect.NewUnaryHandlerSimple(
+		CommsServiceImportKeyContainerProcedure,
+		svc.ImportKeyContainer,
+		connect.WithSchema(commsServiceMethods.ByName("ImportKeyContainer")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/openmanet.comms.v1.CommsService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CommsServiceGetCommsConfigProcedure:
@@ -507,6 +602,12 @@ func NewCommsServiceHandler(svc CommsServiceHandler, opts ...connect.HandlerOpti
 			commsServiceGetLinkAlertsConfigHandler.ServeHTTP(w, r)
 		case CommsServiceUpdateLinkAlertsConfigProcedure:
 			commsServiceUpdateLinkAlertsConfigHandler.ServeHTTP(w, r)
+		case CommsServiceGetP25ConfigProcedure:
+			commsServiceGetP25ConfigHandler.ServeHTTP(w, r)
+		case CommsServiceUpdateP25ConfigProcedure:
+			commsServiceUpdateP25ConfigHandler.ServeHTTP(w, r)
+		case CommsServiceImportKeyContainerProcedure:
+			commsServiceImportKeyContainerHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -570,4 +671,16 @@ func (UnimplementedCommsServiceHandler) GetLinkAlertsConfig(context.Context, *v1
 
 func (UnimplementedCommsServiceHandler) UpdateLinkAlertsConfig(context.Context, *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.UpdateLinkAlertsConfig is not implemented"))
+}
+
+func (UnimplementedCommsServiceHandler) GetP25Config(context.Context, *v1.GetP25ConfigRequest) (*v1.GetP25ConfigResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.GetP25Config is not implemented"))
+}
+
+func (UnimplementedCommsServiceHandler) UpdateP25Config(context.Context, *v1.UpdateP25ConfigRequest) (*v1.UpdateP25ConfigResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.UpdateP25Config is not implemented"))
+}
+
+func (UnimplementedCommsServiceHandler) ImportKeyContainer(context.Context, *v1.ImportKeyContainerRequest) (*v1.ImportKeyContainerResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.ImportKeyContainer is not implemented"))
 }

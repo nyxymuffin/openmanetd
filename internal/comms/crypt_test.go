@@ -312,3 +312,25 @@ func TestSealTxFrame_rejectsWrongLength(t *testing.T) {
 
 	assert.Empty(t, sess.Payloads, "a frame that cannot be encrypted is never sent clear")
 }
+
+func TestBuildPortCrypt_ekc(t *testing.T) {
+	vector, err := os.ReadFile("ekc/testdata/kfdtool.ekc") // AES-256 key 0x1234, password below
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "keys.EKC")
+	require.NoError(t, os.WriteFile(keyFile, vector, 0o600)) //nolint:gosec // G703: a t.TempDir path
+
+	pc := &PortChannel{cfg: McastPortConfig{Port: tgPort(t, 2)}}
+	cfg := &CommsConfig{Log: zerolog.Nop(), KeyFile: keyFile, EncryptedTalkGroups: map[string]any{"2": 0x1234}}
+
+	assert.ErrorIs(t, cfg.buildPortCrypt([]*PortChannel{pc}), errCryptConfig, "no password file")
+
+	require.NoError(t, os.WriteFile(keyFile+EKCPasswordSuffix, []byte("wrong\n"), 0o600))
+	assert.ErrorIs(t, cfg.buildPortCrypt([]*PortChannel{pc}), errCryptConfig, "wrong password")
+
+	require.NoError(t, os.WriteFile(keyFile+EKCPasswordSuffix, []byte("correct horse battery\n"), 0o600))
+	require.NoError(t, cfg.buildPortCrypt([]*PortChannel{pc}))
+	require.NotNil(t, pc.crypt)
+	assert.Equal(t, uint16(0x1234), pc.crypt.kid)
+}

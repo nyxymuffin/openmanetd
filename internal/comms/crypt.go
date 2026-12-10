@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/comms/ekc"
 	"github.com/openmanet/openmanetd/internal/comms/p25crypt"
 	"github.com/openmanet/openmanetd/internal/config"
 )
@@ -125,25 +127,68 @@ func readKeyFile(r io.Reader) (map[uint16][]byte, error) {
 	return keys, nil
 }
 
-// loadKeys reads the key file, warning when other users can read it.
+// EKCPasswordSuffix names the file holding a .ekc key file's password:
+// keys.ekc's password is in keys.ekc.pass.
+const EKCPasswordSuffix = ".pass"
+
+// IsEKC reports whether path is a .ekc key container.
+func IsEKC(path string) bool { return strings.EqualFold(filepath.Ext(path), ".ekc") }
+
+// loadKeys reads the key file, a plain key file or a .ekc container, warning
+// when other users can read it.
 func (cfg *CommsConfig) loadKeys() (map[uint16][]byte, error) {
-	f, err := os.Open(cfg.KeyFile)
+	f, err := cfg.openSecret(cfg.KeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("%w: key file: %w", errCryptConfig, err)
 	}
 	defer func() { _ = f.Close() }()
 
-	if st, statErr := f.Stat(); statErr == nil && st.Mode().Perm()&0o077 != 0 {
-		cfg.Log.Warn().Str("file", cfg.KeyFile).Str("mode", st.Mode().Perm().String()).
-			Msg("comms: key file is readable by other users; chmod 600 it")
+	if !IsEKC(cfg.KeyFile) {
+		keys, readErr := readKeyFile(f)
+		if readErr != nil {
+			return nil, fmt.Errorf("%w: key file %s: %w", errCryptConfig, cfg.KeyFile, readErr)
+		}
+
+		return keys, nil
 	}
 
-	keys, err := readKeyFile(f)
+	pw, err := cfg.openSecret(cfg.KeyFile + EKCPasswordSuffix)
+	if err != nil {
+		return nil, fmt.Errorf("%w: key container password: %w", errCryptConfig, err)
+	}
+
+	password, err := io.ReadAll(io.LimitReader(pw, 4096))
+	_ = pw.Close() // read-only
+
+	if err != nil {
+		return nil, fmt.Errorf("%w: key container password: %w", errCryptConfig, err)
+	}
+
+	c, err := ekc.Read(f, strings.TrimRight(string(password), "\r\n"))
 	if err != nil {
 		return nil, fmt.Errorf("%w: key file %s: %w", errCryptConfig, cfg.KeyFile, err)
 	}
 
-	return keys, nil
+	cfg.Log.Info().Int("keys", len(c.Keys)).Int("skipped", c.Skipped).
+		Msg("comms: key container unlocked")
+
+	return c.Keys, nil
+}
+
+// openSecret opens a key or password file, warning when other users can
+// read it.
+func (cfg *CommsConfig) openSecret(path string) (*os.File, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: operator-configured path
+	if err != nil {
+		return nil, err //nolint:wrapcheck // wrapped by the caller
+	}
+
+	if st, statErr := f.Stat(); statErr == nil && st.Mode().Perm()&0o077 != 0 {
+		cfg.Log.Warn().Str("file", path).Str("mode", st.Mode().Perm().String()).
+			Msg("comms: key file is readable by other users; chmod 600 it")
+	}
+
+	return f, nil
 }
 
 // buildPortCrypt gives every port of an encrypted talk group its ciphers.

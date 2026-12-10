@@ -1,9 +1,11 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -531,6 +533,113 @@ func setGNSSConfig(doc *yaml.Node, enable, sendAsNMEA, sendAsCoT bool, cotUID, s
 	setScalarValue(sendMapping, "sendAsNMEA", strconv.FormatBool(sendAsNMEA))
 	setScalarValue(sendMapping, "sendAsCoT", strconv.FormatBool(sendAsCoT))
 	setScalarWithTag(sendMapping, "cotUID", cotUID, "!!str")
+
+	return nil
+}
+
+// PersistCommsP25 updates comms.radioId and the comms.fne settings (all but
+// secretFile) in the YAML config file and refreshes the in-memory state.
+// A nil argument leaves that part unchanged.
+func (c *Config) PersistCommsP25(radioID *int, fne *CommsFNE) error {
+	return c.persistYAML(func(root *yaml.Node) {
+		comms := findOrCreateMapping(root, "comms")
+
+		if radioID != nil {
+			setScalarWithTag(comms, "radioId", strconv.Itoa(*radioID), "!!int")
+		}
+
+		if fne == nil {
+			return
+		}
+
+		m := findOrCreateMapping(comms, "fne")
+		setScalarWithTag(m, "enable", strconv.FormatBool(fne.Enable), "!!bool")
+		setScalarWithTag(m, "address", fne.Address, "!!str")
+		setScalarWithTag(m, "peerId", strconv.Itoa(fne.PeerID), "!!int")
+		setScalarWithTag(m, "identity", fne.Identity, "!!str")
+
+		tgs := findOrCreateMapping(m, "talkGroups")
+		tgs.Kind, tgs.Tag, tgs.Value, tgs.Content = yaml.MappingNode, "!!map", "", nil
+
+		keys := make([]string, 0, len(fne.TalkGroups))
+		for k := range fne.TalkGroups {
+			keys = append(keys, k)
+		}
+
+		slices.SortFunc(keys, func(a, b string) int { // numeric order: "2" before "10"
+			return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
+		})
+
+		for _, k := range keys {
+			tgs.Content = append(tgs.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: k},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(fne.TalkGroups[k])})
+		}
+	}, func() {
+		if radioID != nil {
+			c.v.Set("comms.radioId", *radioID)
+		}
+
+		if fne != nil {
+			c.v.Set("comms.fne.enable", fne.Enable)
+			c.v.Set("comms.fne.address", fne.Address)
+			c.v.Set("comms.fne.peerId", fne.PeerID)
+			c.v.Set("comms.fne.identity", fne.Identity)
+			c.v.Set("comms.fne.talkGroups", fne.TalkGroups)
+		}
+	})
+}
+
+// PersistCommsKeyFile sets comms.encryption.keyFile.
+func (c *Config) PersistCommsKeyFile(path string) error {
+	return c.persistYAML(func(root *yaml.Node) {
+		enc := findOrCreateMapping(findOrCreateMapping(root, "comms"), "encryption")
+		setScalarWithTag(enc, "keyFile", path, "!!str")
+	}, func() {
+		c.v.Set("comms.encryption.keyFile", path)
+	})
+}
+
+// persistYAML edits the config file's node tree with edit (preserving
+// comments and ordering), writes it, then applies the same change in memory
+// with set and reloads.
+func (c *Config) persistYAML(edit func(root *yaml.Node), set func()) error {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	filePath := c.v.ConfigFileUsed()
+	if filePath == "" {
+		return errors.New("no config file path configured")
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	var doc yaml.Node
+	if err = yaml.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("parsing config file: %w", err)
+	}
+
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return errors.New("unexpected YAML structure: expected a mapping document")
+	}
+
+	edit(doc.Content[0])
+
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshaling config: %w", err)
+	}
+
+	//nolint:gosec // config file permissions match the original file
+	if err = os.WriteFile(filePath, out, 0644); err != nil {
+		return fmt.Errorf("writing config file: %w", err)
+	}
+
+	set()
+	c.reload()
 
 	return nil
 }

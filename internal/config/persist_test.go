@@ -789,3 +789,48 @@ auth:
 	assert.Contains(t, content, "setup:")
 	assert.Contains(t, content, "auth:")
 }
+
+func TestPersistCommsP25(t *testing.T) {
+	c := setupTestConfigFromYAML(t, `# keep me
+comms:
+  enable: true
+  fne:
+    secretFile: /x/fne # stays
+    talkGroups:
+      9: 1
+`)
+	rid := 1234
+	fne := CommsFNE{
+		Enable: true, Address: "fne.example:62031", PeerID: 9000, Identity: "GW",
+		TalkGroups: map[string]any{"2": 31338, "1": 31337, "10": 5},
+	}
+	require.NoError(t, c.PersistCommsP25(&rid, &fne))
+	require.NoError(t, c.PersistCommsKeyFile("/etc/openmanetd/keys"))
+
+	raw, err := os.ReadFile(c.v.ConfigFileUsed())
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "# keep me")
+	assert.Contains(t, string(raw), "talkGroups:\n            1: 31337\n            2: 31338\n            10: 5\n", "the old map is replaced, keys sorted")
+	assert.NotContains(t, string(raw), "9: 1")
+
+	v := viper.New()
+	v.SetConfigFile(c.v.ConfigFileUsed())
+	require.NoError(t, v.ReadInConfig())
+
+	for _, cfg := range []*Config{c, NewWithoutWatch(v)} {
+		assert.Equal(t, 1234, cfg.GetCommsRadioID())
+		assert.Equal(t, "/etc/openmanetd/keys", cfg.GetCommsKeyFile())
+
+		got := cfg.GetCommsFNE()
+		assert.True(t, got.Enable)
+		assert.Equal(t, "fne.example:62031", got.Address)
+		assert.Equal(t, 9000, got.PeerID)
+		assert.Equal(t, "GW", got.Identity)
+		assert.Equal(t, "/x/fne", got.SecretFile)
+		assert.Len(t, got.TalkGroups, 3)
+		assert.EqualValues(t, 31337, got.TalkGroups["1"])
+	}
+
+	require.NoError(t, c.PersistCommsP25(nil, nil), "nothing to change")
+	assert.Equal(t, 1234, c.GetCommsRadioID())
+}

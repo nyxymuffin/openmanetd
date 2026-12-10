@@ -25,7 +25,7 @@ var File_openmanet_comms_v1_comms_service_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_comms_service_proto_rawDesc = "" +
 	"\n" +
-	"&openmanet/comms/v1/comms_service.proto\x12\x12openmanet.comms.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1eopenmanet/comms/v1/comms.proto\x1a\x1fopenmanet/comms/v1/config.proto\x1a\x1fopenmanet/comms/v1/status.proto\x1a\"openmanet/comms/v1/talkgroup.proto2\xd4\v\n" +
+	"&openmanet/comms/v1/comms_service.proto\x12\x12openmanet.comms.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1eopenmanet/comms/v1/comms.proto\x1a\x1fopenmanet/comms/v1/config.proto\x1a\x1fopenmanet/comms/v1/status.proto\x1a\"openmanet/comms/v1/talkgroup.proto2\x98\x0e\n" +
 	"\fCommsService\x12T\n" +
 	"\x0eGetCommsConfig\x12\x16.google.protobuf.Empty\x1a*.openmanet.comms.v1.GetCommsConfigResponse\x12p\n" +
 	"\x11UpdateCommsConfig\x12,.openmanet.comms.v1.UpdateCommsConfigRequest\x1a-.openmanet.comms.v1.UpdateCommsConfigResponse\x12T\n" +
@@ -40,7 +40,10 @@ const file_openmanet_comms_v1_comms_service_proto_rawDesc = "" +
 	"\rGetAudioMixer\x12\x16.google.protobuf.Empty\x1a).openmanet.comms.v1.GetAudioMixerResponse\x12m\n" +
 	"\x10UpdateAudioMixer\x12+.openmanet.comms.v1.UpdateAudioMixerRequest\x1a,.openmanet.comms.v1.UpdateAudioMixerResponse\x12v\n" +
 	"\x13GetLinkAlertsConfig\x12..openmanet.comms.v1.GetLinkAlertsConfigRequest\x1a/.openmanet.comms.v1.GetLinkAlertsConfigResponse\x12\x7f\n" +
-	"\x16UpdateLinkAlertsConfig\x121.openmanet.comms.v1.UpdateLinkAlertsConfigRequest\x1a2.openmanet.comms.v1.UpdateLinkAlertsConfigResponseB\xde\x01\n" +
+	"\x16UpdateLinkAlertsConfig\x121.openmanet.comms.v1.UpdateLinkAlertsConfigRequest\x1a2.openmanet.comms.v1.UpdateLinkAlertsConfigResponse\x12a\n" +
+	"\fGetP25Config\x12'.openmanet.comms.v1.GetP25ConfigRequest\x1a(.openmanet.comms.v1.GetP25ConfigResponse\x12j\n" +
+	"\x0fUpdateP25Config\x12*.openmanet.comms.v1.UpdateP25ConfigRequest\x1a+.openmanet.comms.v1.UpdateP25ConfigResponse\x12s\n" +
+	"\x12ImportKeyContainer\x12-.openmanet.comms.v1.ImportKeyContainerRequest\x1a..openmanet.comms.v1.ImportKeyContainerResponseB\xde\x01\n" +
 	"\x16com.openmanet.comms.v1B\x11CommsServiceProtoP\x01ZGgithub.com/openmanet/openmanetd/internal/api/openmanet/comms/v1;commsv1\xa2\x02\x03OCX\xaa\x02\x12Openmanet.Comms.V1\xca\x02\x12Openmanet\\Comms\\V1\xe2\x02\x1eOpenmanet\\Comms\\V1\\GPBMetadata\xea\x02\x14Openmanet::Comms::V1b\x06proto3"
 
 var file_openmanet_comms_v1_comms_service_proto_goTypes = []any{
@@ -55,20 +58,26 @@ var file_openmanet_comms_v1_comms_service_proto_goTypes = []any{
 	(*UpdateAudioMixerRequest)(nil),        // 8: openmanet.comms.v1.UpdateAudioMixerRequest
 	(*GetLinkAlertsConfigRequest)(nil),     // 9: openmanet.comms.v1.GetLinkAlertsConfigRequest
 	(*UpdateLinkAlertsConfigRequest)(nil),  // 10: openmanet.comms.v1.UpdateLinkAlertsConfigRequest
-	(*GetCommsConfigResponse)(nil),         // 11: openmanet.comms.v1.GetCommsConfigResponse
-	(*UpdateCommsConfigResponse)(nil),      // 12: openmanet.comms.v1.UpdateCommsConfigResponse
-	(*GetCommsStatusResponse)(nil),         // 13: openmanet.comms.v1.GetCommsStatusResponse
-	(*SetSendTalkGroupResponse)(nil),       // 14: openmanet.comms.v1.SetSendTalkGroupResponse
-	(*SetReceiveTalkGroupResponse)(nil),    // 15: openmanet.comms.v1.SetReceiveTalkGroupResponse
-	(*SelectTalkGroupResponse)(nil),        // 16: openmanet.comms.v1.SelectTalkGroupResponse
-	(*StreamTalkGroupEventsResponse)(nil),  // 17: openmanet.comms.v1.StreamTalkGroupEventsResponse
-	(*SendPTTEventResponse)(nil),           // 18: openmanet.comms.v1.SendPTTEventResponse
-	(*StreamAudioTxResponse)(nil),          // 19: openmanet.comms.v1.StreamAudioTxResponse
-	(*StreamAudioRxResponse)(nil),          // 20: openmanet.comms.v1.StreamAudioRxResponse
-	(*GetAudioMixerResponse)(nil),          // 21: openmanet.comms.v1.GetAudioMixerResponse
-	(*UpdateAudioMixerResponse)(nil),       // 22: openmanet.comms.v1.UpdateAudioMixerResponse
-	(*GetLinkAlertsConfigResponse)(nil),    // 23: openmanet.comms.v1.GetLinkAlertsConfigResponse
-	(*UpdateLinkAlertsConfigResponse)(nil), // 24: openmanet.comms.v1.UpdateLinkAlertsConfigResponse
+	(*GetP25ConfigRequest)(nil),            // 11: openmanet.comms.v1.GetP25ConfigRequest
+	(*UpdateP25ConfigRequest)(nil),         // 12: openmanet.comms.v1.UpdateP25ConfigRequest
+	(*ImportKeyContainerRequest)(nil),      // 13: openmanet.comms.v1.ImportKeyContainerRequest
+	(*GetCommsConfigResponse)(nil),         // 14: openmanet.comms.v1.GetCommsConfigResponse
+	(*UpdateCommsConfigResponse)(nil),      // 15: openmanet.comms.v1.UpdateCommsConfigResponse
+	(*GetCommsStatusResponse)(nil),         // 16: openmanet.comms.v1.GetCommsStatusResponse
+	(*SetSendTalkGroupResponse)(nil),       // 17: openmanet.comms.v1.SetSendTalkGroupResponse
+	(*SetReceiveTalkGroupResponse)(nil),    // 18: openmanet.comms.v1.SetReceiveTalkGroupResponse
+	(*SelectTalkGroupResponse)(nil),        // 19: openmanet.comms.v1.SelectTalkGroupResponse
+	(*StreamTalkGroupEventsResponse)(nil),  // 20: openmanet.comms.v1.StreamTalkGroupEventsResponse
+	(*SendPTTEventResponse)(nil),           // 21: openmanet.comms.v1.SendPTTEventResponse
+	(*StreamAudioTxResponse)(nil),          // 22: openmanet.comms.v1.StreamAudioTxResponse
+	(*StreamAudioRxResponse)(nil),          // 23: openmanet.comms.v1.StreamAudioRxResponse
+	(*GetAudioMixerResponse)(nil),          // 24: openmanet.comms.v1.GetAudioMixerResponse
+	(*UpdateAudioMixerResponse)(nil),       // 25: openmanet.comms.v1.UpdateAudioMixerResponse
+	(*GetLinkAlertsConfigResponse)(nil),    // 26: openmanet.comms.v1.GetLinkAlertsConfigResponse
+	(*UpdateLinkAlertsConfigResponse)(nil), // 27: openmanet.comms.v1.UpdateLinkAlertsConfigResponse
+	(*GetP25ConfigResponse)(nil),           // 28: openmanet.comms.v1.GetP25ConfigResponse
+	(*UpdateP25ConfigResponse)(nil),        // 29: openmanet.comms.v1.UpdateP25ConfigResponse
+	(*ImportKeyContainerResponse)(nil),     // 30: openmanet.comms.v1.ImportKeyContainerResponse
 }
 var file_openmanet_comms_v1_comms_service_proto_depIdxs = []int32{
 	0,  // 0: openmanet.comms.v1.CommsService.GetCommsConfig:input_type -> google.protobuf.Empty
@@ -85,22 +94,28 @@ var file_openmanet_comms_v1_comms_service_proto_depIdxs = []int32{
 	8,  // 11: openmanet.comms.v1.CommsService.UpdateAudioMixer:input_type -> openmanet.comms.v1.UpdateAudioMixerRequest
 	9,  // 12: openmanet.comms.v1.CommsService.GetLinkAlertsConfig:input_type -> openmanet.comms.v1.GetLinkAlertsConfigRequest
 	10, // 13: openmanet.comms.v1.CommsService.UpdateLinkAlertsConfig:input_type -> openmanet.comms.v1.UpdateLinkAlertsConfigRequest
-	11, // 14: openmanet.comms.v1.CommsService.GetCommsConfig:output_type -> openmanet.comms.v1.GetCommsConfigResponse
-	12, // 15: openmanet.comms.v1.CommsService.UpdateCommsConfig:output_type -> openmanet.comms.v1.UpdateCommsConfigResponse
-	13, // 16: openmanet.comms.v1.CommsService.GetCommsStatus:output_type -> openmanet.comms.v1.GetCommsStatusResponse
-	14, // 17: openmanet.comms.v1.CommsService.SetSendTalkGroup:output_type -> openmanet.comms.v1.SetSendTalkGroupResponse
-	15, // 18: openmanet.comms.v1.CommsService.SetReceiveTalkGroup:output_type -> openmanet.comms.v1.SetReceiveTalkGroupResponse
-	16, // 19: openmanet.comms.v1.CommsService.SelectTalkGroup:output_type -> openmanet.comms.v1.SelectTalkGroupResponse
-	17, // 20: openmanet.comms.v1.CommsService.StreamTalkGroupEvents:output_type -> openmanet.comms.v1.StreamTalkGroupEventsResponse
-	18, // 21: openmanet.comms.v1.CommsService.SendPTTEvent:output_type -> openmanet.comms.v1.SendPTTEventResponse
-	19, // 22: openmanet.comms.v1.CommsService.StreamAudioTx:output_type -> openmanet.comms.v1.StreamAudioTxResponse
-	20, // 23: openmanet.comms.v1.CommsService.StreamAudioRx:output_type -> openmanet.comms.v1.StreamAudioRxResponse
-	21, // 24: openmanet.comms.v1.CommsService.GetAudioMixer:output_type -> openmanet.comms.v1.GetAudioMixerResponse
-	22, // 25: openmanet.comms.v1.CommsService.UpdateAudioMixer:output_type -> openmanet.comms.v1.UpdateAudioMixerResponse
-	23, // 26: openmanet.comms.v1.CommsService.GetLinkAlertsConfig:output_type -> openmanet.comms.v1.GetLinkAlertsConfigResponse
-	24, // 27: openmanet.comms.v1.CommsService.UpdateLinkAlertsConfig:output_type -> openmanet.comms.v1.UpdateLinkAlertsConfigResponse
-	14, // [14:28] is the sub-list for method output_type
-	0,  // [0:14] is the sub-list for method input_type
+	11, // 14: openmanet.comms.v1.CommsService.GetP25Config:input_type -> openmanet.comms.v1.GetP25ConfigRequest
+	12, // 15: openmanet.comms.v1.CommsService.UpdateP25Config:input_type -> openmanet.comms.v1.UpdateP25ConfigRequest
+	13, // 16: openmanet.comms.v1.CommsService.ImportKeyContainer:input_type -> openmanet.comms.v1.ImportKeyContainerRequest
+	14, // 17: openmanet.comms.v1.CommsService.GetCommsConfig:output_type -> openmanet.comms.v1.GetCommsConfigResponse
+	15, // 18: openmanet.comms.v1.CommsService.UpdateCommsConfig:output_type -> openmanet.comms.v1.UpdateCommsConfigResponse
+	16, // 19: openmanet.comms.v1.CommsService.GetCommsStatus:output_type -> openmanet.comms.v1.GetCommsStatusResponse
+	17, // 20: openmanet.comms.v1.CommsService.SetSendTalkGroup:output_type -> openmanet.comms.v1.SetSendTalkGroupResponse
+	18, // 21: openmanet.comms.v1.CommsService.SetReceiveTalkGroup:output_type -> openmanet.comms.v1.SetReceiveTalkGroupResponse
+	19, // 22: openmanet.comms.v1.CommsService.SelectTalkGroup:output_type -> openmanet.comms.v1.SelectTalkGroupResponse
+	20, // 23: openmanet.comms.v1.CommsService.StreamTalkGroupEvents:output_type -> openmanet.comms.v1.StreamTalkGroupEventsResponse
+	21, // 24: openmanet.comms.v1.CommsService.SendPTTEvent:output_type -> openmanet.comms.v1.SendPTTEventResponse
+	22, // 25: openmanet.comms.v1.CommsService.StreamAudioTx:output_type -> openmanet.comms.v1.StreamAudioTxResponse
+	23, // 26: openmanet.comms.v1.CommsService.StreamAudioRx:output_type -> openmanet.comms.v1.StreamAudioRxResponse
+	24, // 27: openmanet.comms.v1.CommsService.GetAudioMixer:output_type -> openmanet.comms.v1.GetAudioMixerResponse
+	25, // 28: openmanet.comms.v1.CommsService.UpdateAudioMixer:output_type -> openmanet.comms.v1.UpdateAudioMixerResponse
+	26, // 29: openmanet.comms.v1.CommsService.GetLinkAlertsConfig:output_type -> openmanet.comms.v1.GetLinkAlertsConfigResponse
+	27, // 30: openmanet.comms.v1.CommsService.UpdateLinkAlertsConfig:output_type -> openmanet.comms.v1.UpdateLinkAlertsConfigResponse
+	28, // 31: openmanet.comms.v1.CommsService.GetP25Config:output_type -> openmanet.comms.v1.GetP25ConfigResponse
+	29, // 32: openmanet.comms.v1.CommsService.UpdateP25Config:output_type -> openmanet.comms.v1.UpdateP25ConfigResponse
+	30, // 33: openmanet.comms.v1.CommsService.ImportKeyContainer:output_type -> openmanet.comms.v1.ImportKeyContainerResponse
+	17, // [17:34] is the sub-list for method output_type
+	0,  // [0:17] is the sub-list for method input_type
 	0,  // [0:0] is the sub-list for extension type_name
 	0,  // [0:0] is the sub-list for extension extendee
 	0,  // [0:0] is the sub-list for field type_name

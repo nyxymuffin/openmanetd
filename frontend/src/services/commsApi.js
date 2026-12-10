@@ -5,7 +5,7 @@
 // Fetches comms status (active channel, codec, ptime, RTT) from the
 // openmanetd ConnectRPC backend. Thin wrapper over CommsService.GetCommsStatus.
 
-import { createClient } from '@connectrpc/connect';
+import { ConnectError, createClient } from '@connectrpc/connect';
 import { transport } from './connectClient.js';
 import { CommsService } from '../gen/openmanet/comms/v1/comms_service_pb.js';
 import { LinkStatus } from '../gen/openmanet/comms/v1/status_pb.js';
@@ -140,5 +140,87 @@ export async function updateLinkAlerts(fields) {
     return mapLinkConfig(resp.config);
   } catch {
     return null;
+  }
+}
+
+// Key container unlock runs PBKDF2 (100,000 rounds of SHA-512) on the
+// device, which takes several seconds on MIPS routers.
+const IMPORT_TIMEOUT_MS = 60000;
+
+// errorText turns a failed RPC into a one-line message for the operator.
+function errorText(err) {
+  return err instanceof ConnectError ? err.rawMessage : 'request failed';
+}
+
+// Maps P25Config onto
+//   { radioId, keyFile, keyFilePresent,
+//     fne: { enable, address, peerId, identity, passwordSet, presharedKeySet,
+//            talkGroups: [{ tg, tgid }] sorted by tg } }.
+// Secrets are never returned, only whether they are set.
+function mapP25Config(c) {
+  const fne = c?.fne;
+  const talkGroups = Object.entries(fne?.talkGroups ?? {})
+    .map(([tg, tgid]) => ({ tg: Number(tg), tgid: Number(tgid) }))
+    .sort((a, b) => a.tg - b.tg);
+  return {
+    radioId: c?.radioId ?? 0,
+    keyFile: c?.keyFile ?? '',
+    keyFilePresent: c?.keyFilePresent === true,
+    fne: {
+      enable: fne?.enable === true,
+      address: fne?.address ?? '',
+      peerId: fne?.peerId ?? 0,
+      identity: fne?.identity ?? '',
+      passwordSet: fne?.passwordSet === true,
+      presharedKeySet: fne?.presharedKeySet === true,
+      talkGroups,
+    },
+  };
+}
+
+// Reads the radio ID and FNE gateway settings, or null on error.
+export async function fetchP25Config() {
+  try {
+    const resp = await commsClient.getP25Config({});
+    return mapP25Config(resp.config);
+  } catch {
+    return null;
+  }
+}
+
+// Saves { radioId?, fne?, fnePassword?, fnePresharedKey? }. fne has the
+// mapP25Config shape (secret flags ignored); fnePassword and
+// fnePresharedKey (Uint8Array) are sent only when given, and empty clears
+// them. Returns { config } or { error }.
+export async function updateP25Config({ radioId, fne, fnePassword, fnePresharedKey }) {
+  const req = {};
+  if (radioId !== undefined) req.radioId = radioId;
+  if (fne !== undefined) {
+    req.fne = {
+      enable: fne.enable,
+      address: fne.address,
+      peerId: fne.peerId,
+      identity: fne.identity,
+      talkGroups: Object.fromEntries(fne.talkGroups.map(({ tg, tgid }) => [tg, tgid])),
+    };
+  }
+  if (fnePassword !== undefined) req.fnePassword = fnePassword;
+  if (fnePresharedKey !== undefined) req.fnePresharedKey = fnePresharedKey;
+  try {
+    const resp = await commsClient.updateP25Config(req, { timeoutMs: UPDATE_TIMEOUT_MS });
+    return { config: mapP25Config(resp.config) };
+  } catch (err) {
+    return { error: errorText(err) };
+  }
+}
+
+// Unlocks a .ekc key container (Uint8Array) on the device and replaces its
+// talk group keys. Returns { keyIds: number[], skipped } or { error }.
+export async function importKeyContainer(container, password) {
+  try {
+    const resp = await commsClient.importKeyContainer({ container, password }, { timeoutMs: IMPORT_TIMEOUT_MS });
+    return { keyIds: resp.keyIds.map(Number), skipped: resp.skipped };
+  } catch (err) {
+    return { error: errorText(err) };
   }
 }

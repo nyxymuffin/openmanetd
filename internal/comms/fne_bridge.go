@@ -53,6 +53,20 @@ var errFNEConfig = errors.New("comms: fne config")
 // "presharedKey <64 hex digits>", one per line, # comments allowed. Errors
 // never include the secrets.
 func readFNESecrets(r io.Reader) (password string, psk []byte, err error) {
+	password, psk, err = parseFNESecrets(r)
+	if err == nil && password == "" {
+		err = errors.New("no password line")
+	}
+
+	if err != nil {
+		return "", nil, err
+	}
+
+	return password, psk, nil
+}
+
+// parseFNESecrets reads the secret file's lines; either may be absent.
+func parseFNESecrets(r io.Reader) (password string, psk []byte, err error) {
 	sc := bufio.NewScanner(r)
 
 	for line := 1; sc.Scan(); line++ {
@@ -81,16 +95,12 @@ func readFNESecrets(r io.Reader) (password string, psk []byte, err error) {
 		return "", nil, fmt.Errorf("read: %w", err)
 	}
 
-	if password == "" {
-		return "", nil, errors.New("no password line")
-	}
-
 	return password, psk, nil
 }
 
-// parseFNETalkGroups turns comms.fne.talkGroups (mesh talk group → P25
+// ParseFNETalkGroups turns comms.fne.talkGroups (mesh talk group → P25
 // talk group ID) into a map, rejecting anything malformed.
-func parseFNETalkGroups(raw map[string]any) (map[int]uint32, error) {
+func ParseFNETalkGroups(raw map[string]any) (map[int]uint32, error) {
 	channels := len(config.GetMulticastTalkGroups())
 	out := make(map[int]uint32, len(raw))
 	seen := make(map[uint32]int, len(raw))
@@ -154,7 +164,7 @@ func (cfg *CommsConfig) validateFNE() error {
 		return fmt.Errorf("%w: the gateway needs comms.radioId", errFNEConfig)
 	}
 
-	groups, err := parseFNETalkGroups(f.TalkGroups)
+	groups, err := ParseFNETalkGroups(f.TalkGroups)
 	if err == nil && len(groups) == 0 {
 		err = fmt.Errorf("%w: talkGroups maps no talk group", errFNEConfig)
 	}
@@ -279,7 +289,7 @@ func (cfg *CommsConfig) buildFNEBridge(ports []*PortChannel) (*fneBridge, error)
 		return nil, nil //nolint:nilnil // nil bridge means "not a gateway"
 	}
 
-	groups, err := parseFNETalkGroups(cfg.FNE.TalkGroups)
+	groups, err := ParseFNETalkGroups(cfg.FNE.TalkGroups)
 	if err != nil {
 		return nil, err
 	}

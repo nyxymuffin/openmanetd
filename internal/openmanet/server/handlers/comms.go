@@ -48,8 +48,9 @@ type CommsService struct {
 	Service      func() *comms.Service
 	Mixer        AudioMixer
 
-	// mu serializes UpdateAudioMixer: the hardware write and the config
-	// persist must not interleave between concurrent requests.
+	// mu serializes the update RPCs: a hardware or secret-file write and the
+	// config persist (and any comms restart) must not interleave between
+	// concurrent requests.
 	mu sync.Mutex
 }
 

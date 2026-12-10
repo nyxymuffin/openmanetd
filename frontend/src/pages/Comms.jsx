@@ -24,6 +24,7 @@ import AudioControls from '../components/AudioControls.jsx';
 import AudioFileTxPanel from '../components/AudioFileTx.jsx';
 import DeviceAudioPanel from './DeviceAudioPanel.jsx';
 import LinkAlertsPanel from './LinkAlertsPanel.jsx';
+import P25Panel from './P25Panel.jsx';
 import Transcript from '../components/Transcript.jsx';
 import RxWaveform from '../components/RxWaveform.jsx';
 import MicMeter from '../components/MicMeter.jsx';
@@ -908,6 +909,7 @@ export default function CommsPage() {
               </div>
               <DeviceAudioPanel />
               <LinkAlertsPanel onPreview={previewLinkCue} />
+              <P25Panel />
             </>
           )}
         </div>

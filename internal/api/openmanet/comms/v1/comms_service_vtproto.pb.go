@@ -64,6 +64,16 @@ type CommsServiceClient interface {
 	GetLinkAlertsConfig(ctx context.Context, in *GetLinkAlertsConfigRequest, opts ...grpc.CallOption) (*GetLinkAlertsConfigResponse, error)
 	// Applies a partial link alerts update and persists it; never restarts comms.
 	UpdateLinkAlertsConfig(ctx context.Context, in *UpdateLinkAlertsConfigRequest, opts ...grpc.CallOption) (*UpdateLinkAlertsConfigResponse, error)
+	// Retrieves the radio ID and DVM FNE gateway settings. Secrets are never
+	// returned, only whether they are set.
+	GetP25Config(ctx context.Context, in *GetP25ConfigRequest, opts ...grpc.CallOption) (*GetP25ConfigResponse, error)
+	// Applies a partial radio ID / FNE gateway update, persists it and
+	// restarts comms if it is running.
+	UpdateP25Config(ctx context.Context, in *UpdateP25ConfigRequest, opts ...grpc.CallOption) (*UpdateP25ConfigResponse, error)
+	// Unlocks a KFDtool / KFDEKC .ekc key container and replaces the node's
+	// talk group keys with its AES-256 traffic keys, then restarts comms if
+	// it is running. The container password is not stored.
+	ImportKeyContainer(ctx context.Context, in *ImportKeyContainerRequest, opts ...grpc.CallOption) (*ImportKeyContainerResponse, error)
 }
 
 type commsServiceClient struct {
@@ -271,6 +281,33 @@ func (c *commsServiceClient) UpdateLinkAlertsConfig(ctx context.Context, in *Upd
 	return out, nil
 }
 
+func (c *commsServiceClient) GetP25Config(ctx context.Context, in *GetP25ConfigRequest, opts ...grpc.CallOption) (*GetP25ConfigResponse, error) {
+	out := new(GetP25ConfigResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.comms.v1.CommsService/GetP25Config", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commsServiceClient) UpdateP25Config(ctx context.Context, in *UpdateP25ConfigRequest, opts ...grpc.CallOption) (*UpdateP25ConfigResponse, error) {
+	out := new(UpdateP25ConfigResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.comms.v1.CommsService/UpdateP25Config", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commsServiceClient) ImportKeyContainer(ctx context.Context, in *ImportKeyContainerRequest, opts ...grpc.CallOption) (*ImportKeyContainerResponse, error) {
+	out := new(ImportKeyContainerResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.comms.v1.CommsService/ImportKeyContainer", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CommsServiceServer is the server API for CommsService service.
 // All implementations must embed UnimplementedCommsServiceServer
 // for forward compatibility
@@ -310,6 +347,16 @@ type CommsServiceServer interface {
 	GetLinkAlertsConfig(context.Context, *GetLinkAlertsConfigRequest) (*GetLinkAlertsConfigResponse, error)
 	// Applies a partial link alerts update and persists it; never restarts comms.
 	UpdateLinkAlertsConfig(context.Context, *UpdateLinkAlertsConfigRequest) (*UpdateLinkAlertsConfigResponse, error)
+	// Retrieves the radio ID and DVM FNE gateway settings. Secrets are never
+	// returned, only whether they are set.
+	GetP25Config(context.Context, *GetP25ConfigRequest) (*GetP25ConfigResponse, error)
+	// Applies a partial radio ID / FNE gateway update, persists it and
+	// restarts comms if it is running.
+	UpdateP25Config(context.Context, *UpdateP25ConfigRequest) (*UpdateP25ConfigResponse, error)
+	// Unlocks a KFDtool / KFDEKC .ekc key container and replaces the node's
+	// talk group keys with its AES-256 traffic keys, then restarts comms if
+	// it is running. The container password is not stored.
+	ImportKeyContainer(context.Context, *ImportKeyContainerRequest) (*ImportKeyContainerResponse, error)
 	mustEmbedUnimplementedCommsServiceServer()
 }
 
@@ -358,6 +405,15 @@ func (UnimplementedCommsServiceServer) GetLinkAlertsConfig(context.Context, *Get
 }
 func (UnimplementedCommsServiceServer) UpdateLinkAlertsConfig(context.Context, *UpdateLinkAlertsConfigRequest) (*UpdateLinkAlertsConfigResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateLinkAlertsConfig not implemented")
+}
+func (UnimplementedCommsServiceServer) GetP25Config(context.Context, *GetP25ConfigRequest) (*GetP25ConfigResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetP25Config not implemented")
+}
+func (UnimplementedCommsServiceServer) UpdateP25Config(context.Context, *UpdateP25ConfigRequest) (*UpdateP25ConfigResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateP25Config not implemented")
+}
+func (UnimplementedCommsServiceServer) ImportKeyContainer(context.Context, *ImportKeyContainerRequest) (*ImportKeyContainerResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ImportKeyContainer not implemented")
 }
 func (UnimplementedCommsServiceServer) mustEmbedUnimplementedCommsServiceServer() {}
 
@@ -638,6 +694,60 @@ func _CommsService_UpdateLinkAlertsConfig_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommsService_GetP25Config_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetP25ConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommsServiceServer).GetP25Config(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/openmanet.comms.v1.CommsService/GetP25Config",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommsServiceServer).GetP25Config(ctx, req.(*GetP25ConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommsService_UpdateP25Config_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateP25ConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommsServiceServer).UpdateP25Config(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/openmanet.comms.v1.CommsService/UpdateP25Config",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommsServiceServer).UpdateP25Config(ctx, req.(*UpdateP25ConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommsService_ImportKeyContainer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportKeyContainerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommsServiceServer).ImportKeyContainer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/openmanet.comms.v1.CommsService/ImportKeyContainer",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommsServiceServer).ImportKeyContainer(ctx, req.(*ImportKeyContainerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CommsService_ServiceDesc is the grpc.ServiceDesc for CommsService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -688,6 +798,18 @@ var CommsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateLinkAlertsConfig",
 			Handler:    _CommsService_UpdateLinkAlertsConfig_Handler,
+		},
+		{
+			MethodName: "GetP25Config",
+			Handler:    _CommsService_GetP25Config_Handler,
+		},
+		{
+			MethodName: "UpdateP25Config",
+			Handler:    _CommsService_UpdateP25Config_Handler,
+		},
+		{
+			MethodName: "ImportKeyContainer",
+			Handler:    _CommsService_ImportKeyContainer_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

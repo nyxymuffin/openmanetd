@@ -507,6 +507,16 @@ P25 encryption has no integrity check: a receiver with the right key ID
 but a different key plays noise, and frames are not protected against
 tampering or replay.
 
+### Key containers
+
+`comms.encryption.keyFile` is either a plain key file or a KFDtool /
+DVMProject KFDEKC `.ekc` container (package `ekc`) whose password is in the
+same path plus `.pass`. Only AES-256 (0x84) traffic keys are used: DES, ARC4
+and key-encryption keys (for Auto keys, SLN above 61439) are skipped, and two
+different keys with one key ID reject the container. The `ImportKeyContainer`
+RPC unlocks a container once and writes its keys as a plain key file instead,
+so the password is never stored and comms does not run PBKDF2 at every start.
+
 ### Radio IDs
 
 `comms.radioId` sets the node's 24-bit P25 radio ID. Every packet the node
@@ -545,6 +555,11 @@ The bridge (`fne_bridge.go`) runs on one goroutine:
   key for.
 - The talk group is half duplex across the bridge: whichever side is
   talking keeps it, and the other side's frames are dropped and counted.
+
+`GetP25Config` / `UpdateP25Config` expose the radio ID and these settings
+to the UI. The FNE password and preshared key are write-only: the API reports
+only whether they are set, and `UpdateFNESecrets` rewrites the secret file
+atomically with mode 0600.
 
 Gateway config errors are logged ("FNE gateway not started") and the mesh
 talk groups keep running without the FNE. `comms.fne` in the snapshot shows

@@ -82,6 +82,9 @@ vi.mock('../../services/commsApi.js', () => ({
   updateLinkAlerts: vi.fn(async () => null),
   fetchAudioMixer: vi.fn(async () => null),
   updateAudioMixer: vi.fn(async () => null),
+  fetchP25Config: vi.fn(async () => null),
+  updateP25Config: vi.fn(async () => ({ error: 'x' })),
+  importKeyContainer: vi.fn(async () => ({ error: 'x' })),
 }));
 
 vi.mock('../../services/replayBuffer.js', () => ({

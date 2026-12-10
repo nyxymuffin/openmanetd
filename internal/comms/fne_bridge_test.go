@@ -450,7 +450,7 @@ func TestReadFNESecrets(t *testing.T) {
 }
 
 func TestParseFNETalkGroups(t *testing.T) {
-	got, err := parseFNETalkGroups(map[string]any{"1": 31337, "2": "0x10"})
+	got, err := ParseFNETalkGroups(map[string]any{"1": 31337, "2": "0x10"})
 	require.NoError(t, err)
 	assert.Equal(t, map[int]uint32{1: 31337, 2: 16}, got)
 
@@ -461,7 +461,7 @@ func TestParseFNETalkGroups(t *testing.T) {
 		"TGID not a num": {"1": true},
 		"duplicate TGID": {"1": 5, "2": 5},
 	} {
-		_, err := parseFNETalkGroups(raw)
+		_, err := ParseFNETalkGroups(raw)
 		assert.ErrorIs(t, err, errFNEConfig, name)
 	}
 }
