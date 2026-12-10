@@ -372,7 +372,7 @@ func TestGetMindEnable(t *testing.T) {
 	}{
 		{name: "returns true when set", setValue: boolPtr(true), want: true},
 		{name: "returns false when set", setValue: boolPtr(false), want: false},
-		{name: "defaults to false", setValue: nil, want: false},
+		{name: "defaults to true", setValue: nil, want: true},
 	}
 
 	for _, tt := range tests {

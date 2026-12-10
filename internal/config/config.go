@@ -22,9 +22,9 @@ const (
 	// Key batman.interface; the older alfred.batInterface is still read as
 	// a fallback alias when batman.interface is unset.
 	DefaultBatmanInterface string = "bat0"
-	// DefaultMindEnable keeps MIND off until it replaces ALFRED. Key
+	// DefaultMindEnable runs MIND unless a config turns it off. Key
 	// mind.enable.
-	DefaultMindEnable bool = false
+	DefaultMindEnable bool = true
 	// DefaultMindInterface is the interface MIND's packet socket binds.
 	// Key mind.interface.
 	DefaultMindInterface string = "br-ahwlan"

@@ -21,11 +21,11 @@ batman:
   # multicast_mode from this value on every boot. Default true.
   multicastForceflood: true
 mind:
-  # MIND, the mesh-info service replacing ALFRED. Off by default until it
-  # takes over. interface is the bridge its packet socket binds (default
+  # MIND, the mesh-info service replacing ALFRED. On by default; set
+  # enable: false to fall back to ALFRED. interface is the bridge its packet socket binds (default
   # br-ahwlan); nodeExpiry drops a peer not heard for this long from the
   # node table (Go duration string, 0 disables, default 24h).
-  enable: false
+  enable: true
   interface: br-ahwlan
   nodeExpiry: 24h
 gnss:
