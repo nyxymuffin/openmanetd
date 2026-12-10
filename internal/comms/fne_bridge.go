@@ -430,6 +430,13 @@ func (b *fneBridge) affiliate() {
 	}
 }
 
+// sentDown reports whether raw is an RTP packet this node sent onto the mesh
+// for an FNE call. Those come back from our own IP but must still be played
+// locally, or the gateway node is the one node that never hears the FNE.
+func (p *fneBridgePort) sentDown(raw []byte) bool {
+	return p != nil && len(raw) >= 12 && binary.BigEndian.Uint32(raw[8:12]) == p.ssrc
+}
+
 // tapMesh hands a received mesh packet to the bridge. Called from the
 // port's receiveLoop before decryption, so encrypted frames stay ciphertext.
 func (p *fneBridgePort) tapMesh(pkt *pionrtp.Packet) {

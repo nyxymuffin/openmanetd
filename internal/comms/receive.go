@@ -231,7 +231,7 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 		// Unmap so a 4-in-6 source (::ffff:a.b.c.d) matches both the
 		// loopback check and the cached v4 local address.
 		srcAddr := src.Addr().Unmap()
-		loopbackDrop := !cfg.Loopback && (srcAddr.IsLoopback() || srcAddr == cachedLocalIP)
+		loopbackDrop := !cfg.Loopback && (srcAddr.IsLoopback() || srcAddr == cachedLocalIP) && !pc.fne.sentDown(buf[:n])
 
 		if loopbackDrop {
 			pc.RxLoopback.Add(1)
