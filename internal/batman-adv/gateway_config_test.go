@@ -77,6 +77,23 @@ func TestGetMeshGateways_Unmarshal(t *testing.T) {
 	}
 }
 
+func TestParseGateways_batmanIVTQ(t *testing.T) {
+	out := []byte(`[{"orig_address":"AA:BB:CC:DD:EE:01","router":"AA:BB:CC:DD:EE:02","tq":187,"best":true}]`)
+
+	gws, err := parseGateways(out)
+	if err != nil {
+		t.Fatalf("parseGateways: %v", err)
+	}
+
+	if len(*gws) != 1 || (*gws)[0].TQ != 187 || (*gws)[0].Throughput != 0 {
+		t.Fatalf("want one gateway with TQ 187 and no throughput, got %+v", *gws)
+	}
+
+	if (*gws)[0].OrigAddress != "aa:bb:cc:dd:ee:01" {
+		t.Errorf("orig_address not lower-cased: %q", (*gws)[0].OrigAddress)
+	}
+}
+
 func TestGetBest(t *testing.T) {
 	tests := []struct {
 		name     string

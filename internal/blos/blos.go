@@ -53,7 +53,7 @@ type meshConfigFunc func(iface string) (*batmanadv.MeshConfig, error)
 
 func newBLOS(cfg *config.Config, logger zerolog.Logger, getMeshConfig meshConfigFunc) (*BLOS, error) {
 	// Get mesh config to determine if we are a gateway
-	meshCfg, err := getMeshConfig(cfg.GetAlfredBatInterface())
+	meshCfg, err := getMeshConfig(cfg.GetBatmanInterface())
 	if err != nil {
 		logger.Error().Err(err).Msg("Error getting mesh config")
 
@@ -166,7 +166,7 @@ func (r *BLOS) configureInterfaces(ctx context.Context) error { //nolint:gocogni
 	}
 
 	// Only configure BLOS interfaces if the mesh network interface exists
-	if network.NetworkSectionExistsWithReader(r.cfg.GetAlfredBatInterface(), r.uciNetworkConfig) { //nolint:nestif
+	if network.NetworkSectionExistsWithReader(r.cfg.GetBatmanInterface(), r.uciNetworkConfig) { //nolint:nestif
 		blosConfigured, err := network.IsBLOSConfiguredWithReader(r.uciOpenManetConfig)
 		if err != nil {
 			return err

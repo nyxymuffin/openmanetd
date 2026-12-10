@@ -60,6 +60,9 @@ type APIServer struct {
 	MeshOrigProvider      batmanadv.OriginatorTopologyProvider
 	MeshVisProvider       batmanadv.VisProvider
 	MeshNeighborsProvider batmanadv.MeshNeighborsProvider
+	// MeshWatcher is told when the mesh pages poll (MIND's viewer); nil
+	// when MIND is off.
+	MeshWatcher           handlers.MeshWatcher
 	BatctlSnapshotter     *handlers.BatctlSnapshotter
 	SystemSnapshotter     *handlers.SystemSnapshotter
 	Logread               logs.LogProvider
@@ -114,8 +117,9 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	wifi := handlers.EnsureCachedWireless(cfg.Wifi)
 
 	nodeSvc := &handlers.NodeService{
-		DB:  cfg.DB,
-		Log: cfg.Log,
+		DB:      cfg.DB,
+		Log:     cfg.Log,
+		Watcher: cfg.MeshWatcher,
 	}
 	api.Handle(services.NewNodeServiceHandler(nodeSvc, connect.WithInterceptors(validateInterceptor)))
 
@@ -232,11 +236,12 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		OrigProvider:      cfg.MeshOrigProvider,
 		NeighborsProvider: cfg.MeshNeighborsProvider,
 		DeltaTracker:      cfg.MeshDeltaTracker,
-		BatInterface:      cfg.Cfg.GetAlfredBatInterface(),
+		BatInterface:      cfg.Cfg.GetBatmanInterface(),
 		StatusSvc:         statusSvc,
 		NodeSvc:           nodeSvc,
 		MeshSvc:           meshSvc,
 		InterfaceSvc:      ifaceSvc,
+		Watcher:           cfg.MeshWatcher,
 	}
 	if cfg.BatctlSnapshotter != nil {
 		meshTopoSvc.ParseBatHosts = cfg.BatctlSnapshotter.ParseBatHosts

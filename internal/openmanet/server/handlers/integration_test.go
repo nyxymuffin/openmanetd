@@ -104,7 +104,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 	}, handlerOpt))
 
 	mux.Handle(services.NewStatusServiceHandler(&handlers.StatusService{
-		Cfg:        &config.Config{AlfredBatInterface: "bat0"},
+		Cfg:        &config.Config{BatmanInterface: "bat0"},
 		Log:        zerolog.Nop(),
 		Wifi:       fw,
 		GPS:        new(gpsd.GPSService),

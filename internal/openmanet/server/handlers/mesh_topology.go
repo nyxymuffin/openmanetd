@@ -53,6 +53,8 @@ type MeshTopologyService struct {
 	OrigProvider      batmanadv.OriginatorTopologyProvider
 	NeighborsProvider batmanadv.MeshNeighborsProvider
 	DeltaTracker      *DeltaTracker
+	// Watcher is told when the mesh pages poll; nil when MIND is off.
+	Watcher MeshWatcher
 	// Sibling handlers for GetMeshSnapshot. Each may be nil; a nil
 	// section yields an empty value and an error joined into the
 	// response.
@@ -78,6 +80,7 @@ type MeshTopologyService struct {
 // the joined error so callers can render a degraded UI.
 func (s *MeshTopologyService) GetMeshSnapshot(ctx context.Context, _ *emptypb.Empty) (*meshtopov1.GetMeshSnapshotResponse, error) {
 	s.Log.Debug().Msg("GetMeshSnapshot Request Received")
+	s.watch()
 
 	res := &meshtopov1.GetMeshSnapshotResponse{}
 
@@ -118,6 +121,12 @@ func (s *MeshTopologyService) GetMeshSnapshot(ctx context.Context, _ *emptypb.Em
 	return res, errors.Join(errs...)
 }
 
+func (s *MeshTopologyService) watch() {
+	if s.Watcher != nil {
+		s.Watcher.Watch()
+	}
+}
+
 func (s *MeshTopologyService) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
@@ -131,6 +140,7 @@ func (s *MeshTopologyService) now() time.Time {
 // empty state without a banner.
 func (s *MeshTopologyService) GetMeshTopology(ctx context.Context, _ *emptypb.Empty) (*meshtopov1.GetMeshTopologyResponse, error) {
 	s.Log.Debug().Msg("GetMeshTopology Request Received")
+	s.watch()
 
 	if s.VisProvider == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("vis provider not configured"))

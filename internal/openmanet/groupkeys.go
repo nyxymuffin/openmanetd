@@ -36,7 +36,7 @@ func newGroupKeyManager(cfg *config.Config, db *models.Queries, log zerolog.Logg
 		// long-lived copy would commit stale network/firewall state.
 		UCI:        func() network.ConfigReader { return network.NewUCINetworkConfigReader() },
 		Reloader:   &system.InitDReloader{},
-		Parent:     cfg.GetAlfredBatInterface,
+		Parent:     cfg.GetBatmanInterface,
 		MeshBridge: cfg.GetMeshNetInterface,
 		MeshNet:    func() (*net.IPNet, error) { return interfaceIPv4Net(cfg.GetMeshNetInterface()) },
 		Warn:       func(msg string) { log.Warn().Msg("Group: " + msg) },

@@ -584,3 +584,23 @@ func (f *fakeGroupKeyManager) SetEnabled(_ context.Context, enabled bool) (macse
 func (f *fakeGroupKeyManager) Delete(_ context.Context) error {
 	return f.track("delete")
 }
+
+// fakeMeshWatcher counts watching calls.
+type fakeMeshWatcher struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeMeshWatcher) Watch() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls++
+}
+
+func (f *fakeMeshWatcher) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.calls
+}

@@ -8,7 +8,6 @@ gnss:
     sendAsCoT: false
 alfred:
   mode: primary
-  batInterface: bat0
   socketPath: /var/run/alfred.sock
   # Drop peers not heard over Alfred for this long so their mesh address and
   # DHCP window are released. Go duration string; 0 disables expiry.
@@ -18,6 +17,7 @@ alfred:
     node: true
     addressReservation: true
 batman:
+  interface: bat0
   # true (default) => bat0.multicast_mode=0 (classic flooding, shipped state);
   # false => multicast_mode=1 (batman-adv IGMP/MLD-snooping optimisations on).
   multicastForceflood: true

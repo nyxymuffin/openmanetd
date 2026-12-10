@@ -7,6 +7,10 @@ alfred:
   # 0 keeps rows until resetDBOnStart. Default 24h.
   nodeExpiry: 24h
 batman:
+  # batman-adv soft interface read by BLOS, status, topology and the
+  # mesh-info services. Default bat0. The older alfred.batInterface key is
+  # still honoured when this one is unset.
+  interface: bat0
   # batman-adv multicast handling on bat0. multicastForceflood=true (the
   # default and the shipped state) writes bat0.multicast_mode=0, so every
   # node classic-floods every multicast frame — comms RTP stays audible
@@ -16,6 +20,14 @@ batman:
   # to nodes that announced membership. The daemon reconciles bat0's
   # multicast_mode from this value on every boot. Default true.
   multicastForceflood: true
+mind:
+  # MIND, the mesh-info service replacing ALFRED. Off by default until it
+  # takes over. interface is the bridge its packet socket binds (default
+  # br-ahwlan); nodeExpiry drops a peer not heard for this long from the
+  # node table (Go duration string, 0 disables, default 24h).
+  enable: false
+  interface: br-ahwlan
+  nodeExpiry: 24h
 gnss:
   enable: true
   # source selects which position provider feeds the GNSS subsystem:

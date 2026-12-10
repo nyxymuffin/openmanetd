@@ -1,7 +1,10 @@
 package network
 
 import (
+	"sync"
 	"testing"
+
+	"github.com/vishvananda/netlink"
 )
 
 func TestMockConfigReader_AnonymousSections(t *testing.T) {
@@ -61,4 +64,69 @@ func TestMockConfigReader_AnonymousSections(t *testing.T) {
 	if val, ok := reader.data["network"][actualKey]["dst"]; !ok || len(val) == 0 || val[0] != "10.0.0.1" {
 		t.Errorf("Expected dst to be set to '10.0.0.1', got %v", val)
 	}
+}
+
+// fakeRouteHandle is an in-memory link and IPv4 main-table route list.
+type fakeRouteHandle struct {
+	mu           sync.Mutex
+	links        map[string]int
+	routes       []netlink.Route
+	added        []netlink.Route
+	replaced     []netlink.Route
+	listErr      error
+	addErr       error
+	replaceErr   error
+	addCalls     int
+	replaceCalls int
+}
+
+func (f *fakeRouteHandle) LinkByName(name string) (netlink.Link, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	idx, ok := f.links[name]
+	if !ok {
+		return nil, netlink.LinkNotFoundError{}
+	}
+
+	return &netlink.Device{LinkAttrs: netlink.LinkAttrs{Name: name, Index: idx}}, nil
+}
+
+func (f *fakeRouteHandle) RouteListFiltered(_ int, _ *netlink.Route, _ uint64) ([]netlink.Route, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+
+	return append([]netlink.Route(nil), f.routes...), nil
+}
+
+func (f *fakeRouteHandle) RouteAdd(route *netlink.Route) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.addCalls++
+	if f.addErr != nil {
+		return f.addErr
+	}
+
+	f.added = append(f.added, *route)
+
+	return nil
+}
+
+func (f *fakeRouteHandle) RouteReplace(route *netlink.Route) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.replaceCalls++
+	if f.replaceErr != nil {
+		return f.replaceErr
+	}
+
+	f.replaced = append(f.replaced, *route)
+
+	return nil
 }

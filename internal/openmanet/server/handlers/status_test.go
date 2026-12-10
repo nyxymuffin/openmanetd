@@ -36,7 +36,7 @@ func errMeshCfg(msg string) func(string) (*batmanadv.MeshConfig, error) {
 
 func newStatusService(fw *fakeWireless, meshCfgFn func(string) (*batmanadv.MeshConfig, error)) *handlers.StatusService {
 	return &handlers.StatusService{
-		Cfg:        &config.Config{AlfredBatInterface: "bat0"},
+		Cfg:        &config.Config{BatmanInterface: "bat0"},
 		Log:        zerolog.Nop(),
 		Wifi:       fw,
 		GPS:        new(gpsd.GPSService), // zero-value: GetPosition() returns empty PositionReport
