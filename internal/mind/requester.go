@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
 )
 
 const (
@@ -247,6 +249,48 @@ func (r *Requester) try(ctx context.Context, w *waiter, h Header, plain []byte, 
 	case <-timer.C():
 		return Response{}, false, nil
 	}
+}
+
+// Notify sends a CLAIM_NOTICE to dst: one mesh-scope frame with its own
+// sequence number and a fresh nonce, never answered and never retried.
+func (r *Requester) Notify(dst MAC, n *mindv1.ClaimNotice) error {
+	if dst == r.self || dst.IsZero() || dst.IsMulticast() {
+		return ErrBadTarget
+	}
+
+	plain, err := r.codec.Encode(TypeClaimNotice, n)
+	if err != nil {
+		return err
+	}
+
+	nonce, err := NewNonce(r.rand)
+	if err != nil {
+		return err
+	}
+
+	h := Header{
+		Dst: dst, Src: r.self, Type: TypeClaimNotice, Scope: ScopeMesh, Boot: r.boot, Nonce: nonce,
+		Seq: uint16(r.seq.Add(1)), //nolint:gosec // the sequence wraps at 16 bits by design
+	}
+
+	frame, err := EncodeFrame(h, plain, nil, nil)
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	t := r.transport
+	r.mu.Unlock()
+
+	if t == nil {
+		return ErrNoTransport
+	}
+
+	if err := t.WriteFrame(frame); err != nil {
+		return fmt.Errorf("mind: send %s: %w", TypeClaimNotice, err)
+	}
+
+	return nil
 }
 
 // Deliver matches a reply frame, already checked by ParseHeader and

@@ -588,3 +588,265 @@ type indexedTransport struct {
 }
 
 func (t indexedTransport) Index() int { return t.index }
+
+// claimCall is one CLAIM sent through fakeClaimNet.
+type claimCall struct {
+	claim *mindv1.Claim
+	src   mind.MAC
+	dst   mind.MAC
+}
+
+// fakeClaimNode is one node on a fakeClaimNet.
+type fakeClaimNode struct {
+	store    *mind.ClaimStore
+	claimant *mind.Claimant
+	boot     mind.BootID
+}
+
+// fakeClaimNet routes CLAIM, LINK_REQ and CLAIM_NOTICE between nodes'
+// rendezvous stores and claimants in memory, synchronously.
+type fakeClaimNet struct {
+	mu      sync.Mutex
+	nodes   map[mind.MAC]*fakeClaimNode
+	silent  map[mind.MAC]bool                 // claims to these get no reply
+	links   map[mind.MAC]*mindv1.LinkResponse // LINK_REQ answers overriding the claimant's
+	claims  []claimCall
+	linkReq []mind.MAC
+	notices map[mind.MAC][]*mindv1.ClaimNotice
+}
+
+func newFakeClaimNet() *fakeClaimNet {
+	return &fakeClaimNet{
+		nodes:   make(map[mind.MAC]*fakeClaimNode),
+		silent:  make(map[mind.MAC]bool),
+		links:   make(map[mind.MAC]*mindv1.LinkResponse),
+		notices: make(map[mind.MAC][]*mindv1.ClaimNotice),
+	}
+}
+
+func (n *fakeClaimNet) Add(mac mind.MAC, node *fakeClaimNode) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.nodes[mac] = node
+}
+
+func (n *fakeClaimNet) SetSilent(mac mind.MAC) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.silent[mac] = true
+}
+
+func (n *fakeClaimNet) SetLink(mac mind.MAC, resp *mindv1.LinkResponse) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.links[mac] = resp
+}
+
+// Claims returns the CLAIMs src sent, in order.
+func (n *fakeClaimNet) Claims(src mind.MAC) []claimCall {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	var out []claimCall
+
+	for _, c := range n.claims {
+		if c.src == src {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+func (n *fakeClaimNet) LinkRequests() []mind.MAC {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return append([]mind.MAC(nil), n.linkReq...)
+}
+
+func (n *fakeClaimNet) Notices(dst mind.MAC) []*mindv1.ClaimNotice {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return append([]*mindv1.ClaimNotice(nil), n.notices[dst]...)
+}
+
+// Notify is a rendezvous store's NoticeFunc: it records the notice and
+// hands it to dst's claimant.
+func (n *fakeClaimNet) Notify(dst mind.MAC, notice *mindv1.ClaimNotice) {
+	n.mu.Lock()
+	n.notices[dst] = append(n.notices[dst], notice)
+	node := n.nodes[dst]
+	n.mu.Unlock()
+
+	if node != nil && node.claimant != nil {
+		node.claimant.OnNotice(dst, notice)
+	}
+}
+
+// Sender returns src's ClaimSender.
+func (n *fakeClaimNet) Sender(src mind.MAC) mind.ClaimSender {
+	return &fakeClaimSender{net: n, src: src}
+}
+
+type fakeClaimSender struct {
+	net *fakeClaimNet
+	src mind.MAC
+}
+
+func (s *fakeClaimSender) Claim(_ context.Context, dst mind.MAC, c *mindv1.Claim) (*mindv1.ClaimAck, error) {
+	n := s.net
+
+	n.mu.Lock()
+	n.claims = append(n.claims, claimCall{src: s.src, dst: dst, claim: c})
+	node, silent := n.nodes[dst], n.silent[dst]
+
+	var boot mind.BootID
+	if from := n.nodes[s.src]; from != nil {
+		boot = from.boot
+	}
+	n.mu.Unlock()
+
+	if node == nil || silent {
+		return nil, mind.ErrNoReply
+	}
+
+	ack, err := node.store.Record(s.src, boot, c)
+	if err != nil {
+		return nil, mind.ErrNoReply // a dropped claim gets no answer
+	}
+
+	return ack, nil
+}
+
+func (s *fakeClaimSender) Link(ctx context.Context, dst mind.MAC) (*mindv1.LinkResponse, error) {
+	n := s.net
+
+	n.mu.Lock()
+	n.linkReq = append(n.linkReq, dst)
+	node, override := n.nodes[dst], n.links[dst]
+	n.mu.Unlock()
+
+	if override != nil {
+		return override, nil
+	}
+
+	if node == nil || node.claimant == nil {
+		return nil, mind.ErrNoReply
+	}
+
+	reply, err := node.claimant.HandleLink(ctx, mind.Request{})
+	if err != nil {
+		return nil, err
+	}
+
+	resp, _ := reply.Body.(*mindv1.LinkResponse)
+
+	return resp, nil
+}
+
+// fakeClaimInput is a claimant's node state.
+type fakeClaimInput struct {
+	mu  sync.Mutex
+	in  mind.ClaimInput
+	err error
+}
+
+func (f *fakeClaimInput) Set(in mind.ClaimInput) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.in = in
+}
+
+func (f *fakeClaimInput) Input(context.Context) (mind.ClaimInput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	in := f.in
+	in.Originators = append([]mind.MAC(nil), f.in.Originators...)
+
+	return in, f.err
+}
+
+// slotCall is one Renumber call.
+type slotCall struct {
+	space mind.Space
+	slot  uint32
+}
+
+// fakeRenumberer records renumbers.
+type fakeRenumberer struct {
+	mu    sync.Mutex
+	calls []slotCall
+	err   error
+}
+
+func (f *fakeRenumberer) Renumber(_ context.Context, space mind.Space, slot uint32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls = append(f.calls, slotCall{space: space, slot: slot})
+
+	return f.err
+}
+
+func (f *fakeRenumberer) SetErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.err = err
+}
+
+func (f *fakeRenumberer) Calls() []slotCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]slotCall(nil), f.calls...)
+}
+
+// fakeRenumberMark is an in-memory renumber mark.
+type fakeRenumberMark struct {
+	mu     sync.Mutex
+	marked bool
+	sets   int
+	clears int
+}
+
+func (f *fakeRenumberMark) Renumbered() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.marked, nil
+}
+
+func (f *fakeRenumberMark) SetRenumbered() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.marked = true
+	f.sets++
+
+	return nil
+}
+
+func (f *fakeRenumberMark) ClearRenumbered() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.marked = false
+	f.clears++
+
+	return nil
+}
+
+func (f *fakeRenumberMark) Counts() (sets, clears int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.sets, f.clears
+}

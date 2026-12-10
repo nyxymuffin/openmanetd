@@ -17,18 +17,21 @@ import (
 // for its primary hard interface again (bat0 may not exist yet at boot).
 const mindBootRetry = 10 * time.Second
 
-// alfredGatewayEnabled reports whether the ALFRED gateway workers (type
-// 100 send and receive) run. They never run beside MIND, whose gateway
-// lookup replaces them: a node runs exactly one of the two.
-func alfredGatewayEnabled(gatewayDataType, mindEnabled bool) bool {
-	return gatewayDataType && !mindEnabled
+// alfredWorkerEnabled reports whether an ALFRED worker that MIND replaces
+// runs: the gateway workers (type 100 send and receive), replaced by
+// MIND's gateway lookup, and the address reservation worker (type 102),
+// replaced by MIND's address claims. They never run beside MIND: a node
+// runs exactly one of the two.
+func alfredWorkerEnabled(dataType, mindEnabled bool) bool {
+	return dataType && !mindEnabled
 }
 
 // startMind starts the MIND manager on its own goroutine when mind.enable
-// is set, and reports whether it did; the manager runs until ctx ends. The
+// is set, and reports whether it did; the manager runs until ctx ends.
+// origs is the cached batctl oj reader the claims role reads. The
 // group keyring is left empty (mesh scope) until the group key store is
 // wired to it.
-func startMind(ctx context.Context, cfg *config.Config, log zerolog.Logger) bool {
+func startMind(ctx context.Context, cfg *config.Config, origs batmanadv.OriginatorProvider, log zerolog.Logger) bool {
 	if !cfg.GetMindEnable() {
 		return false
 	}
@@ -66,6 +69,14 @@ func startMind(ctx context.Context, cfg *config.Config, log zerolog.Logger) bool
 				}
 
 				return mindGateways(gws), nil
+			},
+			Originators: func(context.Context) ([]mind.MAC, error) {
+				list, oErr := origs.GetOriginators()
+				if oErr != nil {
+					return nil, fmt.Errorf("mind: batctl oj: %w", oErr)
+				}
+
+				return mindOriginators(list), nil
 			},
 			GatewayMode: func(context.Context) (bool, error) {
 				mc, mcErr := batmanadv.GetMeshConfig(batIface)
@@ -183,4 +194,28 @@ func waitOrDone(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+// mindOriginators lists the distinct originator MACs in batctl oj rows,
+// which carry one row per (originator, neighbour) pair. Rows whose
+// originator is not a valid unicast MAC are skipped.
+func mindOriginators(rows []batmanadv.Originator) []mind.MAC {
+	out := make([]mind.MAC, 0, len(rows))
+	seen := make(map[mind.MAC]struct{}, len(rows))
+
+	for i := range rows {
+		mac, err := mind.ParseMAC(rows[i].OrigAddress)
+		if err != nil || mac.IsZero() || mac.IsMulticast() {
+			continue
+		}
+
+		if _, dup := seen[mac]; dup {
+			continue
+		}
+
+		seen[mac] = struct{}{}
+		out = append(out, mac)
+	}
+
+	return out
 }

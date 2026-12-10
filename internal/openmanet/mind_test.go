@@ -18,7 +18,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/mind"
 )
 
-func TestAlfredGatewayEnabled(t *testing.T) {
+func TestAlfredWorkerEnabled(t *testing.T) {
 	tests := []struct {
 		name            string
 		gatewayDataType bool
@@ -26,14 +26,14 @@ func TestAlfredGatewayEnabled(t *testing.T) {
 		want            bool
 	}{
 		{name: "alfred gateway type on, mind off", gatewayDataType: true, want: true},
-		{name: "mind replaces the alfred gateway workers", gatewayDataType: true, mindEnabled: true},
+		{name: "mind replaces the alfred worker", gatewayDataType: true, mindEnabled: true},
 		{name: "alfred gateway type off", gatewayDataType: false},
 		{name: "both off", mindEnabled: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, alfredGatewayEnabled(tc.gatewayDataType, tc.mindEnabled))
+			assert.Equal(t, tc.want, alfredWorkerEnabled(tc.gatewayDataType, tc.mindEnabled))
 		})
 	}
 }
@@ -148,7 +148,22 @@ func TestStartMind_disabledOrBadSubnetStartsNothing(t *testing.T) {
 				v.Set(k, val)
 			}
 
-			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), zerolog.Nop()))
+			assert.False(t, startMind(t.Context(), config.NewWithoutWatch(v), nil, zerolog.Nop()))
 		})
 	}
+}
+
+func TestMindOriginators(t *testing.T) {
+	assert.Empty(t, mindOriginators(nil))
+
+	rows := []batmanadv.Originator{
+		{OrigAddress: "02:00:00:00:00:0a", BestNeigh: "02:00:00:00:00:0b"},
+		{OrigAddress: "02:00:00:00:00:0a", BestNeigh: "02:00:00:00:00:0c"},
+		{OrigAddress: "02:00:00:00:00:0c"},
+		{OrigAddress: "not a mac"},
+		{OrigAddress: "01:00:5e:00:00:01"},
+		{OrigAddress: "00:00:00:00:00:00"},
+	}
+
+	assert.Equal(t, []mind.MAC{{2, 0, 0, 0, 0, 0x0a}, {2, 0, 0, 0, 0, 0x0c}}, mindOriginators(rows))
 }

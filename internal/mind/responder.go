@@ -96,6 +96,11 @@ type ResponderConfig struct {
 	// Handlers answer requests by type. Only request types are allowed;
 	// GROUP_MISMATCH is the responder's own.
 	Handlers map[MessageType]HandlerFunc
+	// Observe, if set, sees the header of every well-formed frame addressed
+	// to this node, requests and replies alike, on the read goroutine
+	// before any other check; it must not block. The claimant uses it to
+	// notice a rendezvous node's boot ID changing.
+	Observe func(h Header)
 	// Self is this node's bat0 MAC.
 	Self MAC
 	// Boot is this node's boot ID.
@@ -137,6 +142,7 @@ type Responder struct {
 	rand     io.Reader
 	now      func() time.Time
 	handlers map[MessageType]HandlerFunc
+	observe  func(h Header)
 	self     MAC
 	boot     BootID
 
@@ -178,6 +184,7 @@ func NewResponder(cfg ResponderConfig) (*Responder, error) {
 		rand:     cfg.Rand,
 		now:      cfg.Now,
 		handlers: handlers,
+		observe:  cfg.Observe,
 		limiter:  &rateLimiter{sources: make(map[MAC]*slidingWindow)},
 		notices:  &rateLimiter{sources: make(map[MAC]*slidingWindow)},
 	}
@@ -457,6 +464,10 @@ func (r *Responder) Serve(ctx context.Context, t Transport, sink ReplySink) erro
 		frame := buf[:n]
 
 		h, _, parseErr := ParseHeader(frame)
+		if parseErr == nil && r.observe != nil && h.Dst == r.self && h.Src != r.self {
+			r.observe(h)
+		}
+
 		if parseErr != nil || !h.Type.IsRequest() || h.Dst != r.self || h.Src == r.self {
 			// Cheap on the read goroutine: Handle only counts a malformed
 			// frame, drops one for another node, or rate-limits a notice.

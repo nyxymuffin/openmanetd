@@ -9,12 +9,15 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
 	"github.com/openmanet/openmanetd/internal/network"
+	"github.com/openmanet/openmanetd/internal/system"
 	"github.com/openmanet/openmanetd/internal/util"
 )
 
@@ -34,9 +37,20 @@ type Deps struct {
 	Log zerolog.Logger
 	// Clock is the monotonic clock. Optional: SystemClock.
 	Clock Clock
-	// Claims reports the held slot for the gateway responder's gate; nil
-	// until the claims role exists, which keeps the responder closed.
+	// Claims reports the held slot for the gateway responder's gate when
+	// the claims role is off (Originators nil); nil keeps the responder
+	// closed. With the claims role on, its claimant is the holder.
 	Claims ClaimHolder
+	// Originators reads the originators in batctl oj. It turns on the
+	// claims role (claimant and rendezvous); nil leaves it off, which only
+	// tests of the other roles do: production wiring must set it.
+	Originators func(ctx context.Context) ([]MAC, error)
+	// Renumber applies a slot and reboots. Optional: UCIRenumber on the
+	// real UCI readers, network reload and reboot.
+	Renumber Renumberer
+	// RenumberMark keeps the renumber hold across the reboot. Optional:
+	// FileMark at DefaultRenumberMarkPath.
+	RenumberMark RenumberMark
 	// Rand supplies nonces, the boot ID and jitter. Optional: crypto/rand.
 	Rand io.Reader
 	// Gateways reads batctl gwj (batmanadv.GetMeshGateways, converted).
@@ -85,9 +99,13 @@ type Deps struct {
 
 // Manager runs MIND's roles: the responder on the packet socket and,
 // on the gateway poll, the gateway responder's gates and the gateway
-// follower. Claims and node info join it in later pieces.
+// follower; and the claims role (claimant and rendezvous store) on its own
+// loop. Node info joins it in a later piece.
 type Manager struct {
 	log       zerolog.Logger
+	codec     *BodyCodec
+	store     *ClaimStore
+	claimant  *Claimant
 	requester *Requester
 	responder *Responder
 	gwResp    *GatewayResponder
@@ -117,7 +135,7 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 		return nil, err
 	}
 
-	m := &Manager{deps: deps, log: deps.Log, seen: NewSeenSet(), ready: make(chan struct{})}
+	m := &Manager{deps: deps, log: deps.Log, codec: codec, seen: NewSeenSet(), ready: make(chan struct{})}
 
 	m.requester, err = NewRequester(RequesterConfig{
 		Keys: deps.Keys, Codec: codec, Rand: deps.Rand, Clock: deps.Clock, Self: deps.Self, Boot: deps.Boot,
@@ -126,8 +144,13 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 		return nil, err
 	}
 
+	holder, handlers, err := m.newClaims()
+	if err != nil {
+		return nil, err
+	}
+
 	m.gwResp, err = NewGatewayResponder(GatewayResponderDeps{
-		Claims:         deps.Claims,
+		Claims:         holder,
 		DHCPConfigured: deps.DHCPConfigured,
 		Addrs:          deps.Addrs,
 		Hostname:       deps.Hostname,
@@ -139,13 +162,21 @@ func New(enabled bool, deps Deps) (*Manager, error) {
 		return nil, err
 	}
 
+	handlers[TypeGatewayRequest] = m.gwResp.Handle
+
+	var observe func(Header)
+	if m.claimant != nil {
+		observe = func(h Header) { m.claimant.ObserveBoot(h.Src, h.Boot) }
+	}
+
 	m.responder, err = NewResponder(ResponderConfig{
 		Keys:     deps.Keys,
 		Seen:     m.seen,
 		Codec:    codec,
 		Rand:     deps.Rand,
 		Now:      deps.Clock.Now,
-		Handlers: map[MessageType]HandlerFunc{TypeGatewayRequest: m.gwResp.Handle},
+		Handlers: handlers,
+		Observe:  observe,
 		Self:     deps.Self,
 		Boot:     deps.Boot,
 	})
@@ -244,6 +275,23 @@ func (d *Deps) fillSystem() {
 		d.Hostname = os.Hostname
 	}
 
+	if d.Renumber == nil {
+		d.Renumber = UCIRenumber{
+			Network:       network.NewUCINetworkConfigReader(),
+			DHCP:          network.NewUCIDHCPConfigReader(),
+			OpenMANET:     network.NewUCIOpenMANETConfigReader(),
+			ReloadNetwork: network.ReloadNetwork,
+			Reboot:        system.Reboot,
+			Log:           d.Log,
+			Interface:     d.Interface,
+			Subnet:        d.Subnet,
+		}
+	}
+
+	if d.RenumberMark == nil {
+		d.RenumberMark = FileMark{Path: DefaultRenumberMarkPath}
+	}
+
 	if d.Route == nil {
 		d.Route = network.ReplaceDefaultRoute
 	}
@@ -316,6 +364,10 @@ func (m *Manager) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 
 	wg.Go(func() { m.serveLoop(ctx) })
+
+	if m.claimant != nil {
+		wg.Go(func() { m.claimLoop(ctx) })
+	}
 
 	defer wg.Wait()
 	defer cancel()
@@ -430,7 +482,7 @@ func (m *Manager) serve(ctx context.Context, t Transport) (bool, error) {
 		})
 	}
 
-	err := m.responder.Serve(sessCtx, t, m.requester.Deliver)
+	err := m.responder.Serve(sessCtx, t, m.sink)
 
 	cancel()
 	wg.Wait()
@@ -462,4 +514,140 @@ func (m *Manager) wait(ctx context.Context, d time.Duration) bool {
 	case <-t.C():
 		return true
 	}
+}
+
+// newClaims builds the claims role when Originators is set and returns the
+// gateway responder's claim holder and the request handlers so far.
+func (m *Manager) newClaims() (ClaimHolder, map[MessageType]HandlerFunc, error) {
+	handlers := make(map[MessageType]HandlerFunc, 3) // GW_REQ, CLAIM, LINK_REQ
+
+	if m.deps.Originators == nil {
+		return m.deps.Claims, handlers, nil
+	}
+
+	jitterRand := m.deps.Rand
+	if m.deps.NoJitter {
+		jitterRand = nil
+	}
+
+	m.store = NewClaimStore(m.deps.Self, m.deps.Subnet, m.deps.Clock.Now, m.notify)
+
+	claimant, err := NewClaimant(ClaimantDeps{
+		Input:    m.claimInput,
+		Sender:   RequesterClaims{R: m.requester},
+		Store:    m.store,
+		Renumber: m.deps.Renumber,
+		Mark:     m.deps.RenumberMark,
+		Clock:    m.deps.Clock,
+		Rand:     jitterRand,
+		Log:      m.deps.Log,
+		Subnet:   m.deps.Subnet,
+		Self:     m.deps.Self,
+		Boot:     m.deps.Boot,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	m.claimant = claimant
+	handlers[TypeClaim] = m.store.Handle
+	handlers[TypeLinkRequest] = claimant.HandleLink
+
+	return claimant, handlers, nil
+}
+
+// Claimant returns the claimant, or nil when the claims role is off.
+func (m *Manager) Claimant() *Claimant { return m.claimant }
+
+// ClaimStore returns the rendezvous store, or nil when the claims role is
+// off.
+func (m *Manager) ClaimStore() *ClaimStore { return m.store }
+
+// errNoAddress is returned while a configured node's mesh interface has
+// no IPv4 address (netifd is bringing it up). The check is skipped rather
+// than read as "no address", which would make an established node claim
+// its first choice and renumber.
+var errNoAddress = errors.New("mind: configured, but the mesh interface has no IPv4 address yet")
+
+// claimInput reads the node state for a claim check.
+func (m *Manager) claimInput(ctx context.Context) (ClaimInput, error) {
+	origs, err := m.deps.Originators(ctx)
+	if err != nil {
+		return ClaimInput{}, err
+	}
+
+	gateway, err := m.deps.GatewayMode(ctx)
+	if err != nil {
+		return ClaimInput{}, err
+	}
+
+	configured, err := m.deps.DHCPConfigured()
+	if err != nil {
+		return ClaimInput{}, fmt.Errorf("mind: dhcpconfigured: %w", err)
+	}
+
+	addrs, err := m.deps.Addrs(m.deps.Interface)
+	if err != nil {
+		return ClaimInput{}, err
+	}
+
+	in := ClaimInput{Originators: origs, Gateway: gateway, Configured: configured}
+
+	if i := slices.IndexFunc(addrs, func(a netip.Addr) bool { return a.Unmap().Is4() }); i >= 0 {
+		in.Address = addrs[i].Unmap()
+	} else if configured {
+		return ClaimInput{}, errNoAddress
+	}
+
+	return in, nil
+}
+
+// notify sends a rendezvous store's CLAIM_NOTICE; one for this node goes
+// straight to its claimant.
+func (m *Manager) notify(dst MAC, n *mindv1.ClaimNotice) {
+	if dst == m.deps.Self {
+		if m.claimant != nil {
+			m.claimant.OnNotice(dst, n)
+		}
+
+		return
+	}
+
+	if err := m.requester.Notify(dst, n); err != nil {
+		m.log.Debug().Err(err).Str("claimant", dst.String()).Msg("mind: send claim notice")
+	}
+}
+
+// sink takes the frames addressed to this node that are not requests:
+// notices go to the claimant, replies to the requester.
+func (m *Manager) sink(h Header, frame []byte) {
+	if h.Type != TypeClaimNotice {
+		m.requester.Deliver(h, frame)
+
+		return
+	}
+
+	if m.claimant == nil || len(frame) < BodyOffset {
+		return
+	}
+
+	msg, err := m.codec.DecodeReceived(&h, frame[BodyOffset:])
+	if err != nil {
+		return
+	}
+
+	if n, ok := msg.(*mindv1.ClaimNotice); ok {
+		m.claimant.OnNotice(h.Src, n)
+	}
+}
+
+// claimLoop runs the claimant once a socket is open.
+func (m *Manager) claimLoop(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-m.ready:
+	}
+
+	m.claimant.Run(ctx)
 }

@@ -794,3 +794,35 @@ func TestResponder_serveDropsWhenWorkersBusy(t *testing.T) {
 	assert.Len(t, tr.Written(), mind.ServeWorkers)
 	assert.Equal(t, mind.ServeWorkers, f.Calls())
 }
+
+func TestResponder_serveObservesFramesForThisNode(t *testing.T) {
+	f := newResponderFixture(t, nil, nil)
+
+	seen := make(chan mind.Header, 4) // one per frame queued below
+
+	r, err := mind.NewResponder(mind.ResponderConfig{
+		Self: f.self, Keys: f.keys, Codec: f.codec, Now: f.clock.Now,
+		Observe: func(h mind.Header) { seen <- h },
+	})
+	require.NoError(t, err)
+
+	f.r = r
+	tr := newFakeTransport()
+
+	reply, _ := f.request(t, f.peer, mind.TypeLinkResponse, &mindv1.LinkResponse{}, nil)
+	request, _ := f.request(t, f.peer, mind.TypeLinkRequest, &mindv1.LinkRequest{}, nil)
+	other, _ := f.request(t, f.peer, mind.TypeLinkRequest, &mindv1.LinkRequest{}, nil)
+	other[0] ^= 0x02 // addressed to another node
+
+	tr.in <- other
+
+	tr.in <- reply
+
+	tr.in <- request
+
+	startServe(t, f, tr, nil)
+
+	assert.Equal(t, mind.TypeLinkResponse, (<-seen).Type, "replies are observed")
+	assert.Equal(t, mind.TypeLinkRequest, (<-seen).Type, "requests are observed even with no handler")
+	assert.Empty(t, seen, "a frame for another node is not")
+}

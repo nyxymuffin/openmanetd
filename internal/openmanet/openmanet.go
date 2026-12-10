@@ -124,10 +124,10 @@ func Start(staticFS fs.FS) {
 			IFace:                      cfg.GetMeshNetInterface(),
 			BatInterface:               cfg.GetBatmanInterface(),
 			SocketPath:                 cfg.GetAlfredSocketPath(),
-			GatewayDataType:            alfredGatewayEnabled(cfg.GetAlfredDataTypeGateway(), cfg.GetMindEnable()),
+			GatewayDataType:            alfredWorkerEnabled(cfg.GetAlfredDataTypeGateway(), cfg.GetMindEnable()),
 			NodeDataType:               cfg.GetAlfredDataTypeNode(),
 			PositionDataType:           cfg.GetAlfredDataTypePosition(),
-			AddressReservationDataType: cfg.GetAlfredDataTypeAddressReservation(),
+			AddressReservationDataType: alfredWorkerEnabled(cfg.GetAlfredDataTypeAddressReservation(), cfg.GetMindEnable()),
 			MeshNeighborsDataType:      cfg.GetAlfredDataTypeMeshNeighbors(),
 			NodeExpiry:                 cfg.GetAlfredNodeExpiry(),
 			DB:                         db,
@@ -142,10 +142,11 @@ func Start(staticFS fs.FS) {
 	}, log)
 
 	// MIND (mind.enable) runs beside ALFRED until ALFRED is removed; its
-	// gateway lookup replaces the ALFRED gateway workers, which are kept
-	// off above while it is enabled.
-	if startMind(ctx, cfg, logger.GetLogger("mind")) {
-		log.Info().Msg("MIND enabled; ALFRED gateway workers stay off")
+	// gateway lookup and address claims replace the ALFRED gateway and
+	// address reservation workers, which are kept off above while it is
+	// enabled.
+	if startMind(ctx, cfg, batctlSnapshotter, logger.GetLogger("mind")) {
+		log.Info().Msg("MIND enabled; ALFRED gateway and address reservation workers stay off")
 	}
 
 	// Clear the batman-adv hosts file on startup
