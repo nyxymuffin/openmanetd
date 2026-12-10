@@ -167,20 +167,8 @@ describe('TestCommsSecureChip', () => {
 });
 
 describe('TestCommsChannelNames', () => {
-  let store;
-
-  beforeEach(() => {
-    store = new Map();
-    vi.stubGlobal('localStorage', {
-      getItem: (k) => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: (k) => store.delete(k),
-      clear: () => store.clear(),
-    });
-  });
-
   afterEach(() => {
-    vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it('shows the names stored on the node', async () => {
