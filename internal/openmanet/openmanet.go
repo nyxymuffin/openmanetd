@@ -175,13 +175,13 @@ func Start(staticFS fs.FS) {
 		PersistentLogDir:    "/etc/openmanetd/sysupgrade",
 	})
 
-	// MACsec group keys: restore stored groups in the background, since
-	// UCI reloads and link creation must not delay the API coming up.
+	// Group keys: restore the stored group in the background, since
+	// starting ESP must not delay the API coming up. The MACsec merge
+	// watchdog does not run: groups are carried by ESP.
 	groupKeyLog := logger.GetLogger("groupkeys")
-	groupKeys := newGroupKeyManager(cfg, groupKeyLog)
+	groupKeys := newGroupKeyManager(cfg, db, groupKeyLog)
 
 	go reconcileGroupKeys(ctx, groupKeys, groupKeyLog)
-	go watchGroupKeys(ctx, groupKeys, groupKeyLog)
 
 	// One TTL-bounded wireless cache serves both the API handlers and
 	// the instrumentation snapshotter, so the snapshot adds no netlink

@@ -116,6 +116,9 @@ type Manager struct {
 	// 1500). Nil drops them.
 	Warn  func(msg string)
 	Store *Store
+	// ESP, when set, carries the group with ESP between mesh nodes instead
+	// of MACsec (see ESPRunner). MACsec leftovers are removed on start.
+	ESP *ESPSettings
 	// sem serializes whole operations, which span UCI writes, exec
 	// calls and reloads; a channel lets waiters honor ctx.
 	sem     chan struct{}
@@ -547,6 +550,15 @@ func (m *Manager) removeLegacy(ctx context.Context) error {
 
 // present reports whether any piece of rec's group exists on the node.
 func (m *Manager) present(rec Record) bool {
+	if m.ESP != nil && m.ESP.Runner.Stats().Running {
+		return true
+	}
+
+	return m.macsecPresent(rec)
+}
+
+// macsecPresent reports whether any piece of rec's MACsec group exists.
+func (m *Manager) macsecPresent(rec Record) bool {
 	return m.Sys.LinkExists(LinkName) ||
 		m.Sys.LinkExists(VLANName(m.Parent(), rec.Identity())) ||
 		MeshBridgeHasGroup(m.UCI(), m.MeshBridge())
@@ -602,6 +614,14 @@ func (m *Manager) warn(msg string) {
 // config, then swaps the link into the mesh bridge in place of bat0. The
 // link must exist before the supplicant so hostap adopts it.
 func (m *Manager) start(ctx context.Context, rec Record) error {
+	if m.ESP != nil {
+		return m.startESP(ctx, rec)
+	}
+
+	return m.startMACsec(ctx, rec)
+}
+
+func (m *Manager) startMACsec(ctx context.Context, rec Record) error {
 	id := rec.Identity()
 	parent := m.Parent()
 	vlan := VLANName(parent, id)
@@ -640,6 +660,14 @@ func (m *Manager) start(ctx context.Context, rec Record) error {
 // puts bat0 back in the mesh bridge, then deletes the link and VLAN.
 // Every step runs even if an earlier one fails; the errors are joined.
 func (m *Manager) stop(ctx context.Context, rec Record) error {
+	if m.ESP != nil {
+		return m.stopESP(ctx, rec)
+	}
+
+	return m.stopMACsec(ctx, rec)
+}
+
+func (m *Manager) stopMACsec(ctx context.Context, rec Record) error {
 	var errs []error
 
 	add := func(what string, err error) {
@@ -726,6 +754,10 @@ func (m *Manager) status(ctx context.Context, rec Record) Status {
 		st.State = StateDisabled
 
 		return st
+	}
+
+	if m.ESP != nil {
+		return m.espStatus(st)
 	}
 
 	out, err := m.Sys.SupplicantStatus(ctx, NetworkName, VLANName(m.Parent(), rec.Identity()))
