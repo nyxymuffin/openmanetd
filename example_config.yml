@@ -34,6 +34,18 @@ comms:
   # first). 0 = unmarked best-effort (pre-1.4 behavior). Out-of-range
   # values clamp into [0, 63].
   # dscp: 46
+  # P25 AES-256 voice encryption (algorithm 0x84) per talk group. Talk
+  # group number -> key ID; the key with that ID must be in keyFile, or
+  # comms refuses to start. Encrypted talk groups are strict: clear calls
+  # are dropped, and so are encrypted calls on any talk group without the
+  # matching key. Anyone with the key and talk group can interoperate,
+  # including P25 equipment behind a gateway. keyFile holds one
+  # "<key ID> <64 hex digits>" per line (# comments allowed); chmod 600 it.
+  # Keys never appear in logs, snapshots or the API.
+  # encryption:
+  #   keyFile: /etc/openmanetd/keys
+  #   talkGroups:
+  #     2: 0x1234
   # Playback device buffer depth in ms. The value becomes the ALSA period
   # size; the playback ring holds 3 periods, so device latency scales at
   # roughly 3x this value (USB audio devices round each period up to the

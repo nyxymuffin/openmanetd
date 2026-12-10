@@ -145,6 +145,36 @@ func TestGetCommsExternalVocoder(t *testing.T) {
 	}
 }
 
+func TestGetCommsEncryption(t *testing.T) {
+	v := viper.New()
+	cfg := New(v)
+
+	if got := cfg.GetCommsKeyFile(); got != DefaultCommsKeyFile {
+		t.Errorf("GetCommsKeyFile() unset = %q, want %q", got, DefaultCommsKeyFile)
+	}
+
+	if got := cfg.GetCommsEncryptedTalkGroups(); len(got) != 0 {
+		t.Errorf("GetCommsEncryptedTalkGroups() unset = %v, want empty", got)
+	}
+
+	v.SetConfigType("yaml")
+
+	yml := "comms:\n  encryption:\n    keyFile: /tmp/keys\n    talkGroups:\n      2: 0x1234\n"
+	if err := v.ReadConfig(strings.NewReader(yml)); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg = New(v)
+
+	if got := cfg.GetCommsKeyFile(); got != "/tmp/keys" {
+		t.Errorf("GetCommsKeyFile() = %q, want /tmp/keys", got)
+	}
+
+	if got := cfg.GetCommsEncryptedTalkGroups()["2"]; got != 0x1234 {
+		t.Errorf("GetCommsEncryptedTalkGroups()[2] = %v, want 0x1234", got)
+	}
+}
+
 func TestGetCommsInterface_followsMeshNetInterfaceReload(t *testing.T) {
 	v := viper.New()
 	v.Set("meshNetInterface", "wlh0")

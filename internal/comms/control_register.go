@@ -181,5 +181,9 @@ func (cfg *CommsConfig) Validate() error {
 		return errors.New("comms: unknown ControlSource " + name)
 	}
 
+	if _, err := parseEncryptedTalkGroups(cfg.EncryptedTalkGroups); err != nil {
+		return err
+	}
+
 	return nil
 }

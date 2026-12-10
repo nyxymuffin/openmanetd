@@ -243,6 +243,8 @@ type Config struct {
 	CommsInterface                            string
 	CommsVocoderPath                          string
 	CommsExternalVocoder                      string
+	CommsKeyFile                              string
+	CommsEncryptedTalkGroups                  map[string]any
 	onChangeCallbacks                         []func(*Config)
 	AlfredNodeExpiry                          time.Duration
 	BLOSStatusWorkerInterval                  int
@@ -475,6 +477,8 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	c.CommsInterface = c.v.GetString("comms.interface")
 	c.CommsVocoderPath = c.v.GetString("comms.vocoderPath")
 	c.CommsExternalVocoder = c.v.GetString("comms.externalVocoder")
+	c.CommsKeyFile = c.v.GetString("comms.encryption.keyFile")
+	c.CommsEncryptedTalkGroups = c.v.GetStringMap("comms.encryption.talkGroups")
 
 	if c.v.IsSet("comms.debug") {
 		c.CommsDebug = c.v.GetBool("comms.debug")
@@ -1385,6 +1389,33 @@ func (c *Config) GetCommsExternalVocoder() string {
 	defer c.mu.RUnlock()
 
 	return c.CommsExternalVocoder
+}
+
+// DefaultCommsKeyFile is where comms looks for AES-256 talk group keys when
+// comms.encryption.keyFile is unset.
+const DefaultCommsKeyFile = "/etc/openmanetd/keys"
+
+// GetCommsKeyFile returns comms.encryption.keyFile, the file holding the
+// AES-256 keys for encrypted talk groups, or DefaultCommsKeyFile.
+func (c *Config) GetCommsKeyFile() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.CommsKeyFile == "" {
+		return DefaultCommsKeyFile
+	}
+
+	return c.CommsKeyFile
+}
+
+// GetCommsEncryptedTalkGroups returns comms.encryption.talkGroups as read:
+// talk group number → key ID. comms validates the entries. Nil or empty
+// means every talk group is clear.
+func (c *Config) GetCommsEncryptedTalkGroups() map[string]any {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsEncryptedTalkGroups
 }
 
 // GetCommsDSCP returns the DSCP for outgoing RTP/RTCP voice sockets,

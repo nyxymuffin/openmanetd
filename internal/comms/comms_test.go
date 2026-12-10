@@ -31,7 +31,7 @@ func makeRTPBytes(t *testing.T, _ uint16) []byte {
 	}
 	defer sess.Close() //nolint:errcheck
 
-	if err := sess.Send([]byte{0xAA, 0xBB}); err != nil {
+	if err := sess.Send([]byte{0xAA, 0xBB}, nil); err != nil {
 		t.Fatal(err)
 	}
 

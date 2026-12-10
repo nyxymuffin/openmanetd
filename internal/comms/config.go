@@ -44,12 +44,16 @@ type BroadcastCapture interface {
 // incoming stream) and cleared by halfDuplexDecayLoop on a coarse 100 ms
 // ticker once every gate's window has expired.
 type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directly above the broadcastStream field it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
-	Encoder         codec.AudioEncoder
-	WebBridge       *webaudio.Bridge
-	WebEvtSrc       *control.WebEventSource
-	LocalIP         atomic.Pointer[string]
-	BroadcastTap    atomic.Pointer[chan []float32]
-	Ports           []*PortChannel
+	Encoder      codec.AudioEncoder
+	WebBridge    *webaudio.Bridge
+	WebEvtSrc    *control.WebEventSource
+	LocalIP      atomic.Pointer[string]
+	BroadcastTap atomic.Pointer[chan []float32]
+	Ports        []*PortChannel
+	// txMu serializes sendToAllPorts: web clients inject frames from
+	// concurrent RPC goroutines, but rtp.Session.Send and a port's cipher
+	// TX state are single-writer.
+	txMu            sync.Mutex
 	BeepBufferStart []int16
 	BeepBufferStop  []int16
 	// PlaybackOutputLatency is the actual output latency the backend
@@ -203,7 +207,14 @@ type CommsConfig struct {
 	VocoderPath string
 	// ExternalVocoder is an operator-supplied vocoder library the helper
 	// uses instead of its built-in one; empty means built-in.
-	ExternalVocoder        string
+	ExternalVocoder string
+	// KeyFile holds the AES-256 keys for encrypted talk groups, one
+	// "<key ID> <64 hex digits>" per line.
+	KeyFile string
+	// EncryptedTalkGroups maps talk group number → key ID for talk groups
+	// that carry P25 AES-256 voice, as read from config; Validate checks
+	// it. Empty means every talk group is clear.
+	EncryptedTalkGroups    map[string]any
 	McastPorts             []McastPortConfig
 	HalfDuplexThreshold    time.Duration
 	audioInitRetryDelay    time.Duration
@@ -276,6 +287,8 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		HalfDuplexThreshold:      cfg.HalfDuplexThreshold,
 		VocoderPath:              cfg.VocoderPath,
 		ExternalVocoder:          cfg.ExternalVocoder,
+		KeyFile:                  cfg.KeyFile,
+		EncryptedTalkGroups:      cfg.EncryptedTalkGroups,
 		DSCP:                     cfg.DSCP,
 		PlaybackLatencyMs:        cfg.PlaybackLatencyMs,
 		CaptureLatencyMs:         cfg.CaptureLatencyMs,

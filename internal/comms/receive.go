@@ -280,6 +280,14 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 		// the next decay tick still observes the channel as busy.
 		pc.MarkRemoteRx(rt)
 
+		// Encryption policy: decrypt in place, or drop a frame this talk
+		// group cannot play (clear on an encrypted talk group, or a key it
+		// does not hold). The channel still counts as busy above, so
+		// half-duplex never talks over a call it cannot hear.
+		if !pc.admitRxFrame(pkt.Payload, pkt.GetExtension(rtp.CryptExtensionID)) {
+			continue
+		}
+
 		// Pass the pion payload directly to the jitter buffer; push()
 		// performs its own defensive copy so a separate copy here is
 		// unnecessary — the receive buffer (buf) is reused on the next

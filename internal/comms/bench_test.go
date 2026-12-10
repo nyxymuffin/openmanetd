@@ -40,7 +40,7 @@ func BenchmarkRTPSessionSend(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		if err := sess.Send(payload); err != nil {
+		if err := sess.Send(payload, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

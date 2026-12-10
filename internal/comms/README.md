@@ -468,6 +468,45 @@ RTP encapsulation details:
 - **SSRC**: `rtp.SSRCFromID(RtpID)` (FNV-1a 32-bit hash; falls back to
   hostname, then local IP)
 
+### Encrypted talk groups
+
+`comms.encryption.talkGroups` maps talk group numbers to key IDs in
+`comms.encryption.keyFile` (default `/etc/openmanetd/keys`, one
+`<key ID> <64 hex digits>` per line). Those talk groups carry P25 AES-256
+voice (TIA-102 algorithm `0x84`, package `p25crypt`): each 11-byte IMBE
+codeword is XORed with AES-256-OFB keystream, so the payload size is
+unchanged and the frames can pass to P25 systems that hold the same key.
+
+Every encrypted packet carries its encryption sync in an RFC 8285 one-byte
+header extension, ID `rtp.CryptExtensionID` (1), 13 bytes:
+
+| Bytes | Field |
+|---|---|
+| 0 | Algorithm ID (`0x84`) |
+| 1–2 | Key ID, big-endian |
+| 3–11 | Message indicator (MI) |
+| 12 | Frame index in the superframe, 0–17 |
+
+Clear packets carry no extension and are byte-identical to before. A
+sender draws a random MI at the start of each call (after 200 ms without a
+frame) and steps it with the P25 LFSR every 18 frames, as a P25 radio
+does. Because every packet is self-describing, a receiver can join
+mid-call without waiting for a header.
+
+Policy is applied in `receiveLoop` before the jitter buffer (`admitRxFrame`):
+an encrypted talk group decrypts frames with its key ID and drops clear
+frames (strict mode); any talk group drops encrypted frames it holds no key
+for. Dropped frames still mark the channel busy for half-duplex. The web
+client never sees keys or ciphertext: it receives decrypted frames and its
+TX frames are encrypted on the node. A bad config or a missing key stops
+comms from starting rather than running a secure talk group in the clear.
+The `crypt_*` counters in `comms.ports[*]` show the outcome
+(`docs/instrumentation-snapshot.md`).
+
+P25 encryption has no integrity check: a receiver with the right key ID
+but a different key plays noise, and frames are not protected against
+tampering or replay.
+
 ### RTP ID and SSRC
 
 `comms.rtpId` controls SSRC derivation:

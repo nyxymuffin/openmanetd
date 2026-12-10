@@ -85,6 +85,8 @@ func (m *CommsManager) buildCommsConfig() *CommsConfig {
 		BluetoothOutputDevice:    m.cfg.GetCommsBluetoothPttBluetoothOutputDevice(),
 		VocoderPath:              m.cfg.GetCommsVocoderPath(),
 		ExternalVocoder:          m.cfg.GetCommsExternalVocoder(),
+		KeyFile:                  m.cfg.GetCommsKeyFile(),
+		EncryptedTalkGroups:      m.cfg.GetCommsEncryptedTalkGroups(),
 		DSCP:                     m.cfg.GetCommsDSCP(),
 		PlaybackLatencyMs:        m.cfg.GetCommsPlaybackLatencyMs(),
 		CaptureLatencyMs:         m.cfg.GetCommsCaptureLatencyMs(),

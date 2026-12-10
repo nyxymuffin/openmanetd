@@ -43,7 +43,7 @@ Every snapshot is a single JSON object with this shape:
 
 ```json
 {
-  "schema_version": "2.0.0",
+  "schema_version": "2.1.0",
   "captured_at_start": "2026-04-09T12:34:56.789012345Z",
   "captured_at_end":   "2026-04-09T12:34:56.789013101Z",
   "daemon": { ... },
@@ -60,7 +60,7 @@ Every snapshot is a single JSON object with this shape:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `2.0.0` (2.0.0 removed `comms.fec_adapter` when comms switched from Opus to IMBE). |
+| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `2.1.0` (2.0.0 removed `comms.fec_adapter` when comms switched from Opus to IMBE; 2.1.0 added the `comms.ports[*]` encryption fields). |
 | `captured_at_start` | RFC3339 timestamp | Wall-clock time when the capture loop began reading counters. |
 | `captured_at_end` | RFC3339 timestamp | Wall-clock time when the capture loop finished. The difference `captured_at_end - captured_at_start` bounds the counter-read skew window; in practice this is microseconds, but it can stretch into milliseconds when the `wireless` section's cache is cold (the first `Refresh` after the 5 s TTL walks netlink under the registry mutex). |
 | `daemon.version` | string | openmanetd build version. Empty until the build system populates it. |
@@ -228,6 +228,11 @@ One entry per configured multicast talk group. The slice order mirrors
 | `rx_parse_errs` | count | Packets that failed `rtp.ParseIncoming`. Sustained nonzero deltas indicate a non-RTP sender aliasing the port. Only counted while the port is receive-enabled — muted ports discard packets before parsing, so a muted port always shows a zero delta here regardless of traffic. |
 | `rx_pushed` | count | Packets that `PushWithSSRC` accepted into the jitter buffer. In a healthy stream, `rx_pushed ≈ rx_pkts - rx_loopback - rx_parse_errs`. |
 | `rx_push_rejected` | count | Packets that `PushWithSSRC` rejected as stale-cursor, duplicate, overflow, or oversized (payload larger than one 11-byte IMBE codeword). A sustained nonzero delta with `jitter.ssrc_resets` flat indicates a consumer-side cursor-advance bug, sender reordering, or a non-IMBE sender aliasing the port. |
+| `encrypted` | bool | The port's talk group carries P25 AES-256 voice (`comms.encryption.talkGroups`). Encrypted talk groups are strict: clear frames are dropped. |
+| `crypt_tx_encrypted` | count | Frames this port sent encrypted. Should track sent frames one for one on an encrypted talk group. |
+| `crypt_rx_decrypted` | count | Received encrypted frames decrypted and passed to the jitter buffer. |
+| `crypt_rx_no_key` | count | Received encrypted frames dropped because this talk group has no matching key: the talk group is clear, or the sender used another key ID or algorithm. Nonzero means a peer is transmitting encrypted on this talk group with a key this node lacks. |
+| `crypt_rx_clear_denied` | count | Clear frames dropped by an encrypted talk group (strict mode). Nonzero means a peer is talking in the clear on a talk group this node treats as secure — usually a node missing the `comms.encryption` config. |
 | `web_popped_skipped` | count | `webPlayoutLoop` observed the jitter buffer advancing past a missing sequence number (only happens when the buffer is half-full of out-of-order packets). Zero on the portaudio playout path. |
 | `jitter.overflows` | count | Incoming packets rejected because the jitter buffer was full. Sustained non-zero deltas across snapshots mean the receiver is behind the sender or the network is bursting. |
 | `jitter.ssrc_resets` | count | Mid-stream SSRC transitions the jitter buffer handled by resetting. High values (multiple per minute) suggest multiple talkers or sender restarts. |
@@ -519,6 +524,16 @@ thumb in order and flag anything that fits.
    the restore, or the link dropped again (or the tone was turned off)
    before it could play. `transitions` climbing quickly with a small
    `last_outage_ns` is a flapping link.
+23. **Encrypted talk group hears nothing.** Read the port's crypt
+   counters together. `rx_pushed` flat with `crypt_rx_no_key` rising: a
+   peer transmits encrypted with a key ID this node lacks (or this talk
+   group is clear here). `crypt_rx_clear_denied` rising: a peer is in the
+   clear on a talk group this node treats as encrypted — one side is
+   missing `comms.encryption`. `crypt_rx_decrypted` rising but audio is
+   garbled noise: both sides use the same key ID with different keys;
+   P25 encryption has no integrity check, so this cannot be detected in
+   the counters. The channel still counts as busy for half-duplex in all
+   these cases.
 
 ## Skew note
 

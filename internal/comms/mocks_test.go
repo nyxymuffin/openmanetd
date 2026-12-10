@@ -275,22 +275,29 @@ func (m *mockEventSource) Events(_ context.Context) <-chan control.PTTEvent {
 
 // ─── mockRTPSender ───────────────────────────────────────────────────────────
 
-// mockRTPSender satisfies RTPSender. Sent payloads accumulate in Payloads.
+// mockRTPSender satisfies RTPSender. Sent payloads accumulate in Payloads
+// and their header extensions (nil for clear frames) in Exts.
 type mockRTPSender struct {
 	sendErr  error
 	Payloads [][]byte
+	Exts     [][]byte
 	mu       sync.Mutex
 }
 
-func (m *mockRTPSender) Send(payload []byte) error {
+func (m *mockRTPSender) Send(payload, ext []byte) error {
 	if m.sendErr != nil {
 		return m.sendErr
 	}
 
 	m.mu.Lock()
-	cp := make([]byte, len(payload))
-	copy(cp, payload)
-	m.Payloads = append(m.Payloads, cp)
+	m.Payloads = append(m.Payloads, append([]byte(nil), payload...))
+
+	var extCopy []byte
+	if ext != nil {
+		extCopy = append([]byte{}, ext...)
+	}
+
+	m.Exts = append(m.Exts, extCopy)
 	m.mu.Unlock()
 
 	return nil

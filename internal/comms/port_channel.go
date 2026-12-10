@@ -97,8 +97,11 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	Receiver       *rtp.SwappableReceiver
 	Jitter         *rtp.JitterBuffer
 	PlaybackBuffer chan []int16 // set once, with Receiver (buildSinglePortChannel); read lock-free
-	cfg            McastPortConfig
-	RxGate         control.HalfDuplexGate
+	// crypt is the talk group's encryption state, nil for a clear talk
+	// group. Set by buildPortCrypt before the runtime is published.
+	crypt  *portCrypt
+	cfg    McastPortConfig
+	RxGate control.HalfDuplexGate
 	// mutedRxAt is the unix nanos of the last peer RTP that arrived while the
 	// port was muted. RxGate skips those; the link check counts both.
 	mutedRxAt         atomic.Int64
@@ -110,6 +113,7 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	RxPushed          atomic.Int64
 	RxPushRejected    atomic.Int64
 	WebPoppedSkipped  atomic.Int64
+	cryptCounters
 	// QoSDSCP and QoSSOPriority record the QoS marking the kernel actually
 	// holds on this port's RTP sender socket (read back after
 	// setQoSMarking at build time; RTCP carries identical marking). Both

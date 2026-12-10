@@ -589,6 +589,16 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		return fmt.Errorf("comms: failed to build decoders: %w", decErr)
 	}
 
+	// Encrypted talk groups: a missing key or bad config stops comms
+	// rather than letting a secure talk group run in the clear.
+	if cryptErr := cfg.buildPortCrypt(ports); cryptErr != nil {
+		for _, pc := range ports {
+			pc.closePartial()
+		}
+
+		return cryptErr
+	}
+
 	// ── assemble runtime ───────────────────────────────────────────────────
 	rt := &CommsRuntime{
 		Encoder:         enc,

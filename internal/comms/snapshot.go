@@ -86,6 +86,19 @@ type PortSnapshot struct {
 	// packets to advance the cursor past a missing frame. Zero on the
 	// hardware playout path.
 	WebPoppedSkipped int64 `json:"web_popped_skipped"`
+	// CryptTxEncrypted counts frames this port sent AES-256 encrypted.
+	CryptTxEncrypted int64 `json:"crypt_tx_encrypted"`
+	// CryptRxDecrypted counts received frames decrypted for playback.
+	CryptRxDecrypted int64 `json:"crypt_rx_decrypted"`
+	// CryptRxNoKey counts received encrypted frames dropped because this
+	// talk group holds no matching key (clear talk group, other key ID or
+	// algorithm, or a malformed sync).
+	CryptRxNoKey int64 `json:"crypt_rx_no_key"`
+	// CryptRxClearDenied counts clear frames dropped by an encrypted talk
+	// group (strict mode).
+	CryptRxClearDenied int64 `json:"crypt_rx_clear_denied"`
+	// Encrypted is true when the talk group carries AES-256 voice.
+	Encrypted bool `json:"encrypted"`
 	// SendEnabled is the runtime send-direction toggle. A port with
 	// SendEnabled=false will not open an encoder or publish TX frames.
 	SendEnabled bool `json:"send_enabled"`
@@ -201,6 +214,11 @@ func (pc *PortChannel) Snapshot(dst *PortSnapshot) {
 	dst.RxPushed = pc.RxPushed.Load()
 	dst.RxPushRejected = pc.RxPushRejected.Load()
 	dst.WebPoppedSkipped = pc.WebPoppedSkipped.Load()
+	dst.Encrypted = pc.crypt != nil
+	dst.CryptTxEncrypted = pc.CryptTxEncrypted.Load()
+	dst.CryptRxDecrypted = pc.CryptRxDecrypted.Load()
+	dst.CryptRxNoKey = pc.CryptRxNoKey.Load()
+	dst.CryptRxClearDenied = pc.CryptRxClearDenied.Load()
 	pc.Jitter.Snapshot(&dst.Jitter)
 	pc.RxGate.Snapshot(&dst.RxGate)
 }

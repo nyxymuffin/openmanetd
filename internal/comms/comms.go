@@ -2,6 +2,7 @@ package comms
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/codec"
 	"github.com/openmanet/openmanetd/internal/comms/control"
@@ -67,12 +68,25 @@ func (cfg *CommsConfig) sendToAllPorts(rt *CommsRuntime, payload []byte) {
 		return
 	}
 
+	rt.txMu.Lock()
+	defer rt.txMu.Unlock()
+
+	now := time.Now()
+
 	for _, pc := range rt.Ports {
 		if !pc.SendEnabled.Load() || pc.RTPSess == nil {
 			continue
 		}
 
-		if err := pc.RTPSess.Send(payload); err != nil {
+		frame, sync, sealErr := pc.sealTxFrame(payload, now)
+		if sealErr != nil {
+			// Never fall back to sending clear on an encrypted talk group.
+			cfg.Log.Warn().Err(sealErr).Int("port", pc.cfg.Port).Msg("comms: encrypt failed; frame not sent")
+
+			continue
+		}
+
+		if err := pc.RTPSess.Send(frame, sync); err != nil {
 			cfg.Log.Debug().Err(err).
 				Str("addr", pc.cfg.Address).
 				Int("port", pc.cfg.Port).

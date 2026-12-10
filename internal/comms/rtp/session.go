@@ -34,6 +34,12 @@ const (
 	streamMIMETypeIMBE = "audio/x-imbe"
 )
 
+// CryptExtensionID is the RFC 8285 one-byte header extension ID carrying
+// the P25 encryption sync of an encrypted IMBE frame: algorithm ID (1
+// byte), key ID (2, big-endian), message indicator (9) and the frame's
+// index in its superframe (1). Clear frames carry no extension.
+const CryptExtensionID = 1
+
 // ErrPayloadType is returned for an RTP packet that does not carry IMBE.
 var ErrPayloadType = errors.New("rtp: payload type is not IMBE")
 
@@ -52,7 +58,9 @@ var rtpMarshalPool = sync.Pool{ //nolint:gochecknoglobals
 // encoded IMBE frame over the network. Backed by Session in production;
 // tests inject mockRTPSender.
 type Sender interface {
-	Send(payload []byte) error
+	// Send ships payload as one RTP packet. A non-nil ext is sent as the
+	// CryptExtensionID header extension.
+	Send(payload, ext []byte) error
 }
 
 // Session frames outbound IMBE payloads as RTP packets and feeds them
@@ -203,6 +211,7 @@ func NewSession(
 	// one frame per packet, so every packet ends a talkspurt frame
 	// (matches pion Packetize, which marks the last packet of each frame).
 	s.hdr.Version = rtpVersion
+	s.hdr.Extensions = make([]pionrtp.Extension, 0, 1) // reused by Send
 	s.hdr.Marker = true
 	s.hdr.PayloadType = PayloadTypeIMBE
 	s.hdr.SSRC = ssrc
@@ -221,14 +230,28 @@ func NewSession(
 // the wire format is pinned byte-for-byte by TestPionRTPSession_WireFormat.
 //
 // An empty payload emits nothing but still advances the media clock,
-// preserving pion's Packetize/SkipSamples semantics.
+// preserving pion's Packetize/SkipSamples semantics. A non-nil ext (at most
+// 16 bytes) is carried as the CryptExtensionID one-byte header extension;
+// nil sends a plain header.
 //
 // Send is single-writer; see Session's type comment for the call invariant.
-func (s *Session) Send(payload []byte) error {
+func (s *Session) Send(payload, ext []byte) error {
 	if len(payload) == 0 {
 		s.timestamp += FrameSamples
 
 		return nil
+	}
+
+	// Reset, then reuse the one-element Extensions slice so this stays
+	// allocation-free; ≤16 bytes selects the RFC 8285 one-byte profile.
+	s.hdr.Extensions = s.hdr.Extensions[:0]
+	s.hdr.Extension = false
+	s.hdr.ExtensionProfile = 0
+
+	if ext != nil {
+		if err := s.hdr.SetExtension(CryptExtensionID, ext); err != nil {
+			return fmt.Errorf("rtp extension: %w", err)
+		}
 	}
 
 	s.hdr.SequenceNumber = s.sequencer.NextSequenceNumber()

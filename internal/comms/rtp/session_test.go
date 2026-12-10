@@ -169,7 +169,7 @@ func TestPionRTPSession_Send(t *testing.T) {
 	}
 	defer sess.Close() //nolint:errcheck
 
-	if err := sess.Send([]byte{1, 2, 3}); err != nil {
+	if err := sess.Send([]byte{1, 2, 3}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,7 +201,7 @@ func TestPionRTPSession_SequenceIncrement(t *testing.T) {
 	defer sess.Close() //nolint:errcheck
 
 	for range 3 {
-		if err := sess.Send([]byte{1}); err != nil {
+		if err := sess.Send([]byte{1}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -246,7 +246,7 @@ func TestPionRTPSession_WireFormat(t *testing.T) {
 
 	payloads := [][]byte{{0xA1, 0xA2, 0xA3}, {0xB1}, {0xC1, 0xC2}}
 	for _, p := range payloads {
-		if err := sess.Send(p); err != nil {
+		if err := sess.Send(p, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -306,15 +306,15 @@ func TestPionRTPSession_EmptyPayload(t *testing.T) {
 	}
 	defer sess.Close() //nolint:errcheck
 
-	if err := sess.Send([]byte{1}); err != nil {
+	if err := sess.Send([]byte{1}, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := sess.Send(nil); err != nil {
+	if err := sess.Send(nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := sess.Send([]byte{2}); err != nil {
+	if err := sess.Send([]byte{2}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -346,3 +346,72 @@ func TestPionRTPSession_Close(t *testing.T) {
 		t.Errorf("close error: %v", err)
 	}
 }
+
+// TestPionRTPSession_CryptExtension pins the encrypted wire format: the
+// sync rides as a one-byte RFC 8285 extension, ParseIncomingInto returns
+// it, and the next clear packet carries no extension at all.
+func TestPionRTPSession_CryptExtension(t *testing.T) {
+	rtpW := &mockWriter{}
+
+	sess, err := NewSession(0x1234, rtpW, &mockWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close() //nolint:errcheck
+
+	sync := []byte{0x84, 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8, 0, 17}
+	payload := make([]byte, 11)
+
+	if err := sess.Send(payload, sync); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sess.Send(payload, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var pkt pionrtp.Packet
+	if err := ParseIncomingInto(rtpW.Packets[0], &pkt); err != nil {
+		t.Fatal(err)
+	}
+
+	if pkt.ExtensionProfile != pionrtp.ExtensionProfileOneByte {
+		t.Errorf("profile 0x%04X, want one-byte 0xBEDE", pkt.ExtensionProfile)
+	}
+
+	if got := pkt.GetExtension(CryptExtensionID); string(got) != string(sync) {
+		t.Errorf("extension %x, want %x", got, sync)
+	}
+
+	if len(pkt.Payload) != len(payload) {
+		t.Errorf("payload %d bytes, want %d", len(pkt.Payload), len(payload))
+	}
+
+	if err := ParseIncomingInto(rtpW.Packets[1], &pkt); err != nil {
+		t.Fatal(err)
+	}
+
+	if pkt.Extension || pkt.GetExtension(CryptExtensionID) != nil {
+		t.Error("clear packet after an encrypted one carries an extension")
+	}
+}
+
+func TestPionRTPSession_SendAllocs(t *testing.T) {
+	sess, err := NewSession(0x1234, &nopWriter{}, &nopWriter{}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close() //nolint:errcheck
+
+	payload, sync := make([]byte, 11), make([]byte, 13)
+
+	for name, ext := range map[string][]byte{"clear": nil, "encrypted": sync} {
+		if n := testing.AllocsPerRun(100, func() { _ = sess.Send(payload, ext) }); n != 0 {
+			t.Errorf("%s Send: %v allocs, want 0", name, n)
+		}
+	}
+}
+
+type nopWriter struct{}
+
+func (nopWriter) Write(b []byte) (int, error) { return len(b), nil }
