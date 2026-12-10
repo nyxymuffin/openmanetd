@@ -302,8 +302,8 @@ func Start(staticFS fs.FS) {
 		SetupRNG:            setupRNG,
 	}
 
-	// buildWifiProvider returns nil when the manager is absent or its
-	// nl80211 client failed to initialize; both consumers then stay
+	// buildWifiProvider returns nil when nl80211 failed to initialize
+	// (NewDeviceSettings left WirelessConfig nil); both consumers then stay
 	// unset (name-based interface classification, no wifi handlers)
 	// instead of dereferencing a nil WirelessConfig. Reading the
 	// classifier through the cache also folds its Interfaces() walk

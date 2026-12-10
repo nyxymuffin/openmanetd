@@ -344,8 +344,9 @@ knows (`iw station dump` data via nl80211), read through the same
 TTL-bounded wireless cache the API handlers use. Values are therefore at
 most `DefaultWirelessCacheTTL` (5 s) old, and the netlink refresh that
 fills them is shared with — not added to — the API's own polling. The
-section is registered only when the mesh management workers are running
-(`alfred.enable`); on a daemon without them the section is absent.
+section is registered whenever the daemon's nl80211 client initialized at
+start, whatever `alfred.enable` says; it is absent only when nl80211 init
+failed (the device settings then run without a wireless client).
 
 ```json
 {

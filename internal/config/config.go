@@ -1695,10 +1695,6 @@ func (c *Config) GetTerminalShell() string {
 	return c.TerminalShell
 }
 
-// parseDurationOrDefault parses a Go duration string, returning def when
-// the value is empty, unparsable, or negative. "0" is an explicit,
-// accepted zero. The config package has no logger, so a bad value is
-// defaulted silently; the config tests pin that.
 // batmanInterface resolves batman.interface. alfred.batInterface is an
 // alias kept for configs written before the key moved: it applies only
 // when batman.interface is unset or empty.
@@ -1714,6 +1710,10 @@ func batmanInterface(v *viper.Viper) string {
 	return DefaultBatmanInterface
 }
 
+// parseDurationOrDefault parses a Go duration string, returning def when
+// the value is empty, unparsable, or negative. "0" is an explicit,
+// accepted zero. The config package has no logger, so a bad value is
+// defaulted silently; the config tests pin that.
 func parseDurationOrDefault(raw string, def time.Duration) time.Duration {
 	if raw == "" {
 		return def

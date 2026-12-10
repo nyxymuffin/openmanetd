@@ -366,6 +366,62 @@ func TestSetTransportInterfaceMTU_NilWirelessConfigReturnsError(t *testing.T) {
 	}
 }
 
+func TestSetBatmanInterfaceMTU(t *testing.T) {
+	tests := []struct {
+		name      string
+		batIface  string
+		ifaces    map[string]network.NetworkInterface
+		setErr    error
+		wantCalls []string
+	}{
+		{
+			name:      "configured non-bat0 interface gets the MTU",
+			batIface:  "bat7",
+			ifaces:    map[string]network.NetworkInterface{"bat0": {Name: "bat0", MTU: 1500}, "bat7": {Name: "bat7", MTU: 1500}},
+			wantCalls: []string{"bat7"},
+		},
+		{
+			name:     "configured interface missing does not fall back to bat0",
+			batIface: "bat7",
+			ifaces:   map[string]network.NetworkInterface{"bat0": {Name: "bat0", MTU: 1500}},
+		},
+		{
+			name:     "already at the batman MTU is left alone",
+			batIface: "bat7",
+			ifaces:   map[string]network.NetworkInterface{"bat7": {Name: "bat7", MTU: defaultBatmanInterfaceMTU}},
+		},
+		{
+			name:      "empty BatInterface falls back to the default name",
+			ifaces:    map[string]network.NetworkInterface{network.DefaultBatmanInterfaceName: {Name: network.DefaultBatmanInterfaceName, MTU: 1500}},
+			wantCalls: []string{network.DefaultBatmanInterfaceName},
+		},
+		{
+			name:      "set error is logged, not fatal",
+			batIface:  "bat7",
+			ifaces:    map[string]network.NetworkInterface{"bat7": {Name: "bat7", MTU: 1500}},
+			setErr:    errors.New("netlink: boom"),
+			wantCalls: []string{"bat7"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestDeviceSettings()
+			m.BatInterface = tc.batIface
+			f := &fakeMTUSetter{ifaces: tc.ifaces, setErr: tc.setErr}
+
+			m.setBatmanInterfaceMTUWithDeps(f.getIface, f.setMTU)
+
+			calls, mtus := f.recorded()
+			assert.Equal(t, tc.wantCalls, calls)
+
+			for _, mtu := range mtus {
+				assert.Equal(t, defaultBatmanInterfaceMTU, mtu)
+			}
+		})
+	}
+}
+
 func TestSetupBatMesh1Interface_AlreadyConfigured(t *testing.T) {
 	m := newTestDeviceSettings()
 	openmanet := newFakeOpenMANETReader()

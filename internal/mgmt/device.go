@@ -61,20 +61,44 @@ func (m *DeviceSettings) setTransportInterfaceMTU() error {
 		}
 	}
 
-	batmanInterface := network.GetInterfaceByName(network.DefaultBatmanInterfaceName)
-	if batmanInterface.Name == "" {
-		m.Log.Warn().Str("interface", network.DefaultBatmanInterfaceName).Msg("Batman interface not found, skipping MTU configuration")
-	} else if batmanInterface.MTU != defaultBatmanInterfaceMTU {
-		if err := network.SetMTU(network.DefaultBatmanInterfaceName, defaultBatmanInterfaceMTU); err != nil {
-			m.Log.Error().Err(err).Str("interface", network.DefaultBatmanInterfaceName).Msg("Failed to set MTU for Batman interface")
-		} else {
-			m.Log.Info().Str("interface", network.DefaultBatmanInterfaceName).Int("mtu", defaultBatmanInterfaceMTU).Msg("Set MTU for Batman interface")
-		}
-	}
+	m.setBatmanInterfaceMTUWithDeps(network.GetInterfaceByName, network.SetMTU)
 
 	m.setEthernetInterfaceMTU()
 
 	return nil
+}
+
+// setBatmanInterfaceMTUWithDeps sets defaultBatmanInterfaceMTU on the
+// configured batman-adv soft interface (BatInterface, from
+// batman.interface), the same interface the forceflood write targets, so
+// the two can never disagree. An empty BatInterface falls back to
+// network.DefaultBatmanInterfaceName. getIface and setMTU are injected so
+// tests need no real interfaces.
+func (m *DeviceSettings) setBatmanInterfaceMTUWithDeps(
+	getIface func(name string) network.NetworkInterface,
+	setMTU func(name string, mtu int) error,
+) {
+	name := m.BatInterface
+	if name == "" {
+		name = network.DefaultBatmanInterfaceName
+	}
+
+	iface := getIface(name)
+
+	switch {
+	case iface.Name == "":
+		m.Log.Warn().Str("interface", name).Msg("Batman interface not found, skipping MTU configuration")
+	case iface.MTU == defaultBatmanInterfaceMTU:
+		// Already correct.
+	default:
+		if err := setMTU(name, defaultBatmanInterfaceMTU); err != nil {
+			m.Log.Error().Err(err).Str("interface", name).Msg("Failed to set MTU for Batman interface")
+
+			return
+		}
+
+		m.Log.Info().Str("interface", name).Int("mtu", defaultBatmanInterfaceMTU).Msg("Set MTU for Batman interface")
+	}
 }
 
 // setEthernetInterfaceMTU sets the MTU (Maximum Transmission Unit) for the
