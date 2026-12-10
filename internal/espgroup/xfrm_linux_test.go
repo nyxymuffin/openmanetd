@@ -105,9 +105,11 @@ func TestAddSA_rejectsBeforeKernel(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			k := newKernel(t)
+
 			for _, add := range []func(espgroup.SA) error{
-				espgroup.AddOutbound,
-				func(sa espgroup.SA) error { return espgroup.AddInbound(sa, 7) },
+				k.AddOutbound,
+				func(sa espgroup.SA) error { return k.AddInbound(sa, 7) },
 			} {
 				err := add(tc.sa())
 				require.Error(t, err)
@@ -195,4 +197,14 @@ func TestSetLarvalDrop(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, string(got))
 	}
+}
+
+func newKernel(t *testing.T) *espgroup.Kernel {
+	t.Helper()
+
+	k, err := espgroup.NewKernel()
+	require.NoError(t, err)
+	t.Cleanup(k.Close)
+
+	return k
 }

@@ -7,9 +7,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
+	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 )
 
@@ -116,10 +118,59 @@ func prefixNet(p netip.Prefix) *net.IPNet {
 	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
 }
 
+// Kernel programs xfrm policies and states in the network namespace it was
+// created in, whichever thread later calls it. Its methods are safe for
+// concurrent use; they run one at a time.
+type Kernel struct { //nolint:govet // fieldalignment: mu must sit directly above the fields it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
+	mu      sync.Mutex // protects the sockets below
+	h       *netlink.Handle
+	sockets map[int]*nl.SocketHandle
+}
+
+// NewKernel opens netlink sockets in the calling thread's network
+// namespace.
+func NewKernel() (*Kernel, error) {
+	h, err := netlink.NewHandle(unix.NETLINK_XFRM)
+	if err != nil {
+		return nil, fmt.Errorf("espgroup: xfrm handle: %w", err)
+	}
+
+	s, err := nl.GetNetlinkSocketAt(netns.None(), netns.None(), unix.NETLINK_XFRM)
+	if err != nil {
+		h.Close()
+
+		return nil, fmt.Errorf("espgroup: xfrm socket: %w", err)
+	}
+
+	return &Kernel{h: h, sockets: map[int]*nl.SocketHandle{unix.NETLINK_XFRM: {Socket: s}}}, nil
+}
+
+// Close closes the sockets.
+func (k *Kernel) Close() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	k.h.Close()
+
+	for _, sh := range k.sockets {
+		sh.Close()
+	}
+}
+
+func (k *Kernel) request(proto, flags int) *nl.NetlinkRequest {
+	req := nl.NewNetlinkRequest(proto, flags)
+	req.Sockets = k.sockets
+
+	return req
+}
+
 // InstallPolicies adds or updates ps in the kernel.
-func InstallPolicies(ps []netlink.XfrmPolicy) error {
+func (k *Kernel) InstallPolicies(ps []netlink.XfrmPolicy) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
 	for i := range ps {
-		if err := netlink.XfrmPolicyUpdate(&ps[i]); err != nil {
+		if err := k.h.XfrmPolicyUpdate(&ps[i]); err != nil {
 			return fmt.Errorf("espgroup: install policy %s: %w", ps[i].String(), err)
 		}
 	}
@@ -128,11 +179,14 @@ func InstallPolicies(ps []netlink.XfrmPolicy) error {
 }
 
 // RemovePolicies deletes ps from the kernel; missing ones are skipped.
-func RemovePolicies(ps []netlink.XfrmPolicy) error {
+func (k *Kernel) RemovePolicies(ps []netlink.XfrmPolicy) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
 	var errs []error
 
 	for i := range ps {
-		if err := netlink.XfrmPolicyDel(&ps[i]); err != nil && !errors.Is(err, unix.ENOENT) {
+		if err := k.h.XfrmPolicyDel(&ps[i]); err != nil && !errors.Is(err, unix.ENOENT) {
 			errs = append(errs, fmt.Errorf("espgroup: remove policy %s: %w", ps[i].String(), err))
 		}
 	}
@@ -151,18 +205,18 @@ type SA struct {
 // AddOutbound installs sa as this node's outbound SA, with ESN. Its
 // sequence numbers, and so its GCM IVs, start again at 1: the key must be
 // fresh (a new SPI and nonce through SAKey) and never installed twice.
-func AddOutbound(sa SA) error {
-	return addSA(sa, outboundWindow, 0)
+func (k *Kernel) AddOutbound(sa SA) error {
+	return k.addSA(sa, outboundWindow, 0)
 }
 
 // AddInbound installs sa as an inbound SA whose replay window starts at the
 // sender's announced 64-bit sequence number. Starting there also gives the
 // kernel the high 32 bits it needs to infer ESN numbers.
-func AddInbound(sa SA, seq uint64) error {
-	return addSA(sa, ReplayWindow, seq)
+func (k *Kernel) AddInbound(sa SA, seq uint64) error {
+	return k.addSA(sa, ReplayWindow, seq)
 }
 
-func addSA(sa SA, window uint32, seq uint64) error {
+func (k *Kernel) addSA(sa SA, window uint32, seq uint64) error {
 	if !sa.Src.Is4() || !sa.Dst.Is4() {
 		return ErrNotIPv4
 	}
@@ -175,7 +229,10 @@ func addSA(sa SA, window uint32, seq uint64) error {
 		return ErrReservedSPI
 	}
 
-	req := nl.NewNetlinkRequest(nl.XFRM_MSG_NEWSA, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	req := k.request(nl.XFRM_MSG_NEWSA, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK)
 	req.AddData(usersaInfo(sa))
 
 	aead := nl.XfrmAlgoAEAD{AlgKeyLen: SAKeyLen * 8, AlgICVLen: icvBits, AlgKey: sa.Key}
@@ -230,8 +287,11 @@ func usersaInfo(sa SA) *nl.XfrmUsersaInfo {
 // DeleteSA removes the SA (src, dst, spi). It returns ErrNotFound if the
 // kernel has none. The kernel finds SAs by (dst, spi), so src does not
 // narrow the match.
-func DeleteSA(src, dst netip.Addr, spi uint32) error {
-	err := netlink.XfrmStateDel(&netlink.XfrmState{
+func (k *Kernel) DeleteSA(src, dst netip.Addr, spi uint32) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	err := k.h.XfrmStateDel(&netlink.XfrmState{
 		Src: src.AsSlice(), Dst: dst.AsSlice(), Proto: netlink.XFRM_PROTO_ESP, Spi: int(spi),
 	})
 
@@ -247,8 +307,11 @@ func DeleteSA(src, dst netip.Addr, spi uint32) error {
 
 // OutboundSeqs returns the 64-bit sequence number of every ESP SA whose
 // source is src, by SPI: what the next announce of each carries.
-func OutboundSeqs(src netip.Addr) (map[uint32]uint64, error) {
-	req := nl.NewNetlinkRequest(nl.XFRM_MSG_GETSA, unix.NLM_F_DUMP)
+func (k *Kernel) OutboundSeqs(src netip.Addr) (map[uint32]uint64, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	req := k.request(nl.XFRM_MSG_GETSA, unix.NLM_F_DUMP)
 	req.AddData(&nl.XfrmUsersaId{Family: nl.FAMILY_V4, Proto: unix.IPPROTO_ESP})
 
 	msgs, err := req.Execute(unix.NETLINK_XFRM, nl.XFRM_MSG_NEWSA)

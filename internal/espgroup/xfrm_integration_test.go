@@ -3,6 +3,7 @@
 package espgroup_test
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vishvananda/netlink"
@@ -66,13 +68,14 @@ func sendUDP(t *testing.T, to netip.Addr, n int) {
 
 func TestXfrm_policiesAndStates(t *testing.T) {
 	h := inNewNetns(t)
+	k := newKernel(t)
 
 	lo, err := h.LinkByName("lo")
 	require.NoError(t, err)
 
 	ps := append(espgroup.BasePolicies(nodeA(), lo.Attrs().Index), espgroup.PeerPolicies(nodeA(), nodeB())...)
-	require.NoError(t, espgroup.InstallPolicies(ps))
-	require.NoError(t, espgroup.InstallPolicies(ps), "installing again updates in place")
+	require.NoError(t, k.InstallPolicies(ps))
+	require.NoError(t, k.InstallPolicies(ps), "installing again updates in place")
 
 	got, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
 	require.NoError(t, err)
@@ -85,8 +88,8 @@ func TestXfrm_policiesAndStates(t *testing.T) {
 
 	// Inbound, starting past 2^32: the kernel must keep the high bits.
 	in := espgroup.SA{Src: nodeB(), Dst: nodeA(), Key: key, SPI: 0x1234}
-	require.NoError(t, espgroup.AddInbound(in, 1<<32|5))
-	require.Error(t, espgroup.AddInbound(in, 0), "duplicate SA")
+	require.NoError(t, k.AddInbound(in, 1<<32|5))
+	require.Error(t, k.AddInbound(in, 0), "duplicate SA")
 
 	if ip, lookErr := exec.LookPath("ip"); lookErr == nil {
 		out, runErr := exec.CommandContext(t.Context(), ip, "-s", "xfrm", "state").CombinedOutput()
@@ -99,19 +102,19 @@ func TestXfrm_policiesAndStates(t *testing.T) {
 
 	// Outbound: packets to 10.41.3.7 are encrypted and counted.
 	out := espgroup.SA{Src: nodeA(), Dst: nodeB(), Key: key, SPI: 0x5678}
-	require.NoError(t, espgroup.AddOutbound(out))
+	require.NoError(t, k.AddOutbound(out))
 	sendUDP(t, nodeB(), 3)
 
-	seqs, err := espgroup.OutboundSeqs(nodeA())
+	seqs, err := k.OutboundSeqs(nodeA())
 	require.NoError(t, err)
 	assert.Equal(t, map[uint32]uint64{0x5678: 3}, seqs, "only SAs from this node")
 
-	require.NoError(t, espgroup.DeleteSA(nodeA(), nodeB(), 0x5678))
-	require.ErrorIs(t, espgroup.DeleteSA(nodeA(), nodeB(), 0x5678), espgroup.ErrNotFound)
-	require.NoError(t, espgroup.DeleteSA(nodeB(), nodeA(), 0x1234))
+	require.NoError(t, k.DeleteSA(nodeA(), nodeB(), 0x5678))
+	require.ErrorIs(t, k.DeleteSA(nodeA(), nodeB(), 0x5678), espgroup.ErrNotFound)
+	require.NoError(t, k.DeleteSA(nodeB(), nodeA(), 0x1234))
 
-	require.NoError(t, espgroup.RemovePolicies(ps))
-	require.NoError(t, espgroup.RemovePolicies(ps), "removing again is not an error")
+	require.NoError(t, k.RemovePolicies(ps))
+	require.NoError(t, k.RemovePolicies(ps), "removing again is not an error")
 
 	got, err = netlink.XfrmPolicyList(netlink.FAMILY_V4)
 	require.NoError(t, err)
@@ -120,12 +123,13 @@ func TestXfrm_policiesAndStates(t *testing.T) {
 
 func TestXfrm_acquire(t *testing.T) {
 	h := inNewNetns(t)
+	k := newKernel(t)
 
 	lo, err := h.LinkByName("lo")
 	require.NoError(t, err)
 
 	ps := append(espgroup.BasePolicies(nodeA(), lo.Attrs().Index), espgroup.PeerPolicies(nodeA(), nodeC())...)
-	require.NoError(t, espgroup.InstallPolicies(ps))
+	require.NoError(t, k.InstallPolicies(ps))
 
 	a, err := espgroup.ListenAcquire(unix.Timeval{Sec: 2})
 	require.NoError(t, err)
@@ -201,9 +205,10 @@ func TestXfrm_endToEnd(t *testing.T) {
 
 	// Node B: inbound SA and a listener.
 	setNetns(t, nsB)
+	kB := newKernel(t)
 	upWithAddr(t, "veth1", "10.41.0.2/16")
-	require.NoError(t, espgroup.InstallPolicies(append(espgroup.BasePolicies(b, loIndex(t)), espgroup.PeerPolicies(b, a)...)))
-	require.NoError(t, espgroup.AddInbound(sa, 0))
+	require.NoError(t, kB.InstallPolicies(append(espgroup.BasePolicies(b, loIndex(t)), espgroup.PeerPolicies(b, a)...)))
+	require.NoError(t, kB.AddInbound(sa, 0))
 
 	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
 	require.NoError(t, err)
@@ -211,9 +216,10 @@ func TestXfrm_endToEnd(t *testing.T) {
 
 	// Node A: outbound SA, then send.
 	setNetns(t, nsA)
+	kA := newKernel(t)
 	upWithAddr(t, "veth0", "10.41.0.1/16")
-	require.NoError(t, espgroup.InstallPolicies(append(espgroup.BasePolicies(a, loIndex(t)), espgroup.PeerPolicies(a, b)...)))
-	require.NoError(t, espgroup.AddOutbound(sa))
+	require.NoError(t, kA.InstallPolicies(append(espgroup.BasePolicies(a, loIndex(t)), espgroup.PeerPolicies(a, b)...)))
+	require.NoError(t, kA.AddOutbound(sa))
 
 	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
 	require.NoError(t, err)
@@ -230,7 +236,7 @@ func TestXfrm_endToEnd(t *testing.T) {
 	assert.Equal(t, "hello", string(buf[:n]))
 	assert.Equal(t, a, from.Addr().Unmap())
 
-	seqs, err := espgroup.OutboundSeqs(a)
+	seqs, err := kA.OutboundSeqs(a)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), seqs[0x4000], "one ESP packet sent")
 }
@@ -276,4 +282,101 @@ func loIndex(t *testing.T) int {
 	require.NoError(t, err)
 
 	return lo.Attrs().Index
+}
+
+// TestDaemon_endToEnd runs a daemon in each of two namespaces joined by a
+// veth pair: the first datagrams raise an ACQUIRE, the sender makes and
+// announces an SA, and traffic flows. Restarting the receiver's daemon
+// loses its inbound SA; it then asks the sender, which answers.
+func TestDaemon_endToEnd(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	a, b := nodeA(), netip.MustParseAddr("10.41.0.2")
+
+	cak := make([]byte, espgroup.CAKLen)
+	for i := range cak {
+		cak[i] = byte(i)
+	}
+
+	cfg := func(local, other netip.Addr, iface string) espgroup.Config {
+		return espgroup.Config{
+			Peers:        func(context.Context) ([]netip.Addr, error) { return []netip.Addr{other}, nil },
+			Log:          zerolog.Nop(),
+			CAK:          cak,
+			Local:        local,
+			CaptureIface: iface,
+			Group:        testGID(),
+		}
+	}
+
+	var da, db espgroup.Daemon
+
+	setNetns(t, nsB)
+	upWithAddr(t, "veth1", "10.41.0.2/16")
+	require.NoError(t, db.Start(t.Context(), cfg(b, a, "veth1")))
+	t.Cleanup(func() { _ = db.Stop() }) // test teardown
+
+	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rx.Close() }) // test teardown
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.0.1/16")
+	require.NoError(t, da.Start(t.Context(), cfg(a, b, "veth0")))
+	t.Cleanup(func() { _ = da.Stop() }) // test teardown
+
+	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Close() }) // test teardown
+
+	delivered := func() bool {
+		_, _ = tx.Write([]byte("hello")) // held or dropped until the SA exists
+
+		_ = rx.SetReadDeadline(time.Now().Add(100 * time.Millisecond)) // poll
+		buf := make([]byte, 16)
+		n, readErr := rx.Read(buf)
+
+		return readErr == nil && string(buf[:n]) == "hello"
+	}
+
+	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "first flow")
+
+	sa, sb := da.Stats(), db.Stats()
+	assert.Equal(t, 1, sa.Outbound)
+	assert.Equal(t, 1, sb.Inbound)
+	assert.Equal(t, 1, sb.InboundSenders)
+	assert.Equal(t, 1, sa.Peers)
+	assert.Positive(t, sa.Announced)
+
+	// Restart the receiver: its inbound SA is gone until it asks.
+	setNetns(t, nsB)
+	require.NoError(t, db.Stop())
+
+	got, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Empty(t, got, "stop removes every policy")
+
+	require.NoError(t, db.Start(t.Context(), cfg(b, a, "veth1")))
+	setNetns(t, nsA)
+
+	for range 20 {
+		_ = rx.SetReadDeadline(time.Now().Add(10 * time.Millisecond)) // drain
+		if _, readErr := rx.Read(make([]byte, 16)); readErr != nil {
+			break
+		}
+	}
+
+	require.Eventually(t, delivered, 4*time.Second, 50*time.Millisecond, "after the receiver restarts")
+	assert.Positive(t, db.Stats().RequestsSent, "the receiver asked")
+	assert.Positive(t, da.Stats().RequestsServed, "the sender answered")
 }
