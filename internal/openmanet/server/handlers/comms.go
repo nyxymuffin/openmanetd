@@ -48,8 +48,9 @@ type CommsService struct {
 	Service      func() *comms.Service
 	Mixer        AudioMixer
 
-	// mu serializes UpdateAudioMixer: the hardware write and the config
-	// persist must not interleave between concurrent requests.
+	// mu serializes UpdateAudioMixer and UpdateCommsConfig: a hardware write
+	// or comms restart and its config persist must not interleave between
+	// concurrent requests (the web UI and the MDM agent).
 	mu sync.Mutex
 }
 
@@ -65,12 +66,19 @@ func (c *CommsService) commsService() *comms.Service {
 }
 
 // controlSourceToProto maps a config string to the proto ControlSource enum.
+// roip has no proto value and reads as UNSPECIFIED rather than as openvlm, so
+// a client comparing against openvlm sees it is not; sending UNSPECIFIED back
+// keeps it.
 func controlSourceToProto(src string) commsv1.ControlSource {
 	switch strings.ToLower(src) {
+	case "roip":
+		return commsv1.ControlSource_CONTROL_SOURCE_UNSPECIFIED
 	case "nanoptt":
 		return commsv1.ControlSource_CONTROL_SOURCE_NANOPTT
 	case "web":
 		return commsv1.ControlSource_CONTROL_SOURCE_WEB
+	case "bluealsa_xevent":
+		return commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT
 	default:
 		return commsv1.ControlSource_CONTROL_SOURCE_OPENVLM
 	}
@@ -85,7 +93,11 @@ func protoToControlSource(src commsv1.ControlSource) string {
 		return "web"
 	case commsv1.ControlSource_CONTROL_SOURCE_OPENVLM:
 		return "openvlm"
+	case commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT:
+		return "bluealsa_xevent"
 	default:
+		// BS22 has no backend in internal/comms; like UNSPECIFIED it falls back
+		// to the default source.
 		return "openvlm"
 	}
 }
@@ -95,22 +107,46 @@ func (c *CommsService) GetCommsConfig(_ context.Context, _ *emptypb.Empty) (*com
 	return &commsv1.GetCommsConfigResponse{
 		CommsEnabled:  c.Cfg.GetCommsEnable(),
 		ControlSource: controlSourceToProto(c.Cfg.GetCommsControlSource()),
+		Callsign:      c.Cfg.GetCommsCallsign(),
 	}, nil
 }
 
-// UpdateCommsConfig updates the EnableComms and ControlSource settings,
-// persisting them to the config file and applying changes at runtime.
+// UpdateCommsConfig updates the EnableComms, ControlSource and Callsign
+// settings, persisting them to the config file and applying changes at
+// runtime. An empty callsign keeps the current one: the proto field has no
+// presence, and the web UI saves enable and source without it, so a callsign
+// can be changed but not removed through this call. An UNSPECIFIED control
+// source likewise keeps the current one (including roip, which the proto
+// cannot name). A request without a callsign always restarts comms, as before,
+// so a Save in the web UI still recovers a crashed or failed start; a request
+// with one restarts only when the source changes or comms is not in the asked
+// state, so a callsign change from the MDM agent keeps audio up.
 func (c *CommsService) UpdateCommsConfig(_ context.Context, req *commsv1.UpdateCommsConfigRequest) (*commsv1.UpdateCommsConfigResponse, error) {
-	ctrlSrc := protoToControlSource(req.GetControlSource())
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	if err := c.Cfg.PersistCommsConfig(req.GetEnableComms(), ctrlSrc); err != nil {
+	ctrlSrc := c.Cfg.GetCommsControlSource()
+	if req.GetControlSource() != commsv1.ControlSource_CONTROL_SOURCE_UNSPECIFIED {
+		ctrlSrc = protoToControlSource(req.GetControlSource())
+	}
+
+	callsign := req.GetCallsign()
+	if callsign != "" && !config.ValidCallsign(callsign) {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("callsign must be 1 to %d printable ASCII characters without surrounding spaces", config.MaxCallsignLength))
+	}
+
+	restart := callsign == "" || c.CommsManager == nil ||
+		ctrlSrc != c.Cfg.GetCommsControlSource() || req.GetEnableComms() != c.CommsManager.IsRunning()
+
+	if err := c.Cfg.PersistCommsSettings(req.GetEnableComms(), ctrlSrc, callsign); err != nil {
 		c.Log.Error().Err(err).Msg("Failed to persist comms config")
 
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to persist comms config: %w", err))
 	}
 
 	// Apply runtime changes via the CommsManager.
-	if c.CommsManager != nil {
+	if c.CommsManager != nil && restart {
 		// Always stop current instance first (handles control source swap).
 		c.CommsManager.Disable()
 

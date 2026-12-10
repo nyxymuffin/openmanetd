@@ -2,6 +2,7 @@ package openmanet
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"math/rand"
 	"net/http"
@@ -373,6 +374,8 @@ func Start(staticFS fs.FS) {
 		}
 	}()
 
+	serveAgentSocket(ctx, cfg.GetAuthAgentSocket(), api.AgentServer, log)
+
 	termMgr := buildTerminalManager(cfg, log)
 
 	frontendServer := frontend.NewFrontendServer(ctx, cfg, staticFS, sessionStore, cfg.GetAuthEnable(), termMgr)
@@ -669,4 +672,29 @@ func resetDBOnStart(ctx context.Context, db *models.Queries, log zerolog.Logger)
 	}
 
 	return nil
+}
+
+// serveAgentSocket opens the local agent socket at path and serves the API
+// on it until shutdown. An empty path leaves it closed. A socket that cannot
+// be opened is logged and skipped: the radio and its web UI keep working
+// without the agent.
+func serveAgentSocket(ctx context.Context, path string, srv *http.Server, log zerolog.Logger) {
+	if path == "" {
+		return
+	}
+
+	ln, err := auth.ListenAgentSocket(ctx, path)
+	if err != nil {
+		log.Error().Err(err).Str("path", path).Msg("Agent socket not opened")
+
+		return
+	}
+
+	log.Info().Str("path", path).Msg("Agent socket listening")
+
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error().Err(err).Msg("Agent socket server failed")
+		}
+	}()
 }

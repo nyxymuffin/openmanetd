@@ -130,7 +130,8 @@ func (g *GPSService) sendCameraCoTToMulticast(ctx context.Context) error {
 		return fmt.Errorf("resolve camera stream: %w", err)
 	}
 
-	callsign := nodeCallsign()
+	uid := nodeCallsign()
+	callsign := g.displayCallsign(uid)
 
 	return camera.Publish(ctx, camera.Position{
 		Altitude:        pos.Altitude,
@@ -143,7 +144,7 @@ func (g *GPSService) sendCameraCoTToMulticast(ctx context.Context) error {
 		Track:           pos.Track,
 	}, camera.Node{
 		Callsign: callsign,
-		UID:      callsign,
+		UID:      uid,
 	}, stream)
 }
 
@@ -299,7 +300,7 @@ func (g *GPSService) sendCoTToMulticast() error {
 			Le:        pos.EPV,
 			Detail: &cotproto.Detail{
 				Contact: &cotproto.Contact{
-					Callsign: hostname,
+					Callsign: g.displayCallsign(hostname),
 				},
 				Group: &cotproto.Group{
 					Name: "Magenta",
@@ -332,7 +333,7 @@ func (g *GPSService) sendCoTToMulticast() error {
 	}
 
 	g.Log.Debug().
-		Str("callsign", hostname).
+		Str("callsign", g.displayCallsign(hostname)).
 		Float64("lat", pos.Latitude).
 		Float64("lon", pos.Longitude).
 		Float64("alt", pos.Altitude).
@@ -342,6 +343,21 @@ func (g *GPSService) sendCoTToMulticast() error {
 	return nil
 }
 
+// displayCallsign is the name shown on the map: the operator callsign
+// (comms.callsign) when set, else the hostname-based fallback. The CoT UID
+// stays hostname-based so renaming a radio does not leave a stale marker.
+func (g *GPSService) displayCallsign(fallback string) string {
+	if g.Config != nil {
+		if callsign := g.Config.GetCommsCallsign(); callsign != "" {
+			return callsign
+		}
+	}
+
+	return fallback
+}
+
+// nodeCallsign is the node's hostname-based name, used as its CoT UID and as
+// the displayed callsign when no operator callsign is configured.
 func nodeCallsign() string {
 	hostname, err := os.Hostname()
 	if err != nil {

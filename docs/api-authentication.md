@@ -193,6 +193,46 @@ client := gnssv1connect.NewGnssServiceClient(
 )
 ```
 
+## Local agent socket
+
+An agent running on the radio itself (such as an MDM agent) can reach the
+ConnectRPC services over a Unix socket instead of logging in. It is off
+unless `auth.agentSocket` names a path:
+
+```yaml
+auth:
+  agentSocket: /var/run/openmanetd/agent.sock
+```
+
+- The socket's directory is created `0700`; an existing directory must
+  already be owned by the daemon's user with no group or other access, and
+  must not be a symlink. Every directory above it, symlinks resolved, must be
+  owned by root or the daemon's user and either closed to writes by others
+  or sticky, so no other user can swap the directory out. The socket itself
+  is `0600`. A stale socket left by an earlier run is replaced; a socket
+  another process still listens on, or any other file at the path, is
+  refused.
+- Every connection's peer uid is read from the kernel (`SO_PEERCRED`). Only
+  a peer with the daemon's own uid, normally root, is served; any other gets
+  `403`. There is no token or password to leak.
+- Only ConnectRPC service calls (`POST /openmanet.*`) are served. The
+  `/auth/*` endpoints and the firmware upload are `404` on the socket.
+- Paths not already in clean form (`..`, `//`, a trailing slash) are `404`.
+- Each connection is logged with the peer's uid and pid; each call is
+  logged at debug level with its procedure; refused peers are logged.
+  Requests carry the username `local-agent`.
+- The agent, as the client, checks the server end the same way: the peer
+  on the socket must be root (`SO_PEERCRED`) before it sends anything.
+- A socket that cannot be opened is logged and skipped; the daemon and its
+  web UI run on without it. Linux only. The path is read at start-up;
+  changing it takes effect on restart.
+
+```bash
+curl --unix-socket /var/run/openmanetd/agent.sock \
+  -H 'Content-Type: application/json' -d '{}' \
+  http://localhost/openmanet.dashboard.v1.DashboardService/GetDashboardStatus
+```
+
 ## Token lifetime and eviction
 
 - Default session lifetime: **24 hours** (`auth.sessionMaxAge`, seconds).
