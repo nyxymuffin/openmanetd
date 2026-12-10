@@ -84,8 +84,9 @@ func TestGetCommsConfig_AllControlSources(t *testing.T) {
 		{"nanoptt", commsv1.ControlSource_CONTROL_SOURCE_NANOPTT},
 		{"web", commsv1.ControlSource_CONTROL_SOURCE_WEB},
 		{"bluealsa_xevent", commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT},
-		{"", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},        // empty defaults to openvlm
-		{"unknown", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM}, // unknown defaults to openvlm
+		{"roip", commsv1.ControlSource_CONTROL_SOURCE_UNSPECIFIED}, // no proto value
+		{"", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},         // empty defaults to openvlm
+		{"unknown", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},  // unknown defaults to openvlm
 	}
 
 	for _, tt := range tests {

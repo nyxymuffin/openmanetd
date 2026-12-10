@@ -66,8 +66,13 @@ func (c *CommsService) commsService() *comms.Service {
 }
 
 // controlSourceToProto maps a config string to the proto ControlSource enum.
+// roip has no proto value and reads as UNSPECIFIED rather than as openvlm, so
+// a client comparing against openvlm sees it is not; sending UNSPECIFIED back
+// keeps it.
 func controlSourceToProto(src string) commsv1.ControlSource {
 	switch strings.ToLower(src) {
+	case "roip":
+		return commsv1.ControlSource_CONTROL_SOURCE_UNSPECIFIED
 	case "nanoptt":
 		return commsv1.ControlSource_CONTROL_SOURCE_NANOPTT
 	case "web":
