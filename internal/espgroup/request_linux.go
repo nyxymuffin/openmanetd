@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"sort"
 	"strings"
 
 	"golang.org/x/net/bpf"
@@ -36,11 +35,9 @@ type ESPPacket struct {
 // CaptureFilter returns a classic BPF program for an AF_PACKET SOCK_DGRAM
 // socket (packets start at the IPv4 header) that accepts ESP packets whose
 // SPI is not in skip. With dropOutgoing it also drops packets this host
-// sends. Only the lowest FilterMax SPIs of skip are used.
+// sends. Only the first FilterMax SPIs of skip are used, so callers put
+// the busiest first.
 func CaptureFilter(skip []uint32, dropOutgoing bool) ([]bpf.RawInstruction, error) {
-	skip = append([]uint32(nil), skip...)
-	sort.Slice(skip, func(i, j int) bool { return skip[i] < skip[j] })
-
 	if len(skip) > FilterMax {
 		skip = skip[:FilterMax]
 	}

@@ -121,3 +121,31 @@ func TestParseIGMP(t *testing.T) {
 	assert.Contains(t, got, netip.MustParseAddr("224.0.0.1"))
 	assert.Len(t, got, 2)
 }
+
+func TestCaptureFilter_keepsFirstSPIs(t *testing.T) {
+	skip := make([]uint32, espgroup.FilterMax+1)
+	for i := range skip {
+		skip[i] = uint32(0x9000 - i) // descending: the first must be kept, not the lowest
+	}
+
+	raw, err := espgroup.CaptureFilter(skip, false)
+	require.NoError(t, err)
+
+	prog := make([]bpf.Instruction, len(raw))
+	for i, r := range raw {
+		prog[i] = r.Disassemble()
+	}
+
+	vm, err := bpf.NewVM(prog)
+	require.NoError(t, err)
+
+	src, dst := [4]byte{10, 41, 0, 2}, [4]byte{10, 41, 0, 1}
+
+	n, err := vm.Run(ipv4Packet(50, 5, src, dst, espPayload(0x9000)))
+	require.NoError(t, err)
+	assert.Zero(t, n, "first SPI is filtered")
+
+	n, err = vm.Run(ipv4Packet(50, 5, src, dst, espPayload(skip[espgroup.FilterMax])))
+	require.NoError(t, err)
+	assert.Positive(t, n, "the SPI past FilterMax is not")
+}
