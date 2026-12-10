@@ -149,4 +149,17 @@ describe('P25Panel', () => {
     expect(screen.getByText(/import keys first/)).toBeTruthy();
     expect(updateP25Config).not.toHaveBeenCalled();
   });
+
+  it('reports the radio ID on load and after a save', async () => {
+    fetchP25Config.mockResolvedValue(config());
+    updateP25Config.mockResolvedValue({ config: config({ radioId: 2002 }) });
+    const onRadioId = vi.fn();
+    render(<P25Panel onRadioId={onRadioId} />);
+
+    await waitFor(() => expect(onRadioId).toHaveBeenCalledWith(1000));
+    fireEvent.change(screen.getByLabelText('Radio ID'), { target: { value: '2002' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(onRadioId).toHaveBeenLastCalledWith(2002));
+  });
 });

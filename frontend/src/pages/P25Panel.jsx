@@ -35,7 +35,7 @@ function toEncForm(cfg) {
   }));
 }
 
-export default function P25Panel({ channelNames = {} }) {
+export default function P25Panel({ channelNames = {}, onRadioId }) {
   const [cfg, setCfg] = useState(null);            // last config from the device
   const [form, setForm] = useState(null);          // editable copy
   const [loadError, setLoadError] = useState(false);
@@ -57,7 +57,8 @@ export default function P25Panel({ channelNames = {} }) {
     setCfg(next);
     setForm(toForm(next));
     setEncForm(toEncForm(next));
-  }, []);
+    onRadioId?.(next.radioId);
+  }, [onRadioId]);
 
   useEffect(() => {
     let live = true;
