@@ -24,7 +24,18 @@ const UPDATE_TIMEOUT_MS = 10000;
 //     ptimeMs: number,          // 20 or 0 when disabled
 //     rttMs: number,            // 0 when no measurement available
 //     callsign: string,
+//     secureChannels: { [ch]: '1234' }, // encrypted talk groups → hex key ID
 //   }
+// Maps the encrypted talk groups in TalkGroupState[] to { ch: hex key ID },
+// written the way P25 tools show key IDs (4 hex digits).
+function secureChannels(states) {
+  const out = {};
+  for (const s of states ?? []) {
+    if (s.encrypted) out[s.talkgroup] = (s.keyId ?? 0).toString(16).toUpperCase().padStart(4, '0');
+  }
+  return out;
+}
+
 export async function fetchCommsStatus() {
   try {
     const resp = await commsClient.getCommsStatus({});
@@ -35,6 +46,7 @@ export async function fetchCommsStatus() {
       ptimeMs: resp.ptimeMs ?? 0,
       rttMs: resp.roundTripMs ?? 0,
       callsign: resp.callsign ?? '',
+      secureChannels: secureChannels(resp.talkgroupStates),
     };
   } catch {
     return null;

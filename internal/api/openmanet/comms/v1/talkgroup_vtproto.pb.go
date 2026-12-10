@@ -33,6 +33,8 @@ func (m *TalkGroupState) CloneVT() *TalkGroupState {
 	r.SendEnabled = m.SendEnabled
 	r.ReceiveEnabled = m.ReceiveEnabled
 	r.RemoteCallsign = m.RemoteCallsign
+	r.Encrypted = m.Encrypted
+	r.KeyId = m.KeyId
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -213,6 +215,12 @@ func (this *TalkGroupState) EqualVT(that *TalkGroupState) bool {
 		return false
 	}
 	if this.RemoteCallsign != that.RemoteCallsign {
+		return false
+	}
+	if this.Encrypted != that.Encrypted {
+		return false
+	}
+	if this.KeyId != that.KeyId {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -439,6 +447,21 @@ func (m *TalkGroupState) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.KeyId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.KeyId))
+		i--
+		dAtA[i] = 0x40
+	}
+	if m.Encrypted {
+		i--
+		if m.Encrypted {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x38
 	}
 	if len(m.RemoteCallsign) > 0 {
 		i -= len(m.RemoteCallsign)
@@ -927,6 +950,21 @@ func (m *TalkGroupState) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) 
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.KeyId != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.KeyId))
+		i--
+		dAtA[i] = 0x40
+	}
+	if m.Encrypted {
+		i--
+		if m.Encrypted {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x38
+	}
 	if len(m.RemoteCallsign) > 0 {
 		i -= len(m.RemoteCallsign)
 		copy(dAtA[i:], m.RemoteCallsign)
@@ -1410,6 +1448,12 @@ func (m *TalkGroupState) SizeVT() (n int) {
 	if l > 0 {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
+	if m.Encrypted {
+		n += 2
+	}
+	if m.KeyId != 0 {
+		n += 1 + protohelpers.SizeOfVarint(uint64(m.KeyId))
+	}
 	n += len(m.unknownFields)
 	return n
 }
@@ -1727,6 +1771,45 @@ func (m *TalkGroupState) UnmarshalVT(dAtA []byte) error {
 			}
 			m.RemoteCallsign = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
+		case 7:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Encrypted", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Encrypted = bool(v != 0)
+		case 8:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field KeyId", wireType)
+			}
+			m.KeyId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.KeyId |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -2777,6 +2860,45 @@ func (m *TalkGroupState) UnmarshalVTUnsafe(dAtA []byte) error {
 			}
 			m.RemoteCallsign = stringValue
 			iNdEx = postIndex
+		case 7:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Encrypted", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Encrypted = bool(v != 0)
+		case 8:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field KeyId", wireType)
+			}
+			m.KeyId = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.KeyId |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

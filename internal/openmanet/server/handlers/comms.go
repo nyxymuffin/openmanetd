@@ -215,6 +215,8 @@ func buildTalkGroupStates(svc *comms.Service) []*commsv1.TalkGroupState {
 			Port:           int32(s.Port),
 			SendEnabled:    s.SendEnabled,
 			ReceiveEnabled: s.ReceiveEnabled,
+			Encrypted:      s.KeyID != 0,
+			KeyId:          uint32(s.KeyID),
 		})
 	}
 

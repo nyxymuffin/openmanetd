@@ -145,6 +145,7 @@
 }
 .ch-tile-num { font-weight: 600; color: var(--text); }
 .ch-tile-alias { color: var(--muted); cursor: default; }
+.ch-tile-sec { margin-left: auto; color: var(--ok); }
 .ch-tile-dot {
   width: 6px;
   height: 6px;

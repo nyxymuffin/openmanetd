@@ -39,6 +39,9 @@ const MAX_CHAT = 200;
 // release, but no longer than this; it matches the device's 30 s rule.
 const RESTORED_MAX_DEFER_MS = 30000;
 
+// Stable empty map so ChannelGrid props don't change while status is null.
+const NO_SECURE_CHANNELS = Object.freeze({});
+
 export default function CommsPage() {
   // ---------------------------------------------------------------------------
   // State
@@ -719,6 +722,9 @@ export default function CommsPage() {
   const codec = commsStatus?.codec || '';
   const ptimeMs = commsStatus?.ptimeMs || 0;
   const rttMs = commsStatus?.rttMs || 0;
+  const secureChannels = commsStatus?.secureChannels ?? NO_SECURE_CHANNELS;
+  const activeKeyId = secureChannels[activeCh];
+  const secureLabel = activeKeyId ? `SECURE · KID ${activeKeyId}` : 'CLEAR';
 
   // Hostname/node tag from mesh status (first self node), falling back to
   // a short placeholder so the topbar always renders something.
@@ -801,6 +807,9 @@ export default function CommsPage() {
           <span className={`lat-chip ${peersOnChannel > 0 ? 'ok' : 'warn'}`}>
             <span className="dot" /> {peersOnChannel} PEERS ON CH
           </span>
+          <span className={`lat-chip${activeKeyId ? ' ok' : ''}`} title="Voice encryption on the active channel">
+            <span className="dot" /> {secureLabel}
+          </span>
           <span className={`lat-chip ${rttMs > 0 && rttMs < 500 ? 'ok' : 'warn'}`}>
             <span className="dot" /> LAT {rttMs > 0 ? `${rttMs}MS` : '—'}
           </span>
@@ -867,6 +876,7 @@ export default function CommsPage() {
               onAliasChange={handleAliasChange}
               onReplay={handleReplay}
               replayAvailable={replayAvailable}
+              secureChannels={secureChannels}
               tiles
             />
           </div>

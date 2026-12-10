@@ -39,6 +39,8 @@ type McastPortState struct {
 	Port           int
 	SendEnabled    bool
 	ReceiveEnabled bool
+	// KeyID is the P25 key ID of an encrypted talk group, 0 when clear.
+	KeyID uint16
 }
 
 // ─── PortChannel ─────────────────────────────────────────────────────────────

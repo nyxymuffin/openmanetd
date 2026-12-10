@@ -13,7 +13,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent, within } from '@testing-library/react';
 import { MSG_TYPE, LINK_CUE, VOX_HANGTIME_MS } from '../../constants.js';
 import * as ws from '../../services/websocketService.js';
 import * as audio from '../../services/audioEngine.js';
@@ -141,6 +141,24 @@ describe('TestCommsRender', () => {
     expect(audio.startMic).not.toHaveBeenCalled();
     expect(ws.send).not.toHaveBeenCalled();
     expect(ws.sendByte).not.toHaveBeenCalled();
+  });
+});
+
+describe('TestCommsSecureChip', () => {
+  it('shows CLEAR when the active channel is not encrypted', async () => {
+    const { container } = renderCommsPage();
+    const chips = container.querySelector('.lat-topbar .chips');
+    expect(await within(chips).findByText(/^CLEAR$/)).toBeInTheDocument();
+  });
+
+  it('shows SECURE with the key ID when the active channel is encrypted', async () => {
+    const { fetchCommsStatus } = await import('../../services/commsApi.js');
+    fetchCommsStatus.mockResolvedValue({ secureChannels: { 1: '1234' } });
+
+    renderCommsPage();
+
+    const chip = await screen.findByText(/SECURE · KID 1234/);
+    expect(chip.closest('.lat-chip').classList.contains('ok')).toBe(true);
   });
 });
 

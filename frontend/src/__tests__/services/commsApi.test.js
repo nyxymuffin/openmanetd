@@ -50,7 +50,29 @@ describe('TestFetchCommsStatus', () => {
       ptimeMs: 20,
       rttMs: 18,
       callsign: 'NODE-A',
+      secureChannels: {},
     });
+  });
+
+  it('maps encrypted talk groups to hex key IDs', async () => {
+    const transport = createRouterTransport(({ service }) => {
+      service(CommsService, {
+        getCommsStatus() {
+          return {
+            talkgroupStates: [
+              { talkgroup: 1 },
+              { talkgroup: 2, encrypted: true, keyId: 0x1234 },
+              { talkgroup: 3, encrypted: true, keyId: 7 },
+              { talkgroup: 4, encrypted: false, keyId: 9 },
+            ],
+          };
+        },
+      });
+    });
+
+    const result = await fetchWithTransport(transport);
+
+    expect(result.secureChannels).toEqual({ 2: '1234', 3: '0007' });
   });
 
   it('coerces missing fields to documented defaults', async () => {
@@ -75,6 +97,7 @@ describe('TestFetchCommsStatus', () => {
       ptimeMs: 0,
       rttMs: 0,
       callsign: '',
+      secureChannels: {},
     });
   });
 
