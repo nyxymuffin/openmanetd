@@ -15,6 +15,7 @@ type Gateway struct {
 	Router        string `json:"router"`
 	HardIfindex   int    `json:"hard_ifindex"`
 	Throughput    int    `json:"throughput"`
+	TQ            int    `json:"tq"` // BATMAN_IV link quality; BATMAN_V reports Throughput instead
 	BandwidthUp   int    `json:"bandwidth_up"`
 	BandwidthDown int    `json:"bandwidth_down"`
 	Best          bool   `json:"best"`

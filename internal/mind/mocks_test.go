@@ -1,24 +1,37 @@
 package mind_test
 
 import (
+	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
+	"testing"
 	"time"
 
+	"github.com/digineo/go-uci/v2"
 	"github.com/vishvananda/netlink"
+
+	mindv1 "github.com/openmanet/openmanetd/internal/api/openmanet/mind/v1"
+	"github.com/openmanet/openmanetd/internal/mind"
 )
 
 var errTransportClosed = errors.New("fake transport closed")
 
-// fakeClock is a manual monotonic clock.
+// fakeClock is a manual monotonic clock with timers that fire on Advance.
 type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
+	added chan struct{} // buffered 1: wakes BlockUntil when a timer is added
+
+	mu     sync.Mutex
+	now    time.Time
+	timers []*fakeTimer
 }
 
 func newFakeClock() *fakeClock {
-	return &fakeClock{now: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)}
+	return &fakeClock{
+		now:   time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
+		added: make(chan struct{}, 1),
+	}
 }
 
 func (c *fakeClock) Now() time.Time {
@@ -28,11 +41,96 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
-func (c *fakeClock) Advance(d time.Duration) {
+func (c *fakeClock) NewTimer(d time.Duration) mind.Timer {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	t := &fakeTimer{clock: c, at: c.now.Add(d), ch: make(chan time.Time, 1)} // buffered: Advance never blocks
+	if d <= 0 {
+		t.ch <- c.now
+
+		return t
+	}
+
+	c.timers = append(c.timers, t)
+
+	select {
+	case c.added <- struct{}{}:
+	default:
+	}
+
+	return t
+}
+
+// Advance moves the clock on and fires every timer that is due.
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
 	c.now = c.now.Add(d)
+
+	var due, keep []*fakeTimer
+
+	for _, t := range c.timers {
+		if !t.at.After(c.now) {
+			due = append(due, t)
+		} else {
+			keep = append(keep, t)
+		}
+	}
+
+	c.timers = keep
+	now := c.now
+	c.mu.Unlock()
+
+	for _, t := range due {
+		t.ch <- now
+	}
+}
+
+// Pending returns the number of armed timers.
+func (c *fakeClock) Pending() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return len(c.timers)
+}
+
+// BlockUntil waits until at least n timers are armed.
+func (c *fakeClock) BlockUntil(t *testing.T, n int) {
+	t.Helper()
+
+	deadline := time.After(5 * time.Second) // a safety net, not a test delay
+
+	for c.Pending() < n {
+		select {
+		case <-c.added:
+		case <-deadline:
+			t.Fatalf("fake clock: %d timers armed, want %d", c.Pending(), n)
+		}
+	}
+}
+
+type fakeTimer struct {
+	clock *fakeClock
+	ch    chan time.Time
+	at    time.Time
+}
+
+func (t *fakeTimer) C() <-chan time.Time { return t.ch }
+
+func (t *fakeTimer) Stop() bool {
+	c := t.clock
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for i, x := range c.timers {
+		if x == t {
+			c.timers = append(c.timers[:i], c.timers[i+1:]...)
+
+			return true
+		}
+	}
+
+	return false
 }
 
 // fakeTransport feeds queued frames to ReadFrame and records written ones.
@@ -166,3 +264,292 @@ func (f *fakeLinkHandle) MAC(name string) net.HardwareAddr {
 
 	return f.links[name].HardwareAddr
 }
+
+// askResult is one scripted answer from fakeGatewayAsker.
+type askResult struct {
+	resp *mindv1.GatewayResponse
+	err  error
+}
+
+// fakeGatewayAsker answers GW_REQ from a per-gateway script.
+type fakeGatewayAsker struct {
+	mu      sync.Mutex
+	answers map[mind.MAC]askResult
+	asked   []mind.MAC
+}
+
+func newFakeGatewayAsker() *fakeGatewayAsker {
+	return &fakeGatewayAsker{answers: make(map[mind.MAC]askResult)}
+}
+
+func (f *fakeGatewayAsker) Set(gw mind.MAC, resp *mindv1.GatewayResponse, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.answers[gw] = askResult{resp: resp, err: err}
+}
+
+func (f *fakeGatewayAsker) AskGateway(_ context.Context, gw mind.MAC) (*mindv1.GatewayResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.asked = append(f.asked, gw)
+
+	r, ok := f.answers[gw]
+	if !ok {
+		return nil, mind.ErrNoReply
+	}
+
+	return r.resp, r.err
+}
+
+func (f *fakeGatewayAsker) Asked() []mind.MAC {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]mind.MAC(nil), f.asked...)
+}
+
+// routeCall is one call to fakeNode.Route.
+type routeCall struct {
+	gw    string
+	iface string
+}
+
+// fakeNode is the follower's view of the node: gwj, the route table and
+// DNS.
+type fakeNode struct {
+	routed chan routeCall // buffered: tests that wait on routes read it; others ignore it
+
+	mu          sync.Mutex
+	gateways    []mind.BatmanGateway
+	gatewaysErr error
+	routes      []routeCall
+	routeErr    error
+	dns         [][]netip.Addr
+	dnsErr      error
+}
+
+func newFakeNode() *fakeNode {
+	return &fakeNode{routed: make(chan routeCall, 64)}
+}
+
+func (f *fakeNode) SetGateways(gws ...mind.BatmanGateway) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.gateways = gws
+}
+
+func (f *fakeNode) Gateways(context.Context) ([]mind.BatmanGateway, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]mind.BatmanGateway(nil), f.gateways...), f.gatewaysErr
+}
+
+func (f *fakeNode) Route(gw net.IP, iface string) error {
+	f.mu.Lock()
+	err := f.routeErr
+	c := routeCall{gw: gw.String(), iface: iface}
+	f.routes = append(f.routes, c)
+	f.mu.Unlock()
+
+	select {
+	case f.routed <- c:
+	default:
+	}
+
+	return err
+}
+
+func (f *fakeNode) DNS(servers []netip.Addr) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.dns = append(f.dns, append([]netip.Addr(nil), servers...))
+
+	return f.dnsErr
+}
+
+func (f *fakeNode) Routes() []routeCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]routeCall(nil), f.routes...)
+}
+
+func (f *fakeNode) DNSCalls() [][]netip.Addr {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([][]netip.Addr(nil), f.dns...)
+}
+
+// fakeClaimHolder reports a fixed held claim.
+type fakeClaimHolder struct {
+	mu    sync.Mutex
+	space mind.Space
+	slot  uint32
+	held  bool
+}
+
+func (f *fakeClaimHolder) HeldClaim() (mind.Space, uint32, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.space, f.slot, f.held
+}
+
+// fakeConfigReader is an in-memory UCI tree (network.ConfigReader).
+type fakeConfigReader struct {
+	mu          sync.Mutex
+	values      map[string][]string // "config.section.option"
+	commitCalls int
+	setErr      error
+}
+
+func newFakeConfigReader() *fakeConfigReader {
+	return &fakeConfigReader{values: make(map[string][]string)}
+}
+
+func (f *fakeConfigReader) Get(config, section, option string) ([]string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	v, ok := f.values[config+"."+section+"."+option]
+
+	return v, ok
+}
+
+func (f *fakeConfigReader) GetSections(string, string) ([]string, error) { return nil, nil }
+
+func (f *fakeConfigReader) SetType(config, section, option string, _ uci.OptionType, values ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.setErr != nil {
+		return f.setErr
+	}
+
+	f.values[config+"."+section+"."+option] = values
+
+	return nil
+}
+
+func (f *fakeConfigReader) Del(string, string, string) error { return nil }
+
+func (f *fakeConfigReader) AddSection(string, string, string) error { return nil }
+
+func (f *fakeConfigReader) DelSection(string, string) error { return nil }
+
+func (f *fakeConfigReader) Commit() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.commitCalls++
+
+	return nil
+}
+
+func (f *fakeConfigReader) ReloadConfig() error { return nil }
+
+func (f *fakeConfigReader) CommitCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.commitCalls
+}
+
+// fakeHub is an in-memory bridge: a frame written by one hubTransport is
+// read by the transport whose MAC is the frame's destination.
+type fakeHub struct {
+	mu    sync.Mutex
+	ports map[mind.MAC]*hubTransport
+}
+
+func newFakeHub() *fakeHub { return &fakeHub{ports: make(map[mind.MAC]*hubTransport)} }
+
+// Open returns a new transport for mac, replacing any earlier one.
+func (h *fakeHub) Open(mac mind.MAC) *hubTransport {
+	t := &hubTransport{
+		hub:     h,
+		in:      make(chan []byte, 64), // a few in-flight frames per test
+		closed:  make(chan struct{}),
+		reading: make(chan struct{}),
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.ports[mac] = t
+
+	return t
+}
+
+func (h *fakeHub) deliver(frame []byte) {
+	var dst mind.MAC
+	copy(dst[:], frame)
+
+	h.mu.Lock()
+	t := h.ports[dst]
+	h.mu.Unlock()
+
+	if t == nil {
+		return
+	}
+
+	select {
+	case t.in <- append([]byte(nil), frame...):
+	case <-t.closed:
+	}
+}
+
+// hubTransport is one port on a fakeHub.
+type hubTransport struct {
+	hub     *fakeHub
+	in      chan []byte
+	closed  chan struct{}
+	reading chan struct{} // closed on the first ReadFrame
+
+	readOnce  sync.Once
+	closeOnce sync.Once
+}
+
+func (t *hubTransport) ReadFrame(buf []byte) (int, error) {
+	t.readOnce.Do(func() { close(t.reading) })
+
+	select {
+	case b := <-t.in:
+		return copy(buf, b), nil
+	case <-t.closed:
+		return 0, errTransportClosed
+	}
+}
+
+func (t *hubTransport) WriteFrame(frame []byte) error {
+	select {
+	case <-t.closed:
+		return errTransportClosed
+	default:
+	}
+
+	t.hub.deliver(frame)
+
+	return nil
+}
+
+func (t *hubTransport) Close() error {
+	t.closeOnce.Do(func() { close(t.closed) })
+
+	return nil
+}
+
+// indexedTransport is a hubTransport bound to an ifindex.
+type indexedTransport struct {
+	*hubTransport
+
+	index int
+}
+
+func (t indexedTransport) Index() int { return t.index }
