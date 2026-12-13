@@ -17,7 +17,11 @@ import (
 
 func TestBasePolicies(t *testing.T) {
 	ps := espgroup.BasePolicies(nodeA(), 1)
-	require.Len(t, ps, 5)
+	require.Len(t, ps, 4)
+
+	// Loopback bypasses outbound only: inbound, every local delivery is
+	// routed through lo, so a bypass there would accept peers' plaintext.
+	wantLo := map[netlink.Dir]int{netlink.XFRM_DIR_OUT: 1, netlink.XFRM_DIR_IN: 0}
 
 	for _, dir := range []netlink.Dir{netlink.XFRM_DIR_OUT, netlink.XFRM_DIR_IN} {
 		var bypassUDP, bypassLo int
@@ -40,10 +44,10 @@ func TestBasePolicies(t *testing.T) {
 			assert.Empty(t, p.Tmpls)
 		}
 
-		assert.Equal(t, []int{1, 1}, []int{bypassUDP, bypassLo}, dir.String())
+		assert.Equal(t, []int{1, wantLo[dir]}, []int{bypassUDP, bypassLo}, dir.String())
 	}
 
-	mcast := ps[4]
+	mcast := ps[3]
 	assert.Equal(t, netlink.XFRM_DIR_OUT, mcast.Dir)
 	assert.Equal(t, "10.41.0.1/32", mcast.Src.String())
 	assert.Equal(t, "239.0.0.0/8", mcast.Dst.String())

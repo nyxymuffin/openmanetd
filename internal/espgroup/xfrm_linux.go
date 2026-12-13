@@ -74,23 +74,30 @@ func espTmpl() []netlink.XfrmPolicyTmpl {
 	}}
 }
 
-// BasePolicies returns the node-wide policies: the announce port and
-// loopback bypass ESP in both directions, and multicast this node sends to
-// 239/8 needs it. loIndex is the loopback interface's index.
+// BasePolicies returns the node-wide policies: the announce port bypasses
+// ESP in both directions, loopback bypasses it outbound, and multicast this
+// node sends to 239/8 needs it. loIndex is the loopback interface's index.
+//
+// There is no inbound loopback bypass: the kernel matches an inbound
+// policy's interface against the packet's route, and every locally delivered
+// packet is routed through lo, so such a bypass would accept plaintext from
+// every peer. Traffic a node sends itself needs none, as no peer policy
+// covers its own address.
 func BasePolicies(local netip.Addr, loIndex int) []netlink.XfrmPolicy {
 	anyV4 := &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
 
-	out := make([]netlink.XfrmPolicy, 0, 5)
+	out := make([]netlink.XfrmPolicy, 0, 4)
 
 	for _, dir := range []netlink.Dir{netlink.XFRM_DIR_OUT, netlink.XFRM_DIR_IN} {
-		out = append(out,
-			netlink.XfrmPolicy{
-				Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority,
-				Proto: netlink.Proto(unix.IPPROTO_UDP), DstPort: Port,
-			},
-			netlink.XfrmPolicy{Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority, Ifindex: loIndex},
-		)
+		out = append(out, netlink.XfrmPolicy{
+			Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority,
+			Proto: netlink.Proto(unix.IPPROTO_UDP), DstPort: Port,
+		})
 	}
+
+	out = append(out, netlink.XfrmPolicy{
+		Src: anyV4, Dst: anyV4, Dir: netlink.XFRM_DIR_OUT, Priority: BypassPriority, Ifindex: loIndex,
+	})
 
 	return append(out, netlink.XfrmPolicy{
 		Src: hostNet(local), Dst: prefixNet(multicastRange), Dir: netlink.XFRM_DIR_OUT,

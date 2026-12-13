@@ -241,6 +241,58 @@ func TestXfrm_endToEnd(t *testing.T) {
 	assert.Equal(t, uint64(1), seqs[0x4000], "one ESP packet sent")
 }
 
+// TestXfrm_plaintextFromPeerDropped sends plaintext from a peer to a node
+// whose policies require ESP from it: the node must drop it. Locally
+// delivered packets take the loopback device as their route, so a bypass
+// keyed on lo in the inbound direction would let every packet through.
+func TestXfrm_plaintextFromPeerDropped(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	a, b := nodeA(), netip.MustParseAddr("10.41.0.2")
+
+	// Node B requires ESP from A; A has no policies and sends plaintext.
+	setNetns(t, nsB)
+	kB := newKernel(t)
+	upWithAddr(t, "veth1", "10.41.0.2/16")
+	require.NoError(t, kB.InstallPolicies(append(espgroup.BasePolicies(b, loIndex(t)), espgroup.PeerPolicies(b, a)...)))
+
+	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rx.Close() }) // test teardown
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.0.1/16")
+
+	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Close() }) // test teardown
+
+	for range 3 {
+		_, err = tx.Write([]byte("clear"))
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, rx.SetReadDeadline(time.Now().Add(time.Second)))
+
+	buf := make([]byte, 16)
+	_, _, err = rx.ReadFromUDPAddrPort(buf)
+
+	var ne net.Error
+
+	require.ErrorAs(t, err, &ne, "plaintext from a peer was delivered")
+	assert.True(t, ne.Timeout())
+}
+
 func newNetnsFD(t *testing.T) int {
 	t.Helper()
 
