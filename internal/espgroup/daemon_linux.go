@@ -39,7 +39,9 @@ const (
 	// tick is the daemon's timer resolution.
 	tick = 50 * time.Millisecond
 	// ignoreUnanswered and ignoreNotJoined: how long an SPI nobody answers
-	// for, or one sent to a group this node has not joined, is skipped.
+	// for, or one sent to a group this node has not joined, is skipped. A
+	// sender that answered none of an SPI's requests is not asked again for
+	// ignoreUnanswered, unless one of its announces installs.
 	ignoreUnanswered = 5 * time.Minute
 	ignoreNotJoined  = 2 * time.Second
 	// joinedCache bounds how often /proc/net/igmp is read.
@@ -292,6 +294,7 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	inbound    map[flow]uint32
 	asks       map[spiKey]ask
 	ignore     map[uint32]time.Time
+	silent     map[netip.Addr]time.Time // senders that answered no key request, until
 	joined     map[netip.Addr]struct{}
 	joinedAt   time.Time
 	filterSPIs map[uint32]struct{}
@@ -331,6 +334,7 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 		inbound:  make(map[flow]uint32),
 		asks:     make(map[spiKey]ask),
 		ignore:   make(map[uint32]time.Time),
+		silent:   make(map[netip.Addr]time.Time),
 	}
 
 	if r.port == 0 {
@@ -1275,6 +1279,7 @@ func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 	r.inbound[flow{src: m.Src, dst: m.Dst}] = m.SPI
 	delete(r.asks, spiKey{dst: m.Dst, spi: m.SPI})
 	delete(r.ignore, m.SPI)
+	delete(r.silent, m.Src)
 	r.filterDirt = true
 	r.counters.Installed++
 	r.mu.Unlock()
@@ -1389,6 +1394,19 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 		return
 	}
 
+	if until, ok := r.silent[p.Src]; ok {
+		if now.Before(until) {
+			// It answered none of the last SPI's requests: it holds another
+			// group's key. Its refresh announces still install a missed SA.
+			r.ignoreLocked(p.SPI, until)
+			r.mu.Unlock()
+
+			return
+		}
+
+		delete(r.silent, p.Src)
+	}
+
 	a := r.asks[k]
 	if now.Before(a.at) {
 		r.mu.Unlock()
@@ -1400,6 +1418,10 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 	if !more {
 		delete(r.asks, k)
 		r.ignoreLocked(p.SPI, now.Add(ignoreUnanswered))
+
+		if _, known := r.silent[p.Src]; known || len(r.silent) < maxIgnore {
+			r.silent[p.Src] = now.Add(ignoreUnanswered)
+		}
 		r.mu.Unlock()
 
 		return

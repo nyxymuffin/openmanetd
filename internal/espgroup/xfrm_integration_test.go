@@ -644,7 +644,7 @@ func TestDaemon_rekeyOverlap(t *testing.T) {
 }
 
 // TestLearnNeighbour: the sender's address from a captured frame becomes a
-// stale neighbour entry, an existing entry is left alone, and arguments that
+// reachable neighbour entry, an existing entry is left alone, and arguments that
 // name no unicast IPv4 neighbour change nothing.
 func TestLearnNeighbour(t *testing.T) {
 	inNewNetns(t)
@@ -689,5 +689,5 @@ func TestLearnNeighbour(t *testing.T) {
 
 	require.Len(t, got, 1)
 	assert.Equal(t, mac, got[0].HardwareAddr)
-	assert.Equal(t, netlink.NUD_STALE, got[0].State)
+	assert.Equal(t, netlink.NUD_REACHABLE, got[0].State)
 }

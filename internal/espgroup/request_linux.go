@@ -251,12 +251,13 @@ func (c *CaptureSocket) Read(buf []byte) (ESPPacket, bool, error) {
 // ethAddrLen is the length of an Ethernet address.
 const ethAddrLen = 6
 
-// LearnNeighbour records ip at mac on the interface ifindex as a stale
-// neighbour entry, unless the kernel already has one. A node that asks a
-// mesh peer for a key then reaches it without an ARP broadcast, which
-// batman-adv floods to every node; the kernel confirms a stale entry with a
-// unicast probe when it first uses it. Arguments that cannot name a unicast
-// IPv4 neighbour are ignored.
+// LearnNeighbour records ip at mac on the interface ifindex as a reachable
+// neighbour entry, unless the kernel already has one. The frame just
+// captured from that peer is the evidence. A node that asks the peer for a
+// key then reaches it without resolving the address: batman-adv floods an
+// ARP request to every node, and turns a probe of a stale entry into
+// distributed-ARP-table lookups. The entry ages like any other. Arguments
+// that cannot name a unicast IPv4 neighbour are ignored.
 func LearnNeighbour(ifindex int, ip netip.Addr, mac net.HardwareAddr) error {
 	if ifindex <= 0 || !ip.Is4() || len(mac) != ethAddrLen || mac[0]&1 != 0 {
 		return nil
@@ -265,7 +266,7 @@ func LearnNeighbour(ifindex int, ip netip.Addr, mac net.HardwareAddr) error {
 	err := netlink.NeighAdd(&netlink.Neigh{
 		LinkIndex:    ifindex,
 		Family:       unix.AF_INET,
-		State:        netlink.NUD_STALE,
+		State:        netlink.NUD_REACHABLE,
 		IP:           net.IP(ip.AsSlice()),
 		HardwareAddr: mac,
 	})

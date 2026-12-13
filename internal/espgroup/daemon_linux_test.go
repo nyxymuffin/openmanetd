@@ -77,3 +77,74 @@ func TestAnswerTo(t *testing.T) {
 		t.Errorf("unicast SA answered to %v, want the requester %v", got, requester)
 	}
 }
+
+// TestOnUnknownSPI_silentSenderNotAsked: a sender that answered none of an
+// SPI's key requests is not asked about its next SPI; the SPI is skipped
+// until the silence ends, and asking resumes after it.
+func TestOnUnknownSPI_silentSenderNotAsked(t *testing.T) {
+	t.Parallel()
+
+	local := netip.MustParseAddr("10.41.0.1")
+	sender := netip.MustParseAddr("10.41.0.2")
+	now := time.Now()
+
+	r := &run{
+		log:     zerolog.Nop(),
+		local:   local,
+		checker: NewChecker(local, maxTx),
+		asks:    make(map[spiKey]ask),
+		ignore:  make(map[uint32]time.Time),
+		silent:  map[netip.Addr]time.Time{sender: now.Add(time.Minute)},
+	}
+
+	r.onUnknownSPI(ESPPacket{Src: sender, Dst: local, SPI: 0x100}, now)
+
+	if until, ok := r.ignore[0x100]; !ok || !until.Equal(now.Add(time.Minute)) {
+		t.Errorf("SPI from a silent sender: ignore = %v, %v; want until the silence ends", until, ok)
+	}
+
+	if len(r.asks) != 0 || r.counters.RequestsSent != 0 {
+		t.Errorf("silent sender was asked: asks %v, sent %d", r.asks, r.counters.RequestsSent)
+	}
+
+	// Past the silence the SPI reaches the ask schedule. An ask already
+	// pending stops it there, before anything is sent.
+	later := now.Add(2 * time.Minute)
+	r.asks[spiKey{dst: local, spi: 0x200}] = ask{at: later.Add(time.Second), try: 1}
+
+	r.onUnknownSPI(ESPPacket{Src: sender, Dst: local, SPI: 0x200}, later)
+
+	if _, still := r.silent[sender]; still {
+		t.Error("an ended silence was kept")
+	}
+
+	if _, ignored := r.ignore[0x200]; ignored {
+		t.Error("SPI skipped after the sender's silence ended")
+	}
+}
+
+// TestOnUnknownSPI_unansweredSPIMakesSenderSilent: when an SPI's asks run
+// out, its sender goes silent for ignoreUnanswered.
+func TestOnUnknownSPI_unansweredSPIMakesSenderSilent(t *testing.T) {
+	t.Parallel()
+
+	local := netip.MustParseAddr("10.41.0.1")
+	sender := netip.MustParseAddr("10.41.0.2")
+	now := time.Now()
+	k := spiKey{dst: local, spi: 0x300}
+
+	r := &run{
+		log:     zerolog.Nop(),
+		local:   local,
+		checker: NewChecker(local, maxTx),
+		asks:    map[spiKey]ask{k: {at: now, try: 10}},
+		ignore:  make(map[uint32]time.Time),
+		silent:  make(map[netip.Addr]time.Time),
+	}
+
+	r.onUnknownSPI(ESPPacket{Src: sender, Dst: local, SPI: 0x300}, now)
+
+	if until := r.silent[sender]; !until.Equal(now.Add(ignoreUnanswered)) {
+		t.Errorf("silent until %v, want %v", until, now.Add(ignoreUnanswered))
+	}
+}
