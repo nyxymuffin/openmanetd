@@ -962,32 +962,35 @@ func (c *Claimant) apply(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// afterLoss is the slot to claim after losing the current one. A joining
-// node is already on or past its first choice, so it takes the next slot.
-// An established node's slot came from its configured address: ALFRED
-// numbers nodes from the bottom of the node space, so the slots above it
-// are mostly taken, and walking them one at a time keeps the duplicate
-// address for minutes on a large mesh. It moves to its first choice
-// instead, which the hash spreads over the whole space, and walks on from
-// there only if that is the slot it lost.
+// afterLoss is the slot to claim after losing the current one. ALFRED
+// numbers nodes from the bottom of the node space, so a large mesh has a
+// dense run of taken slots there, and a loser that walked it one slot at a
+// time kept its duplicate address for minutes. An established node, whose
+// slot came from its configured address, moves to its first choice; a
+// node already on or past its first choice, or whose first choice is the
+// slot it lost, moves to its NextChoice. Both are hashes spread over the
+// whole space, so the next slot is almost always free.
 func (c *Claimant) afterLoss() choice {
-	next := choice{space: c.cur.space, slot: (c.cur.slot + 1) % c.cur.space.Size()}
+	space := c.cur.space
 
-	if !c.cur.established {
-		return next
+	if c.cur.established {
+		if first, err := FirstChoice(space, c.deps.Self); err == nil && first != c.cur.slot {
+			return choice{space: space, slot: first}
+		}
 	}
 
-	if first, err := FirstChoice(c.cur.space, c.deps.Self); err == nil && first != c.cur.slot {
-		next.slot = first
+	next, err := NextChoice(space, c.cur.slot, c.deps.Self)
+	if err != nil { // space is always valid here
+		next = (c.cur.slot + 1) % space.Size()
 	}
 
-	return next
+	return choice{space: space, slot: next}
 }
 
 // lost handles a unanimous conflict naming winner. The node yields only if
 // the winner, asked directly, reports that it holds the slot. A joining
-// node then moves to the next slot; an established node renumbers, to the
-// slot afterLoss picks, at most once per RenumberHold and raises an operator
+// node then claims the slot afterLoss picks; an established node renumbers to
+// it at most once per RenumberHold and raises an operator
 // alert on a loss inside it.
 // The winner is asked on every new set of answers, and again at most once
 // per ClaimCheck while the unanimous conflict lasts, so a winner that was
@@ -1020,7 +1023,7 @@ func (c *Claimant) lost(ctx context.Context, winner MAC, now time.Time) bool {
 
 	if !c.cur.established {
 		c.deps.Log.Info().Str("winner", winner.String()).Uint32("slot", c.cur.slot).Uint32("next", next.slot).
-			Msg("mind: slot taken; trying the next one")
+			Msg("mind: slot taken; trying another")
 		c.setChoice(next, now)
 
 		return true

@@ -113,6 +113,15 @@ func firstChoice(t *testing.T, space mind.Space, mac mind.MAC) uint32 {
 	return s
 }
 
+func nextChoice(t *testing.T, space mind.Space, lost uint32, mac mind.MAC) uint32 {
+	t.Helper()
+
+	s, err := mind.NextChoice(space, lost, mac)
+	require.NoError(t, err)
+
+	return s
+}
+
 func claimFor(t *testing.T, s mind.Subnet, space mind.Space, slot uint32, established bool, counter uint64) *mindv1.Claim {
 	t.Helper()
 
@@ -406,7 +415,7 @@ func TestClaimant_joiningYieldsToEstablished(t *testing.T) {
 	space, slot, held := yn.claimant.HeldClaim()
 	assert.True(t, held)
 	assert.Equal(t, mind.SpaceNode, space)
-	assert.Equal(t, (f+1)%mind.NodeSlots, slot, "a joining node takes the next slot")
+	assert.Equal(t, nextChoice(t, mind.SpaceNode, f, y), slot, "a joining node moves to its next choice")
 
 	_, xSlot, xHeld := xn.claimant.HeldClaim()
 	assert.True(t, xHeld)
@@ -488,7 +497,7 @@ func TestClaimant_thirdTargetDoesNotBlockYield(t *testing.T) {
 	assert.Equal(t, []mind.MAC{h}, e.net.LinkRequests(), "the yield is confirmed with the winner")
 
 	_, cSlot, _ := cn.claimant.HeldClaim()
-	assert.Equal(t, (slot+1)%mind.NodeSlots, cSlot, "the claimant moves on despite the third target's OK")
+	assert.Equal(t, nextChoice(t, mind.SpaceNode, slot, cn.mac), cSlot, "the claimant moves on despite the third target's OK")
 
 	_, hSlot, hHeld := hn.claimant.HeldClaim()
 	assert.True(t, hHeld)
@@ -535,10 +544,10 @@ func TestClaimant_establishedLoserRenumbers(t *testing.T) {
 	assert.Zero(t, clears)
 }
 
-// TestClaimant_establishedLoserOnFirstChoiceTakesNext covers an established
+// TestClaimant_establishedLoserOnFirstChoiceMovesOn covers an established
 // node whose configured slot is its own first choice: jumping there would
-// claim the slot it just lost, so it takes the next one.
-func TestClaimant_establishedLoserOnFirstChoiceTakesNext(t *testing.T) {
+// claim the slot it just lost, so it moves to its next choice.
+func TestClaimant_establishedLoserOnFirstChoiceMovesOn(t *testing.T) {
 	e := newClaimEnv(t)
 	x, y := macP1(), macA()
 	slot := firstChoice(t, mind.SpaceNode, y)
@@ -552,7 +561,7 @@ func TestClaimant_establishedLoserOnFirstChoiceTakesNext(t *testing.T) {
 	yn.check(t)
 
 	_, ySlot, _ := yn.claimant.HeldClaim()
-	assert.Equal(t, (slot+1)%mind.NodeSlots, ySlot)
+	assert.Equal(t, nextChoice(t, mind.SpaceNode, slot, y), ySlot)
 }
 
 func TestClaimant_failedYieldRenumberClearsMark(t *testing.T) {
