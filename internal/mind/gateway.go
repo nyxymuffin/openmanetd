@@ -38,6 +38,14 @@ const (
 	// NotMyGroup is how long an originator that answered GROUP_MISMATCH is
 	// not asked again.
 	NotMyGroup = 600 * time.Second
+	// GatewayStale is how long batman-adv may go without an OGM from a
+	// gateway before the follower treats it as gone. A gateway that dies
+	// stays in batctl gwj, with its old link quality and even as Best,
+	// until batman-adv purges it about 200 s later; its originator's
+	// last-seen time in batctl oj grows from the moment it stops. At the
+	// default 1 s OGM interval 30 s is 30 missed OGMs in a row. The check
+	// reads local state only and sends nothing.
+	GatewayStale = 30 * time.Second
 
 	// maxHostnameLen is GatewayResponse.hostname's limit in mind.proto
 	// (string.max_len, which counts characters). The responder cuts to 63
@@ -65,6 +73,10 @@ type BatmanGateway struct {
 	TQ int
 	// Best marks batman-adv's selected gateway.
 	Best bool
+	// LastSeen is how long ago batman-adv last heard an OGM from the
+	// gateway's originator (batctl oj last_seen_msecs, the shortest over
+	// its rows); 0 when unknown.
+	LastSeen time.Duration
 }
 
 // RankGateways orders the gateways in batctl gwj output for the follower:
@@ -72,8 +84,9 @@ type BatmanGateway struct {
 // the rest by betterGateway, the rule from feat/macsec-group-keys'
 // pickGateway: throughput under BATMAN_V, TQ under BATMAN_IV (where
 // throughput is 0). Equal links fall back to the lower MAC so the order is
-// stable. Entries whose originator is not a valid unicast MAC are left
-// out; a MAC listed twice counts once.
+// stable. Entries whose originator is not a valid unicast MAC, or that
+// batman-adv has not heard from for more than GatewayStale, are left out;
+// a MAC listed twice counts once.
 //
 // Putting batman-adv's choice first is a reading of the spec, which says
 // both "sorts the gateways with the betterGateway rule" and that a node
@@ -88,7 +101,7 @@ func RankGateways(gws []BatmanGateway) []MAC {
 
 	for i := range gws {
 		mac, err := ParseMAC(gws[i].OrigAddress)
-		if err != nil || mac.IsZero() || mac.IsMulticast() {
+		if err != nil || mac.IsZero() || mac.IsMulticast() || gws[i].LastSeen > GatewayStale {
 			continue
 		}
 

@@ -41,7 +41,7 @@ func TestAlfredWorkerEnabled(t *testing.T) {
 }
 
 func TestMindGateways(t *testing.T) {
-	assert.Nil(t, mindGateways(nil))
+	assert.Nil(t, mindGateways(nil, nil))
 
 	gws := batmanadv.Gateways{
 		{OrigAddress: "02:00:00:00:00:0a", Router: "02:00:00:00:00:0b", Throughput: 900, Best: true},
@@ -51,7 +51,17 @@ func TestMindGateways(t *testing.T) {
 	assert.Equal(t, []mind.BatmanGateway{
 		{OrigAddress: "02:00:00:00:00:0a", Throughput: 900, Best: true},
 		{OrigAddress: "02:00:00:00:00:0c", TQ: 200},
-	}, mindGateways(&gws))
+	}, mindGateways(&gws, nil), "without oj rows LastSeen is unknown")
+
+	origs := []batmanadv.Originator{
+		{OrigAddress: "02:00:00:00:00:0a", LastSeenMs: 45000},
+		{OrigAddress: "02:00:00:00:00:0a", LastSeenMs: 31000}, // shortest over the rows
+		{OrigAddress: "02:00:00:00:00:0d", LastSeenMs: 10},
+	}
+
+	got := mindGateways(&gws, origs)
+	assert.Equal(t, 31*time.Second, got[0].LastSeen)
+	assert.Zero(t, got[1].LastSeen)
 }
 
 func newMindBoot(t *testing.T, links *fakeLinkHandle, mc func() (*batmanadv.MeshConfig, error), waits *int) mindBoot {

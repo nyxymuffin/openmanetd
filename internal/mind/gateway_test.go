@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rs/zerolog"
@@ -57,6 +58,45 @@ func TestRankGateways(t *testing.T) {
 	for i, w := range want {
 		assert.Equal(t, w, got[i].String(), "position %d", i)
 	}
+}
+
+func TestRankGateways_leavesOutStale(t *testing.T) {
+	dead := makeGateway("02:00:00:00:01:01", 900, 0, true)
+	dead.LastSeen = mind.GatewayStale + time.Second
+	edge := makeGateway("02:00:00:00:01:02", 100, 0, false)
+	edge.LastSeen = mind.GatewayStale
+
+	got := mind.RankGateways([]mind.BatmanGateway{dead, edge, makeGateway("02:00:00:00:01:03", 50, 0, false)})
+
+	require.Len(t, got, 2, "a gateway unheard for more than GatewayStale is left out, even as Best")
+	assert.Equal(t, "02:00:00:00:01:02", got[0].String())
+	assert.Equal(t, "02:00:00:00:01:03", got[1].String())
+}
+
+func TestGatewayFollower_staleGatewayFailsOver(t *testing.T) {
+	x := newFollowerFixture(t)
+	a, b := mustMAC(t, gwA), mustMAC(t, gwB)
+	x.asker.Set(a, gwAnswer(1), nil)
+	x.asker.Set(b, gwAnswer(2), nil)
+
+	x.node.SetGateways(makeGateway(gwA, 900, 0, true), makeGateway(gwB, 100, 0, false))
+	x.poll(t)
+	require.Equal(t, a, x.f.Status().Gateway)
+
+	// A dies: batman-adv still lists it as Best with its old throughput,
+	// but has not heard an OGM from it for longer than GatewayStale.
+	deadA := makeGateway(gwA, 900, 0, true)
+	deadA.LastSeen = mind.GatewayStale + mind.GatewayPoll
+	x.node.SetGateways(deadA, makeGateway(gwB, 100, 0, false))
+	x.clock.Advance(mind.GatewayPoll)
+	x.poll(t)
+
+	assert.Equal(t, b, x.f.Status().Gateway, "the follower moves off a stale gateway before batman-adv purges it")
+	assert.Equal(t, []mind.MAC{a, b}, x.asker.Asked())
+
+	routes := x.node.Routes()
+	require.NotEmpty(t, routes)
+	assert.Equal(t, "10.41.0.2", routes[len(routes)-1].gw)
 }
 
 type followerFixture struct {

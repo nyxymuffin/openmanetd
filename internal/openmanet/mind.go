@@ -131,7 +131,11 @@ func startMind(
 					return nil, fmt.Errorf("mind: batctl gwj: %w", gwErr)
 				}
 
-				return mindGateways(gws), nil
+				// Without oj the gateways' last-seen times are unknown
+				// and none is treated as stale; gwj alone still works.
+				origs, _ := snap.GetOriginators()
+
+				return mindGateways(gws, origs), nil
 			},
 			Originators: func(context.Context) ([]mind.MAC, error) {
 				list, oErr := snap.GetOriginators()
@@ -165,15 +169,31 @@ func startMind(
 	return true
 }
 
-// mindGateways converts batctl gwj rows to the follower's copy of them.
-func mindGateways(gws *batmanadv.Gateways) []mind.BatmanGateway {
+// mindGateways converts batctl gwj rows to the follower's copy of them,
+// with each gateway's last-seen time from the batctl oj rows (the shortest
+// over its rows; unknown, 0, when it has none).
+func mindGateways(gws *batmanadv.Gateways, origs []batmanadv.Originator) []mind.BatmanGateway {
 	if gws == nil {
 		return nil
 	}
 
+	seen := make(map[string]int, len(origs))
+
+	for _, o := range origs {
+		if ms, ok := seen[o.OrigAddress]; !ok || o.LastSeenMs < ms {
+			seen[o.OrigAddress] = o.LastSeenMs
+		}
+	}
+
 	out := make([]mind.BatmanGateway, 0, len(*gws))
 	for _, g := range *gws {
-		out = append(out, mind.BatmanGateway{OrigAddress: g.OrigAddress, Throughput: g.Throughput, TQ: g.TQ, Best: g.Best})
+		out = append(out, mind.BatmanGateway{
+			OrigAddress: g.OrigAddress,
+			Throughput:  g.Throughput,
+			TQ:          g.TQ,
+			Best:        g.Best,
+			LastSeen:    time.Duration(max(seen[g.OrigAddress], 0)) * time.Millisecond,
+		})
 	}
 
 	return out
