@@ -25,6 +25,9 @@ const (
 	ClaimJitter = 30 * time.Second
 	// ClaimRefresh is how often the claimant re-claims at every member.
 	ClaimRefresh = 600 * time.Second
+	// SilentRetry is how long a rendezvous node that did not answer stays
+	// out of the pair before it is claimed at again.
+	SilentRetry = 60 * time.Second
 	// ConfirmDelayMin and ConfirmDelayMax bound the wait between the two
 	// claim rounds that must both come back OK before a renumber.
 	ConfirmDelayMin = 5 * time.Second
@@ -204,7 +207,7 @@ type Claimant struct { //nolint:govet // fieldalignment: mu sits directly above 
 	rv          Rendezvous
 	answers     map[MAC]ackAnswer
 	due         map[MAC]time.Time
-	silent      map[MAC]struct{}
+	silent      map[MAC]time.Time // when each rendezvous node went silent
 	known       map[MAC]struct{}
 	counter     uint64
 	linkAt      time.Time // when the winner was last asked
@@ -249,7 +252,7 @@ func NewClaimant(deps ClaimantDeps) (*Claimant, error) {
 		started: deps.Clock.Now(),
 		answers: make(map[MAC]ackAnswer),
 		due:     make(map[MAC]time.Time),
-		silent:  make(map[MAC]struct{}),
+		silent:  make(map[MAC]time.Time),
 		known:   make(map[MAC]struct{}),
 		targets: make(map[MAC]struct{}),
 		boots:   make(map[MAC]BootID),
@@ -536,11 +539,15 @@ func (c *Claimant) trackOriginators(origs []MAC, now time.Time) {
 		}
 	}
 
-	for _, m := range []map[MAC]struct{}{c.known, c.silent} {
-		for o := range m {
-			if _, ok := present[o]; !ok {
-				delete(m, o)
-			}
+	for o := range c.known {
+		if _, ok := present[o]; !ok {
+			delete(c.known, o)
+		}
+	}
+
+	for o := range c.silent {
+		if _, ok := present[o]; !ok {
+			delete(c.silent, o)
 		}
 	}
 }
@@ -571,16 +578,25 @@ func (c *Claimant) pairFor(origs []MAC) Rendezvous {
 }
 
 // plan recomputes the pair and decides which members to claim at, and
-// when. A rendezvous node that went silent stays out of the pair until
-// the next refresh rather than the next check (spec: "until the next
+// when. A rendezvous node that went silent stays out of the pair for
+// SilentRetry rather than until the next check (spec: "until the next
 // check"): re-adding it at every check would spend three tries every 10 s
-// on a node batman-adv keeps listing for up to its purge time, and it
-// comes back at the refresh or when it leaves and re-enters the table.
+// on a node batman-adv keeps listing for up to its purge time. It comes
+// back after SilentRetry, at the refresh, or when it leaves and re-enters
+// the table. Keeping it out until the refresh instead let two rivals that
+// each met a node not yet answering (a store drops a claim from a node it
+// does not list yet) hold one address for up to ClaimRefresh.
 func (c *Claimant) plan(origs []MAC, now time.Time) {
 	refresh := !now.Before(c.nextRefresh)
 	if refresh {
 		clear(c.silent)
 		c.nextRefresh = now.Add(ClaimRefresh)
+	}
+
+	for o, at := range c.silent {
+		if now.Sub(at) >= SilentRetry {
+			delete(c.silent, o)
+		}
 	}
 
 	confirm := c.phase == phaseConfirmWait && !now.Before(c.confirmAt)
@@ -763,7 +779,7 @@ func (c *Claimant) claimAll(ctx context.Context, batch []MAC) bool {
 			c.answers[r.dst] = ans
 			c.answerGen++
 		case errors.Is(err, ErrNoReply), errors.Is(err, ErrBadClaimAck):
-			c.silent[r.dst] = struct{}{}
+			c.silent[r.dst] = c.deps.Clock.Now()
 			silent = true
 
 			c.deps.Log.Debug().Str("rendezvous", r.dst.String()).Err(err).Msg("mind: rendezvous node silent")

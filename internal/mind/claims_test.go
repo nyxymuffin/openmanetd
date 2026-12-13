@@ -785,7 +785,42 @@ func TestClaimant_silentRendezvousIsReplaced(t *testing.T) {
 
 	e.clock.Advance(mind.ClaimCheck)
 	a.check(t)
-	assert.Equal(t, 1, countTo(e.net.Claims(macA()), dead), "a silent node stays out until the refresh")
+	assert.Equal(t, 1, countTo(e.net.Claims(macA()), dead), "a silent node stays out for SilentRetry")
+}
+
+// TestClaimant_silentRendezvousComesBack covers a pair member that did not
+// answer, such as a store that drops claims from a node it does not list
+// yet: it is claimed at again after SilentRetry, long before the refresh,
+// so two rivals that each missed it cannot both hold the slot until then.
+func TestClaimant_silentRendezvousComesBack(t *testing.T) {
+	e := newClaimEnv(t)
+	origs := []mind.MAC{macP1(), macP2(), macP3()}
+
+	for _, m := range origs {
+		e.rendezvous(m, macA(), macP1(), macP2(), macP3())
+	}
+
+	const slot = 4
+
+	dead := mind.RendezvousFor(mind.SpaceNode, slot, macA(), origs).Targets[0]
+	e.net.SetSilent(dead)
+
+	a := e.node(t, macA(), mind.ClaimInput{
+		Address: slotAddr(t, e.subnet, mind.SpaceNode, slot), Configured: true, Originators: origs,
+	}, false)
+	a.check(t)
+	require.Equal(t, 1, countTo(e.net.Claims(macA()), dead))
+
+	e.clock.Advance(mind.SilentRetry - mind.ClaimCheck)
+	a.check(t)
+	assert.Equal(t, 1, countTo(e.net.Claims(macA()), dead), "still out inside SilentRetry")
+
+	for elapsed := mind.SilentRetry - mind.ClaimCheck; elapsed < mind.SilentRetry+mind.ClaimJitter+mind.ClaimCheck; elapsed += mind.ClaimCheck {
+		e.clock.Advance(mind.ClaimCheck)
+		a.check(t)
+	}
+
+	assert.Equal(t, 2, countTo(e.net.Claims(macA()), dead), "claimed at again after SilentRetry, before the refresh")
 }
 
 func countTo(calls []claimCall, dst mind.MAC) int {
