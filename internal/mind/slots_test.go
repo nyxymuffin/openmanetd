@@ -104,6 +104,48 @@ func TestFirstChoice_emulatorVectors(t *testing.T) {
 	require.ErrorIs(t, err, mind.ErrSpace)
 }
 
+// TestNextChoice_vectors pins NextChoice to its formula, computed in Python:
+// blake2b(f"next/{tag}{lost}/{mac}".encode(), digest_size=4) mod the space
+// size, with tag "" for node slots and "G" for gateway slots.
+func TestNextChoice_vectors(t *testing.T) {
+	vectors := []struct {
+		space mind.Space
+		lost  uint32
+		mac   string
+		want  uint32
+	}{
+		{mind.SpaceNode, 140, "020000000001", 3326},
+		{mind.SpaceNode, 0, "020000000001", 2237},
+		{mind.SpaceNode, 140, "02000000000a", 2133},
+		{mind.SpaceNode, 0, "02000000000a", 3043},
+		{mind.SpaceGateway, 5, "020000000001", 50},
+	}
+
+	for _, v := range vectors {
+		got, err := mind.NextChoice(v.space, v.lost, macsOf(t, v.mac)[0])
+		require.NoError(t, err)
+		assert.Equal(t, v.want, got, "%s %d %s", v.space, v.lost, v.mac)
+	}
+
+	_, err := mind.NextChoice(0, 1, mind.MAC{2})
+	require.ErrorIs(t, err, mind.ErrSpace)
+}
+
+// TestNextChoice_neverTheLostSlot checks every lost slot in both spaces: the
+// next choice is in range and is never the slot just lost.
+func TestNextChoice_neverTheLostSlot(t *testing.T) {
+	mac := macsOf(t, "020000000001")[0]
+
+	for _, space := range []mind.Space{mind.SpaceNode, mind.SpaceGateway} {
+		for lost := range space.Size() {
+			got, err := mind.NextChoice(space, lost, mac)
+			require.NoError(t, err)
+			require.Less(t, got, space.Size())
+			require.NotEqual(t, lost, got, "%s %d", space, lost)
+		}
+	}
+}
+
 func TestScore_emulatorVectors(t *testing.T) {
 	for _, v := range scoreVectors() {
 		mac := macsOf(t, v.mac)[0]

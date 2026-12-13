@@ -121,6 +121,37 @@ func FirstChoice(space Space, mac MAC) (uint32, error) {
 	return binary.BigEndian.Uint32(sum[:]) % size, nil
 }
 
+// NextChoice returns the slot a node claims after losing slot lost in
+// space: blake2b-32 of the ASCII string "next/<space><lost>/<mac>" (the
+// <space>, <slot> and <mac> forms Score uses), read big-endian, mod the
+// size of the space, or lost+1 when that lands on lost itself. Each node
+// follows its own sequence spread over the whole space, so a loser in a
+// dense run of taken slots, such as the bottom of an ALFRED-numbered mesh,
+// lands on a free slot in about one try instead of walking the run.
+func NextChoice(space Space, lost uint32, mac MAC) (uint32, error) {
+	size := space.Size()
+	if size == 0 {
+		return 0, ErrSpace
+	}
+
+	in := make([]byte, 0, 5+1+10+1+2*MACLen)
+	in = append(in, "next/"...)
+	in = append(in, space.prefix()...)
+	in = strconv.AppendUint(in, uint64(lost), 10)
+	in = append(in, '/')
+	in = append(in, mac.Hex()...)
+
+	var sum [4]byte
+	hashInto(sum[:], in)
+
+	next := binary.BigEndian.Uint32(sum[:]) % size
+	if next == lost {
+		next = (lost + 1) % size
+	}
+
+	return next, nil
+}
+
 // Score returns mac's rendezvous score for a slot: blake2b-64 of the ASCII
 // string "<space><slot>/<mac>", read big-endian, where <space> is "" for
 // node slots and "G" for gateway slots, <slot> is the slot number in
