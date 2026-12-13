@@ -841,6 +841,12 @@ func (c *Claimant) claimBody() *mindv1.Claim {
 // confirm in progress, so a renumber needs two consecutive all-OK rounds;
 // mixed answers change nothing else until the next refresh or notice. It
 // reports whether the choice changed.
+//
+// Only an OK from a pair member holds a yield back. A claimant in its own
+// pair also claims at the third-ranked node, but a holder outside the pair
+// claims only at the pair, so that node may never learn of the holder and
+// would answer OK for ever. Its CONFLICT still counts: a winner it names
+// must be the one the pair names.
 func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 	members := slices.Clone(c.rv.Targets)
 	if c.rv.SelfInPair {
@@ -848,8 +854,8 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 	}
 
 	var (
-		oks     int
-		winners []MAC
+		oks, pairOKs int
+		winners      []MAC
 	)
 
 	for _, m := range members {
@@ -861,6 +867,10 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 		switch {
 		case ans.ok:
 			oks++
+
+			if slices.Contains(c.rv.Pair, m) {
+				pairOKs++
+			}
 		case !slices.Contains(winners, ans.winner):
 			winners = append(winners, ans.winner)
 		}
@@ -875,7 +885,7 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 		return false, nil
 	case len(winners) == 0:
 		return false, c.acked(ctx, now)
-	case oks == 0 && len(winners) == 1:
+	case pairOKs == 0 && len(winners) == 1:
 		return c.lost(ctx, winners[0], now), nil
 	default:
 		c.deps.Log.Debug().Int("ok", oks).Int("winners", len(winners)).Uint32("slot", c.cur.slot).

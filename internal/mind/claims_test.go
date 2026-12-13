@@ -413,6 +413,88 @@ func TestClaimant_joiningYieldsToEstablished(t *testing.T) {
 	assert.Equal(t, f, xSlot)
 }
 
+// TestClaimant_thirdTargetDoesNotBlockYield covers a joining claimant
+// ranked in the pair of its slot while the holder ranks outside it. The
+// holder claims only at the pair, so the third-ranked target, which the
+// claimant also claims at, never learns of the holder and answers OK for
+// ever. That OK must not hold the yield back: the pair members agree on
+// the winner, and the winner confirms the slot.
+func TestClaimant_thirdTargetDoesNotBlockYield(t *testing.T) {
+	e := newClaimEnv(t)
+
+	pool := make([]mind.MAC, 0, 16)
+	for i := range byte(16) {
+		pool = append(pool, mind.MAC{2, 0, 0, 0, 1, i})
+	}
+
+	// Find a claimant ranked in the pair of its first choice among the
+	// pool; the rest of the order picks the roles.
+	var (
+		c      mind.MAC
+		slot   uint32
+		ranked []mind.MAC
+	)
+
+	for i := range byte(64) {
+		c = mind.MAC{2, 0, 0, 0, 2, i}
+		slot = firstChoice(t, mind.SpaceNode, c)
+		ranked = mind.Rank(mind.SpaceNode, slot, c, pool)
+
+		if ranked[0] == c || ranked[1] == c {
+			break
+		}
+	}
+
+	require.Contains(t, ranked[:2], c, "no claimant in the pair of its first choice")
+
+	var others []mind.MAC
+
+	for _, m := range ranked {
+		if m != c {
+			others = append(others, m)
+		}
+	}
+
+	// x is the other pair member, third is the third-ranked target, h
+	// the holder ranked fourth: its pair is {c, x}.
+	x, third, h := others[0], others[1], others[2]
+	all := []mind.MAC{c, x, third, h}
+	without := func(self mind.MAC) []mind.MAC {
+		out := make([]mind.MAC, 0, len(all)-1)
+
+		for _, m := range all {
+			if m != self {
+				out = append(out, m)
+			}
+		}
+
+		return out
+	}
+
+	e.rendezvous(x, without(x)...)
+	thirdStore := e.rendezvous(third, without(third)...)
+	cn := e.node(t, c, mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.3"), Originators: without(c)}, false)
+	hn := e.node(t, h, mind.ClaimInput{
+		Address: slotAddr(t, e.subnet, mind.SpaceNode, slot), Configured: true, Originators: without(h),
+	}, false)
+
+	hn.check(t)
+	cn.check(t) // starts the join settle
+	e.clock.Advance(mind.JoinSettleUp)
+	cn.check(t)
+
+	assert.NotContains(t, thirdStore.Claimants(mind.SpaceNode, slot), h, "the holder never claims at the third target")
+
+	assert.Equal(t, []mind.MAC{h}, e.net.LinkRequests(), "the yield is confirmed with the winner")
+
+	_, cSlot, _ := cn.claimant.HeldClaim()
+	assert.Equal(t, (slot+1)%mind.NodeSlots, cSlot, "the claimant moves on despite the third target's OK")
+
+	_, hSlot, hHeld := hn.claimant.HeldClaim()
+	assert.True(t, hHeld)
+	assert.Equal(t, slot, hSlot)
+}
+
 // establishedPair sets up X and Y both established on one slot, X with
 // the lower MAC, and a third node.
 func establishedPair(t *testing.T, e *claimEnv, yMarked bool) (*testClaimer, *testClaimer, uint32) {
