@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -196,6 +197,7 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	loIndex  int
 	port     uint16
 	group    GroupID
+	stopping atomic.Bool // set by stop before the socket closes
 
 	mu         sync.Mutex // protects the fields below
 	tx         map[netip.Addr]*txSA
@@ -370,6 +372,7 @@ func (r *run) closeReaders() {
 }
 
 func (r *run) stop() error {
+	r.stopping.Store(true)
 	r.cancel()
 	_ = r.conn.Close() // unblocks udpLoop; the other loops time out within readTimeout
 	r.wg.Wait()
@@ -458,7 +461,13 @@ func (r *run) stats() Stats {
 	return s
 }
 
+// fail records and logs an error. A send or receive on the socket that
+// stop has just closed is not one: it is the run ending.
 func (r *run) fail(what string, err error) {
+	if r.stopping.Load() && errors.Is(err, net.ErrClosed) {
+		return
+	}
+
 	r.mu.Lock()
 	r.lastErr = what + ": " + err.Error()
 	r.mu.Unlock()
