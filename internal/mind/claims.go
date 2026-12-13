@@ -962,10 +962,33 @@ func (c *Claimant) apply(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// afterLoss is the slot to claim after losing the current one. A joining
+// node is already on or past its first choice, so it takes the next slot.
+// An established node's slot came from its configured address: ALFRED
+// numbers nodes from the bottom of the node space, so the slots above it
+// are mostly taken, and walking them one at a time keeps the duplicate
+// address for minutes on a large mesh. It moves to its first choice
+// instead, which the hash spreads over the whole space, and walks on from
+// there only if that is the slot it lost.
+func (c *Claimant) afterLoss() choice {
+	next := choice{space: c.cur.space, slot: (c.cur.slot + 1) % c.cur.space.Size()}
+
+	if !c.cur.established {
+		return next
+	}
+
+	if first, err := FirstChoice(c.cur.space, c.deps.Self); err == nil && first != c.cur.slot {
+		next.slot = first
+	}
+
+	return next
+}
+
 // lost handles a unanimous conflict naming winner. The node yields only if
 // the winner, asked directly, reports that it holds the slot. A joining
-// node then moves to the next slot; an established node renumbers at most
-// once per RenumberHold and raises an operator alert on a loss inside it.
+// node then moves to the next slot; an established node renumbers, to the
+// slot afterLoss picks, at most once per RenumberHold and raises an operator
+// alert on a loss inside it.
 // The winner is asked on every new set of answers, and again at most once
 // per ClaimCheck while the unanimous conflict lasts, so a winner that was
 // still in its first round, or a lost LINK_REQ, is retried within seconds
@@ -993,7 +1016,7 @@ func (c *Claimant) lost(ctx context.Context, winner MAC, now time.Time) bool {
 
 	c.setHeld(false)
 
-	next := choice{space: c.cur.space, slot: (c.cur.slot + 1) % c.cur.space.Size()}
+	next := c.afterLoss()
 
 	if !c.cur.established {
 		c.deps.Log.Info().Str("winner", winner.String()).Uint32("slot", c.cur.slot).Uint32("next", next.slot).

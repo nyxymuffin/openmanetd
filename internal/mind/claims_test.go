@@ -514,7 +514,7 @@ func establishedPair(t *testing.T, e *claimEnv, yMarked bool) (*testClaimer, *te
 
 func TestClaimant_establishedLoserRenumbers(t *testing.T) {
 	e := newClaimEnv(t)
-	xn, yn, slot := establishedPair(t, e, false)
+	xn, yn, _ := establishedPair(t, e, false)
 
 	xn.check(t)
 	yn.check(t)
@@ -523,16 +523,36 @@ func TestClaimant_establishedLoserRenumbers(t *testing.T) {
 	assert.True(t, xHeld, "the lower MAC keeps the slot")
 
 	_, ySlot, _ := yn.claimant.HeldClaim()
-	assert.Equal(t, slot+1, ySlot, "the loser claims the next slot")
+	assert.Equal(t, firstChoice(t, mind.SpaceNode, yn.mac), ySlot, "the loser claims its first choice")
 
 	e.clock.Advance(mind.ConfirmDelayMin)
 	yn.check(t)
-	assert.Equal(t, []slotCall{{space: mind.SpaceNode, slot: slot + 1}}, yn.ren.Calls())
+	assert.Equal(t, []slotCall{{space: mind.SpaceNode, slot: firstChoice(t, mind.SpaceNode, yn.mac)}}, yn.ren.Calls())
 	assert.Empty(t, xn.ren.Calls())
 
 	sets, clears := yn.mark.Counts()
 	assert.Equal(t, 1, sets, "a yield marks the renumber hold before the reboot")
 	assert.Zero(t, clears)
+}
+
+// TestClaimant_establishedLoserOnFirstChoiceTakesNext covers an established
+// node whose configured slot is its own first choice: jumping there would
+// claim the slot it just lost, so it takes the next one.
+func TestClaimant_establishedLoserOnFirstChoiceTakesNext(t *testing.T) {
+	e := newClaimEnv(t)
+	x, y := macP1(), macA()
+	slot := firstChoice(t, mind.SpaceNode, y)
+	addr := slotAddr(t, e.subnet, mind.SpaceNode, slot)
+
+	e.rendezvous(macP3(), x, y)
+	xn := e.node(t, x, mind.ClaimInput{Address: addr, Configured: true, Originators: []mind.MAC{y, macP3()}}, false)
+	yn := e.node(t, y, mind.ClaimInput{Address: addr, Configured: true, Originators: []mind.MAC{x, macP3()}}, false)
+
+	xn.check(t)
+	yn.check(t)
+
+	_, ySlot, _ := yn.claimant.HeldClaim()
+	assert.Equal(t, (slot+1)%mind.NodeSlots, ySlot)
 }
 
 func TestClaimant_failedYieldRenumberClearsMark(t *testing.T) {
@@ -625,7 +645,7 @@ func TestClaimant_renumberHoldRaisesAlertAndWaits(t *testing.T) {
 	assert.Equal(t, 1, clears, "the mark is cleared when the hold ends")
 
 	_, ySlot, _ = yn.claimant.HeldClaim()
-	assert.Equal(t, slot+1, ySlot, "after the hold the loser renumbers")
+	assert.Equal(t, firstChoice(t, mind.SpaceNode, yn.mac), ySlot, "after the hold the loser renumbers")
 	assert.Equal(t, 1, logs.Alerts(t))
 }
 
@@ -671,7 +691,7 @@ func TestClaimant_noYieldWithoutWinnerConfirmation(t *testing.T) {
 	yn.check(t)
 
 	_, ySlot, _ = yn.claimant.HeldClaim()
-	assert.Equal(t, slot+1, ySlot)
+	assert.Equal(t, firstChoice(t, mind.SpaceNode, yn.mac), ySlot)
 }
 
 // TestClaimant_conflictRestartsConfirm covers a non-OK answer between the
