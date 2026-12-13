@@ -24,8 +24,16 @@ const (
 	// installDelay separates an SA's first announce from installing it, so
 	// receivers can install theirs before the kernel's held packets leave.
 	installDelay = 50 * time.Millisecond
-	// refreshEvery is how often an SA that carried traffic is re-announced.
+	// refreshEvery is how soon an SA that carried traffic is first
+	// re-announced. Each refresh doubles the wait, up to refreshMax, so an
+	// SA towards a node that never accepts it (another group's node or an
+	// outsider) costs few announces; a served key request starts it over.
 	refreshEvery = 5 * time.Second
+	refreshMax   = time.Minute
+	// groupAnswerGap is the least time between two answers for one
+	// multicast SA. The answer goes to the group address, so one answer
+	// serves every member that asked at about the same time.
+	groupAnswerGap = 500 * time.Millisecond
 	// peerSyncEvery is how often the peer list is re-read.
 	peerSyncEvery = 10 * time.Second
 	// tick is the daemon's timer resolution.
@@ -88,7 +96,7 @@ type Config struct {
 	Local netip.Addr
 	// CaptureIface is where ESP under unknown SPIs is seen (the mesh
 	// bridge). Empty disables key requests; refresh announces still
-	// install missed SAs within refreshEvery.
+	// install missed SAs within refreshMax.
 	CaptureIface string
 	// ProcSys and IGMPPath default to /proc/sys and /proc/net/igmp.
 	ProcSys  string
@@ -207,10 +215,12 @@ type txSA struct {
 	made      time.Time
 	installAt time.Time
 	nextRefr  time.Time
+	answered  time.Time // last answer to a key request, for a multicast SA
 	key       []byte
 	burst     []time.Duration
 	seq       uint64
 	sentSeq   uint64
+	refreshes int // refresh announces since the SA was made or last asked for
 	spi       uint32
 	nonce     Nonce
 	installed bool
@@ -1100,8 +1110,6 @@ func (r *run) refreshDue(now time.Time) {
 			continue
 		}
 
-		t.nextRefr = now.Add(jitter(refreshEvery))
-
 		seq, ok := seqs[t.spi]
 		if !ok {
 			// The SA vanished from the kernel; make a new one on the next packet.
@@ -1113,14 +1121,43 @@ func (r *run) refreshDue(now time.Time) {
 		t.seq = seq
 		if seq != t.sentSeq {
 			t.sentSeq = seq
+			t.refreshes++
 			due = append(due, pendingAnnounce{gen: t.gen, dst: dst, spi: t.spi, nonce: t.nonce, seq: seq})
 		}
+
+		t.nextRefr = now.Add(jitter(refreshAfter(t.refreshes)))
 	}
 	r.mu.Unlock()
 
 	for _, a := range due {
 		r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, a.dst)
 	}
+}
+
+// refreshAfter is the wait before an SA's next refresh once it has been
+// refreshed n times: refreshEvery, doubling up to refreshMax.
+func refreshAfter(n int) time.Duration {
+	d := refreshEvery
+	for range n {
+		if d >= refreshMax {
+			break
+		}
+
+		d *= 2
+	}
+
+	return min(d, refreshMax)
+}
+
+// answerTo is where the answer to a key request goes: a multicast SA's to
+// its group address, so members that missed it together get one answer, and
+// a unicast SA's to the requester, which is that SA's destination.
+func answerTo(m Message, requester netip.Addr) netip.Addr {
+	if m.Dst.IsMulticast() {
+		return m.Dst
+	}
+
+	return requester
 }
 
 // ---- inbound ----
@@ -1268,13 +1305,28 @@ func (r *run) onRequest(m Message, from netip.Addr) {
 		return
 	}
 
-	if err := r.checker.AllowAnswer(m.Src, m.Dst, time.Now()); err != nil {
+	now := time.Now()
+	if err := r.checker.AllowAnswer(m.Src, m.Dst, now); err != nil {
 		r.reject(err.Error())
 
 		return
 	}
 
-	r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, m.Src)
+	r.mu.Lock()
+	if cur := r.tx[m.Dst]; cur != nil && cur.spi == a.spi {
+		if m.Dst.IsMulticast() && now.Sub(cur.answered) < groupAnswerGap {
+			r.mu.Unlock()
+
+			return // the group answer just sent serves this requester too
+		}
+
+		cur.answered = now
+		cur.refreshes = 0
+		cur.nextRefr = now.Add(jitter(refreshEvery))
+	}
+	r.mu.Unlock()
+
+	r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, answerTo(m, m.Src))
 
 	r.mu.Lock()
 	r.counters.RequestsServed++
@@ -1361,6 +1413,14 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 
 	r.asks[k] = ask{at: now.Add(wait), try: a.try + 1}
 	r.mu.Unlock()
+
+	if a.try == 0 && r.isPeer(p.Src) {
+		// The request is unicast to the sender: record its address from
+		// the captured frame so asking costs no mesh-wide ARP flood.
+		if err := LearnNeighbour(p.Ifindex, p.Src, p.SrcMAC); err != nil {
+			r.log.Debug().Err(err).Stringer("peer", p.Src).Msg("ESP: key request falls back to ARP")
+		}
+	}
 
 	frame, err := Encode(r.sendGen().helloKey, Message{
 		Kind: KindRequest, Group: r.group, Src: r.local, Dst: p.Dst, SPI: p.SPI, TimeMs: UnixMs(now),

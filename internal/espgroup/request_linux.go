@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 )
@@ -26,10 +28,14 @@ const (
 )
 
 // ESPPacket is the source, destination and SPI of a received ESP packet.
+// A captured packet also carries the sender's link-layer address and the
+// interface it arrived on; ParseESP leaves them empty.
 type ESPPacket struct {
-	Src netip.Addr
-	Dst netip.Addr
-	SPI uint32
+	Src     netip.Addr
+	Dst     netip.Addr
+	SrcMAC  net.HardwareAddr
+	Ifindex int
+	SPI     uint32
 }
 
 // CaptureFilter returns a classic BPF program for an AF_PACKET SOCK_DGRAM
@@ -228,14 +234,50 @@ func (c *CaptureSocket) SetFilter(skip []uint32) error {
 // Read returns the next captured ESP packet. On timeout the error is
 // unix.EAGAIN; a packet that does not parse returns ok false.
 func (c *CaptureSocket) Read(buf []byte) (ESPPacket, bool, error) {
-	n, _, err := unix.Recvfrom(c.fd, buf, 0)
+	n, from, err := unix.Recvfrom(c.fd, buf, 0)
 	if err != nil {
 		return ESPPacket{}, false, fmt.Errorf("espgroup: capture read: %w", err)
 	}
 
 	p, ok := ParseESP(buf[:n])
+	if ll, isLL := from.(*unix.SockaddrLinklayer); ok && isLL && ll.Halen == ethAddrLen {
+		p.SrcMAC = net.HardwareAddr(slices.Clone(ll.Addr[:ethAddrLen]))
+		p.Ifindex = ll.Ifindex
+	}
 
 	return p, ok, nil
+}
+
+// ethAddrLen is the length of an Ethernet address.
+const ethAddrLen = 6
+
+// LearnNeighbour records ip at mac on the interface ifindex as a stale
+// neighbour entry, unless the kernel already has one. A node that asks a
+// mesh peer for a key then reaches it without an ARP broadcast, which
+// batman-adv floods to every node; the kernel confirms a stale entry with a
+// unicast probe when it first uses it. Arguments that cannot name a unicast
+// IPv4 neighbour are ignored.
+func LearnNeighbour(ifindex int, ip netip.Addr, mac net.HardwareAddr) error {
+	if ifindex <= 0 || !ip.Is4() || len(mac) != ethAddrLen || mac[0]&1 != 0 {
+		return nil
+	}
+
+	err := netlink.NeighAdd(&netlink.Neigh{
+		LinkIndex:    ifindex,
+		Family:       unix.AF_INET,
+		State:        netlink.NUD_STALE,
+		IP:           net.IP(ip.AsSlice()),
+		HardwareAddr: mac,
+	})
+	if errors.Is(err, unix.EEXIST) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("espgroup: learn neighbour: %w", err)
+	}
+
+	return nil
 }
 
 // Close closes the socket.

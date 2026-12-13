@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -44,5 +46,34 @@ func TestRunFail_closedSocketWhileStopping(t *testing.T) {
 				t.Errorf("lastErr set = %v, want %v", got, tt.wantLog)
 			}
 		})
+	}
+}
+
+func TestRefreshAfter(t *testing.T) {
+	want := []time.Duration{
+		5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second,
+		time.Minute, time.Minute,
+	}
+	for n, w := range want {
+		if got := refreshAfter(n); got != w {
+			t.Errorf("refreshAfter(%d) = %v, want %v", n, got, w)
+		}
+	}
+
+	if got := refreshAfter(1000); got != refreshMax {
+		t.Errorf("refreshAfter(1000) = %v, want %v", got, refreshMax)
+	}
+}
+
+func TestAnswerTo(t *testing.T) {
+	requester := netip.MustParseAddr("10.41.0.9")
+
+	group := netip.MustParseAddr("239.192.41.1")
+	if got := answerTo(Message{Dst: group}, requester); got != group {
+		t.Errorf("multicast SA answered to %v, want the group %v", got, group)
+	}
+
+	if got := answerTo(Message{Dst: requester}, requester); got != requester {
+		t.Errorf("unicast SA answered to %v, want the requester %v", got, requester)
 	}
 }

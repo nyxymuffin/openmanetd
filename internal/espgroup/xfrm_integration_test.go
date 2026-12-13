@@ -642,3 +642,52 @@ func TestDaemon_rekeyOverlap(t *testing.T) {
 
 	assert.ErrorIs(t, da.Rekey(cfg(b, a, "veth0", newCAK)), espgroup.ErrRekeyScope, "another local address is a new run")
 }
+
+// TestLearnNeighbour: the sender's address from a captured frame becomes a
+// stale neighbour entry, an existing entry is left alone, and arguments that
+// name no unicast IPv4 neighbour change nothing.
+func TestLearnNeighbour(t *testing.T) {
+	inNewNetns(t)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+	upWithAddr(t, "veth0", "10.42.0.1/16")
+
+	link, err := netlink.LinkByName("veth0")
+	require.NoError(t, err)
+
+	idx := link.Attrs().Index
+	peer := netip.MustParseAddr("10.42.0.2")
+	mac := net.HardwareAddr{0x02, 0, 0, 0, 0, 0x02}
+
+	require.NoError(t, espgroup.LearnNeighbour(idx, peer, mac))
+	require.NoError(t, espgroup.LearnNeighbour(idx, peer, net.HardwareAddr{0x02, 0, 0, 0, 0, 0x03}))
+
+	for name, args := range map[string]struct {
+		mac net.HardwareAddr
+		ip  netip.Addr
+		idx int
+	}{
+		"no interface": {mac: mac, ip: netip.MustParseAddr("10.42.0.3"), idx: 0},
+		"multicast":    {mac: net.HardwareAddr{0x01, 0, 0x5e, 0, 0, 1}, ip: netip.MustParseAddr("10.42.0.4"), idx: idx},
+		"short":        {mac: mac[:4], ip: netip.MustParseAddr("10.42.0.5"), idx: idx},
+		"IPv6":         {mac: mac, ip: netip.MustParseAddr("fd00::2"), idx: idx},
+	} {
+		require.NoError(t, espgroup.LearnNeighbour(args.idx, args.ip, args.mac), name)
+	}
+
+	neighs, err := netlink.NeighList(idx, netlink.FAMILY_V4)
+	require.NoError(t, err)
+
+	var got []netlink.Neigh
+
+	for _, n := range neighs {
+		if n.IP.Equal(net.IP(peer.AsSlice())) || n.IP.To4()[3] >= 3 {
+			got = append(got, n)
+		}
+	}
+
+	require.Len(t, got, 1)
+	assert.Equal(t, mac, got[0].HardwareAddr)
+	assert.Equal(t, netlink.NUD_STALE, got[0].State)
+}
