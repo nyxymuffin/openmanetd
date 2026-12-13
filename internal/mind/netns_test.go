@@ -27,6 +27,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -304,9 +305,10 @@ func (r *netnsReboots) reboot() error {
 // B were both numbered 10.41.1.5 (node slot 4), R holds slot 19. Their
 // rendezvous pair for slot 4 sees both claims; A, the lower bat0 MAC,
 // wins. B yields once every rendezvous node names A and A confirms the
-// slot over LINK_REQ, then claims slot 5 twice, ConfirmDelayMin apart, and
-// renumbers: the real UCIRenumber writes 10.41.1.6 and its DHCP window to
-// fake UCI trees and calls a fake reboot.
+// slot over LINK_REQ. Being established, it then claims its first-choice
+// slot twice, ConfirmDelayMin apart, and renumbers: the real UCIRenumber
+// writes that slot's address and DHCP window to fake UCI trees and calls a
+// fake reboot.
 func TestNetns_slotConflictLoserRenumbers(t *testing.T) {
 	lab := newNetnsLab(t, "mcl")
 
@@ -368,9 +370,20 @@ func TestNetns_slotConflictLoserRenumbers(t *testing.T) {
 		return trees[b.mac].reboots.n.Load() > 0
 	}, netnsWait, 10*time.Millisecond, "B renumbers")
 
+	// B is established, so it moves to its first choice rather than slot+1.
+	// The test MACs keep that clear of A's and R's slots.
+	want, err := mind.FirstChoice(mind.SpaceNode, b.mac)
+	require.NoError(t, err)
+	require.NotContains(t, []uint32{4, 19}, want, "B's first choice must be a free slot")
+
+	wantAddr, err := b.deps.Subnet.Address(mind.SpaceNode, want)
+	require.NoError(t, err)
+	wantStart, err := b.deps.Subnet.DHCPStart(mind.SpaceNode, want)
+	require.NoError(t, err)
+
 	bTrees := trees[b.mac]
-	assert.Equal(t, []string{"10.41.1.6"}, bTrees.network.OnDisk("network", b.iface, "ipaddr"), "B moves to slot 5")
-	assert.Equal(t, []string{"4176"}, bTrees.dhcp.OnDisk("dhcp", b.iface, "start"), ".16.0 + 16*5")
+	assert.Equal(t, []string{wantAddr.String()}, bTrees.network.OnDisk("network", b.iface, "ipaddr"), "B moves to its first choice")
+	assert.Equal(t, []string{strconv.Itoa(wantStart)}, bTrees.dhcp.OnDisk("dhcp", b.iface, "start"))
 	assert.Equal(t, []string{"1"}, bTrees.openmanet.OnDisk("openmanetd", "config", "dhcpconfigured"))
 	assert.Equal(t, int32(1), bTrees.reboots.n.Load())
 
@@ -389,7 +402,7 @@ func TestNetns_slotConflictLoserRenumbers(t *testing.T) {
 	}
 
 	_, bSlot, _ := bm.Claimant().HeldClaim()
-	assert.Equal(t, uint32(5), bSlot, "B holds slot 5 while it reboots")
+	assert.Equal(t, want, bSlot, "B holds its first choice while it reboots")
 }
 
 // TestNetns_linkAndNodePulls runs a watched node V with two direct
