@@ -478,3 +478,167 @@ func TestXfrm_flushAndProbe(t *testing.T) {
 	require.Len(t, states, 1)
 	assert.Equal(t, 0x9999, states[0].Spi)
 }
+
+// TestXfrm_prunePolicies: PrunePolicies keeps the policies asked for, as
+// the kernel lists them back, and removes this package's other ones.
+func TestXfrm_prunePolicies(t *testing.T) {
+	h := inNewNetns(t)
+	k := newKernel(t)
+
+	lo, err := h.LinkByName("lo")
+	require.NoError(t, err)
+
+	c := netip.MustParseAddr("10.41.3.9")
+
+	keep := append(espgroup.BasePolicies(nodeA(), lo.Attrs().Index), espgroup.PeerPolicies(nodeA(), nodeB())...)
+	require.NoError(t, k.InstallPolicies(append(keep, espgroup.PeerPolicies(nodeA(), c)...)))
+
+	require.NoError(t, k.PrunePolicies(keep))
+
+	pols, err := h.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Len(t, pols, len(keep), "every kept policy matched its kernel copy")
+
+	for _, p := range pols {
+		assert.NotEqual(t, c.String(), p.Dst.IP.String(), "the departed peer's policies are gone")
+		assert.NotEqual(t, c.String(), p.Src.IP.String(), "the departed peer's policies are gone")
+	}
+}
+
+// TestDaemon_startKeepsPolicies: a run that ended without Stop (openmanetd
+// restarting) left its policies; the next start keeps those it wants, so
+// nothing is sent in clear meanwhile, and removes a departed peer's.
+func TestDaemon_startKeepsPolicies(t *testing.T) {
+	h := inNewNetns(t)
+	k := newKernel(t)
+
+	lo, err := h.LinkByName("lo")
+	require.NoError(t, err)
+
+	c := netip.MustParseAddr("10.41.3.9")
+	require.NoError(t, k.InstallPolicies(append(append(
+		espgroup.BasePolicies(nodeA(), lo.Attrs().Index), espgroup.PeerPolicies(nodeA(), nodeB())...),
+		espgroup.PeerPolicies(nodeA(), c)...)))
+
+	var d espgroup.Daemon
+
+	require.NoError(t, d.Start(t.Context(), espgroup.Config{
+		Peers: func(context.Context) ([]netip.Addr, error) { return []netip.Addr{nodeB()}, nil },
+		Log:   zerolog.Nop(),
+		CAK:   make([]byte, espgroup.CAKLen),
+		Local: nodeA(),
+		Group: testGID(),
+	}))
+	t.Cleanup(func() { _ = d.Stop() }) // test teardown
+
+	pols, err := h.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Len(t, pols, len(espgroup.BasePolicies(nodeA(), lo.Attrs().Index))+len(espgroup.PeerPolicies(nodeA(), nodeB())))
+
+	for _, p := range pols {
+		assert.NotEqual(t, c.String(), p.Dst.IP.String())
+		assert.NotEqual(t, c.String(), p.Src.IP.String())
+	}
+}
+
+// TestDaemon_rekeyOverlap: a staggered rekey keeps a flow going. The
+// sender rekeys first and keeps sending under the old key; the receiver
+// rekeys within the overlap; when the sender's overlap ends its SA is
+// remade under the new key and the flow continues. Policies stay put
+// throughout, so nothing is sent in clear.
+func TestDaemon_rekeyOverlap(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	a, b := nodeA(), netip.MustParseAddr("10.41.0.2")
+
+	oldCAK, newCAK := make([]byte, espgroup.CAKLen), make([]byte, espgroup.CAKLen)
+	for i := range oldCAK {
+		oldCAK[i], newCAK[i] = byte(i), byte(255-i)
+	}
+
+	const overlap = 2 * time.Second
+
+	cfg := func(local, other netip.Addr, iface string, cak []byte) espgroup.Config {
+		return espgroup.Config{
+			Peers:        func(context.Context) ([]netip.Addr, error) { return []netip.Addr{other}, nil },
+			Log:          zerolog.Nop(),
+			CAK:          cak,
+			Local:        local,
+			CaptureIface: iface,
+			Group:        testGID(),
+			RekeyOverlap: overlap,
+		}
+	}
+
+	var da, db espgroup.Daemon
+
+	setNetns(t, nsB)
+	upWithAddr(t, "veth1", "10.41.0.2/16")
+	require.NoError(t, db.Start(t.Context(), cfg(b, a, "veth1", oldCAK)))
+	t.Cleanup(func() { _ = db.Stop() }) // test teardown
+
+	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rx.Close() }) // test teardown
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.0.1/16")
+	require.NoError(t, da.Start(t.Context(), cfg(a, b, "veth0", oldCAK)))
+	t.Cleanup(func() { _ = da.Stop() }) // test teardown
+
+	policies, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+
+	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Close() }) // test teardown
+
+	delivered := func() bool {
+		_, _ = tx.Write([]byte("hello")) // held or dropped until the SA exists
+
+		_ = rx.SetReadDeadline(time.Now().Add(100 * time.Millisecond)) // poll
+		buf := make([]byte, 16)
+		n, readErr := rx.Read(buf)
+
+		return readErr == nil && string(buf[:n]) == "hello"
+	}
+
+	// A single datagram is now and then lost or late even in steady state
+	// (veth and the receive deadline), so each phase checks for delivery
+	// within a second: a gap longer than that fails.
+	within := 1 * time.Second
+
+	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "first flow")
+	require.Eventually(t, delivered, within, 20*time.Millisecond, "steady state before the rekey")
+
+	// The sender rekeys first: the receiver is still on the old key.
+	require.NoError(t, da.Rekey(cfg(a, b, "veth0", newCAK)))
+	assert.True(t, da.Stats().Overlapping)
+	assert.Eventually(t, delivered, within, 20*time.Millisecond, "the old SA keeps serving during the overlap")
+
+	setNetns(t, nsB)
+	require.NoError(t, db.Rekey(cfg(b, a, "veth1", newCAK)))
+	setNetns(t, nsA)
+	assert.Eventually(t, delivered, within, 20*time.Millisecond, "both rekeyed, still on the old SA")
+
+	// The sender's overlap ends: its SA is remade under the new key.
+	require.Eventually(t, func() bool { return !da.Stats().Overlapping }, 3*overlap, 50*time.Millisecond)
+	require.Eventually(t, delivered, within, 20*time.Millisecond, "after the overlap, under the new key")
+	assert.Equal(t, uint64(1), da.Stats().Rekeys)
+
+	after, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Len(t, after, len(policies), "no policy was removed during the rekey")
+
+	assert.ErrorIs(t, da.Rekey(cfg(b, a, "veth0", newCAK)), espgroup.ErrRekeyScope, "another local address is a new run")
+}

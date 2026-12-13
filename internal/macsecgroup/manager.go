@@ -368,8 +368,18 @@ func (m *Manager) Apply(ctx context.Context, rec Record, enable, replace bool) (
 // replaceWith stops the stored group (when there is one), then stores and
 // maybe starts rec. The old group is torn down fully because its VLAN,
 // port and cipher may all differ from the new one's. Teardown is best
-// effort: start rebuilds everything it needs.
+// effort: start rebuilds everything it needs. A running ESP group that
+// only changes its key is rekeyed in place instead (rekeyESP).
 func (m *Manager) replaceWith(ctx context.Context, stored Record, haveStored bool, rec Record, enable bool) (Group, error) {
+	if haveStored && enable && m.rekeyESP(stored, rec) {
+		rec.Enabled = true
+		if err := m.Store.Save(rec); err != nil {
+			return Group{}, err
+		}
+
+		return m.describe(ctx, rec), nil
+	}
+
 	var stopErr error
 	if haveStored && (stored.Enabled || m.present(stored)) {
 		stopErr = m.stop(ctx, stored)

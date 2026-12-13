@@ -312,24 +312,35 @@ func (k *Kernel) DeleteSA(src, dst netip.Addr, spi uint32) error {
 	}
 }
 
-// Flush removes every policy and SA a previous run left: policies at this
-// package's priorities (bypass policies without templates, ESP policies
-// whose template carries ReqID) and SAs with ReqID. A run that ended
-// without Stop (crash, kill, power loss) leaves its policies in place, so
-// traffic stays fail-closed until the next run flushes and rebuilds them.
+// Flush removes this package's policies and SAs, whatever run left them.
 func (k *Kernel) Flush() error {
+	return errors.Join(k.PrunePolicies(nil), k.FlushSAs())
+}
+
+// PrunePolicies removes this package's policies except those in keep,
+// whatever run left them.
+func (k *Kernel) PrunePolicies(keep []netlink.XfrmPolicy) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	var errs []error
+	want := make(map[string]struct{}, len(keep))
+	for i := range keep {
+		want[policyKey(&keep[i])] = struct{}{}
+	}
 
 	pols, err := k.h.XfrmPolicyList(netlink.FAMILY_V4)
 	if err != nil {
 		return fmt.Errorf("espgroup: list policies: %w", err)
 	}
 
+	var errs []error
+
 	for i := range pols {
 		if !ownPolicy(pols[i]) {
+			continue
+		}
+
+		if _, ok := want[policyKey(&pols[i])]; ok {
 			continue
 		}
 
@@ -337,6 +348,32 @@ func (k *Kernel) Flush() error {
 			errs = append(errs, fmt.Errorf("espgroup: flush policy: %w", delErr))
 		}
 	}
+
+	return errors.Join(errs...)
+}
+
+// policyKey identifies a policy by what this package sets on it.
+func policyKey(p *netlink.XfrmPolicy) string {
+	return fmt.Sprintf("%d|%s|%s|%d|%d|%d|%d", p.Dir, ipNetString(p.Src), ipNetString(p.Dst), p.Proto, p.DstPort,
+		p.Ifindex, p.Priority)
+}
+
+func ipNetString(n *net.IPNet) string {
+	if n == nil {
+		return ""
+	}
+
+	ones, _ := n.Mask.Size()
+
+	return fmt.Sprintf("%s/%d", n.IP.To16(), ones)
+}
+
+// FlushSAs removes this package's SAs, whatever run left them.
+func (k *Kernel) FlushSAs() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	var errs []error
 
 	req := k.request(nl.XFRM_MSG_GETSA, unix.NLM_F_DUMP)
 	req.AddData(&nl.XfrmUsersaId{Family: nl.FAMILY_V4, Proto: unix.IPPROTO_ESP})
