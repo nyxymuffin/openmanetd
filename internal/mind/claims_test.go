@@ -113,6 +113,15 @@ func firstChoice(t *testing.T, space mind.Space, mac mind.MAC) uint32 {
 	return s
 }
 
+func nextChoice(t *testing.T, space mind.Space, lost uint32, mac mind.MAC) uint32 {
+	t.Helper()
+
+	s, err := mind.NextChoice(space, lost, mac)
+	require.NoError(t, err)
+
+	return s
+}
+
 func claimFor(t *testing.T, s mind.Subnet, space mind.Space, slot uint32, established bool, counter uint64) *mindv1.Claim {
 	t.Helper()
 
@@ -406,11 +415,93 @@ func TestClaimant_joiningYieldsToEstablished(t *testing.T) {
 	space, slot, held := yn.claimant.HeldClaim()
 	assert.True(t, held)
 	assert.Equal(t, mind.SpaceNode, space)
-	assert.Equal(t, (f+1)%mind.NodeSlots, slot, "a joining node takes the next slot")
+	assert.Equal(t, nextChoice(t, mind.SpaceNode, f, y), slot, "a joining node moves to its next choice")
 
 	_, xSlot, xHeld := xn.claimant.HeldClaim()
 	assert.True(t, xHeld)
 	assert.Equal(t, f, xSlot)
+}
+
+// TestClaimant_thirdTargetDoesNotBlockYield covers a joining claimant
+// ranked in the pair of its slot while the holder ranks outside it. The
+// holder claims only at the pair, so the third-ranked target, which the
+// claimant also claims at, never learns of the holder and answers OK for
+// ever. That OK must not hold the yield back: the pair members agree on
+// the winner, and the winner confirms the slot.
+func TestClaimant_thirdTargetDoesNotBlockYield(t *testing.T) {
+	e := newClaimEnv(t)
+
+	pool := make([]mind.MAC, 0, 16)
+	for i := range byte(16) {
+		pool = append(pool, mind.MAC{2, 0, 0, 0, 1, i})
+	}
+
+	// Find a claimant ranked in the pair of its first choice among the
+	// pool; the rest of the order picks the roles.
+	var (
+		c      mind.MAC
+		slot   uint32
+		ranked []mind.MAC
+	)
+
+	for i := range byte(64) {
+		c = mind.MAC{2, 0, 0, 0, 2, i}
+		slot = firstChoice(t, mind.SpaceNode, c)
+		ranked = mind.Rank(mind.SpaceNode, slot, c, pool)
+
+		if ranked[0] == c || ranked[1] == c {
+			break
+		}
+	}
+
+	require.Contains(t, ranked[:2], c, "no claimant in the pair of its first choice")
+
+	var others []mind.MAC
+
+	for _, m := range ranked {
+		if m != c {
+			others = append(others, m)
+		}
+	}
+
+	// x is the other pair member, third is the third-ranked target, h
+	// the holder ranked fourth: its pair is {c, x}.
+	x, third, h := others[0], others[1], others[2]
+	all := []mind.MAC{c, x, third, h}
+	without := func(self mind.MAC) []mind.MAC {
+		out := make([]mind.MAC, 0, len(all)-1)
+
+		for _, m := range all {
+			if m != self {
+				out = append(out, m)
+			}
+		}
+
+		return out
+	}
+
+	e.rendezvous(x, without(x)...)
+	thirdStore := e.rendezvous(third, without(third)...)
+	cn := e.node(t, c, mind.ClaimInput{Address: netip.MustParseAddr("10.41.254.3"), Originators: without(c)}, false)
+	hn := e.node(t, h, mind.ClaimInput{
+		Address: slotAddr(t, e.subnet, mind.SpaceNode, slot), Configured: true, Originators: without(h),
+	}, false)
+
+	hn.check(t)
+	cn.check(t) // starts the join settle
+	e.clock.Advance(mind.JoinSettleUp)
+	cn.check(t)
+
+	assert.NotContains(t, thirdStore.Claimants(mind.SpaceNode, slot), h, "the holder never claims at the third target")
+
+	assert.Equal(t, []mind.MAC{h}, e.net.LinkRequests(), "the yield is confirmed with the winner")
+
+	_, cSlot, _ := cn.claimant.HeldClaim()
+	assert.Equal(t, nextChoice(t, mind.SpaceNode, slot, cn.mac), cSlot, "the claimant moves on despite the third target's OK")
+
+	_, hSlot, hHeld := hn.claimant.HeldClaim()
+	assert.True(t, hHeld)
+	assert.Equal(t, slot, hSlot)
 }
 
 // establishedPair sets up X and Y both established on one slot, X with
@@ -432,7 +523,7 @@ func establishedPair(t *testing.T, e *claimEnv, yMarked bool) (*testClaimer, *te
 
 func TestClaimant_establishedLoserRenumbers(t *testing.T) {
 	e := newClaimEnv(t)
-	xn, yn, slot := establishedPair(t, e, false)
+	xn, yn, _ := establishedPair(t, e, false)
 
 	xn.check(t)
 	yn.check(t)
@@ -441,16 +532,36 @@ func TestClaimant_establishedLoserRenumbers(t *testing.T) {
 	assert.True(t, xHeld, "the lower MAC keeps the slot")
 
 	_, ySlot, _ := yn.claimant.HeldClaim()
-	assert.Equal(t, slot+1, ySlot, "the loser claims the next slot")
+	assert.Equal(t, firstChoice(t, mind.SpaceNode, yn.mac), ySlot, "the loser claims its first choice")
 
 	e.clock.Advance(mind.ConfirmDelayMin)
 	yn.check(t)
-	assert.Equal(t, []slotCall{{space: mind.SpaceNode, slot: slot + 1}}, yn.ren.Calls())
+	assert.Equal(t, []slotCall{{space: mind.SpaceNode, slot: firstChoice(t, mind.SpaceNode, yn.mac)}}, yn.ren.Calls())
 	assert.Empty(t, xn.ren.Calls())
 
 	sets, clears := yn.mark.Counts()
 	assert.Equal(t, 1, sets, "a yield marks the renumber hold before the reboot")
 	assert.Zero(t, clears)
+}
+
+// TestClaimant_establishedLoserOnFirstChoiceMovesOn covers an established
+// node whose configured slot is its own first choice: jumping there would
+// claim the slot it just lost, so it moves to its next choice.
+func TestClaimant_establishedLoserOnFirstChoiceMovesOn(t *testing.T) {
+	e := newClaimEnv(t)
+	x, y := macP1(), macA()
+	slot := firstChoice(t, mind.SpaceNode, y)
+	addr := slotAddr(t, e.subnet, mind.SpaceNode, slot)
+
+	e.rendezvous(macP3(), x, y)
+	xn := e.node(t, x, mind.ClaimInput{Address: addr, Configured: true, Originators: []mind.MAC{y, macP3()}}, false)
+	yn := e.node(t, y, mind.ClaimInput{Address: addr, Configured: true, Originators: []mind.MAC{x, macP3()}}, false)
+
+	xn.check(t)
+	yn.check(t)
+
+	_, ySlot, _ := yn.claimant.HeldClaim()
+	assert.Equal(t, nextChoice(t, mind.SpaceNode, slot, y), ySlot)
 }
 
 func TestClaimant_failedYieldRenumberClearsMark(t *testing.T) {
@@ -543,7 +654,7 @@ func TestClaimant_renumberHoldRaisesAlertAndWaits(t *testing.T) {
 	assert.Equal(t, 1, clears, "the mark is cleared when the hold ends")
 
 	_, ySlot, _ = yn.claimant.HeldClaim()
-	assert.Equal(t, slot+1, ySlot, "after the hold the loser renumbers")
+	assert.Equal(t, firstChoice(t, mind.SpaceNode, yn.mac), ySlot, "after the hold the loser renumbers")
 	assert.Equal(t, 1, logs.Alerts(t))
 }
 
@@ -589,7 +700,7 @@ func TestClaimant_noYieldWithoutWinnerConfirmation(t *testing.T) {
 	yn.check(t)
 
 	_, ySlot, _ = yn.claimant.HeldClaim()
-	assert.Equal(t, slot+1, ySlot)
+	assert.Equal(t, firstChoice(t, mind.SpaceNode, yn.mac), ySlot)
 }
 
 // TestClaimant_conflictRestartsConfirm covers a non-OK answer between the
@@ -674,7 +785,42 @@ func TestClaimant_silentRendezvousIsReplaced(t *testing.T) {
 
 	e.clock.Advance(mind.ClaimCheck)
 	a.check(t)
-	assert.Equal(t, 1, countTo(e.net.Claims(macA()), dead), "a silent node stays out until the refresh")
+	assert.Equal(t, 1, countTo(e.net.Claims(macA()), dead), "a silent node stays out for SilentRetry")
+}
+
+// TestClaimant_silentRendezvousComesBack covers a pair member that did not
+// answer, such as a store that drops claims from a node it does not list
+// yet: it is claimed at again after SilentRetry, long before the refresh,
+// so two rivals that each missed it cannot both hold the slot until then.
+func TestClaimant_silentRendezvousComesBack(t *testing.T) {
+	e := newClaimEnv(t)
+	origs := []mind.MAC{macP1(), macP2(), macP3()}
+
+	for _, m := range origs {
+		e.rendezvous(m, macA(), macP1(), macP2(), macP3())
+	}
+
+	const slot = 4
+
+	dead := mind.RendezvousFor(mind.SpaceNode, slot, macA(), origs).Targets[0]
+	e.net.SetSilent(dead)
+
+	a := e.node(t, macA(), mind.ClaimInput{
+		Address: slotAddr(t, e.subnet, mind.SpaceNode, slot), Configured: true, Originators: origs,
+	}, false)
+	a.check(t)
+	require.Equal(t, 1, countTo(e.net.Claims(macA()), dead))
+
+	e.clock.Advance(mind.SilentRetry - mind.ClaimCheck)
+	a.check(t)
+	assert.Equal(t, 1, countTo(e.net.Claims(macA()), dead), "still out inside SilentRetry")
+
+	for elapsed := mind.SilentRetry - mind.ClaimCheck; elapsed < mind.SilentRetry+mind.ClaimJitter+mind.ClaimCheck; elapsed += mind.ClaimCheck {
+		e.clock.Advance(mind.ClaimCheck)
+		a.check(t)
+	}
+
+	assert.Equal(t, 2, countTo(e.net.Claims(macA()), dead), "claimed at again after SilentRetry, before the refresh")
 }
 
 func countTo(calls []claimCall, dst mind.MAC) int {

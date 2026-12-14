@@ -25,6 +25,9 @@ const (
 	ClaimJitter = 30 * time.Second
 	// ClaimRefresh is how often the claimant re-claims at every member.
 	ClaimRefresh = 600 * time.Second
+	// SilentRetry is how long a rendezvous node that did not answer stays
+	// out of the pair before it is claimed at again.
+	SilentRetry = 60 * time.Second
 	// ConfirmDelayMin and ConfirmDelayMax bound the wait between the two
 	// claim rounds that must both come back OK before a renumber.
 	ConfirmDelayMin = 5 * time.Second
@@ -204,7 +207,7 @@ type Claimant struct { //nolint:govet // fieldalignment: mu sits directly above 
 	rv          Rendezvous
 	answers     map[MAC]ackAnswer
 	due         map[MAC]time.Time
-	silent      map[MAC]struct{}
+	silent      map[MAC]time.Time // when each rendezvous node went silent
 	known       map[MAC]struct{}
 	counter     uint64
 	linkAt      time.Time // when the winner was last asked
@@ -249,7 +252,7 @@ func NewClaimant(deps ClaimantDeps) (*Claimant, error) {
 		started: deps.Clock.Now(),
 		answers: make(map[MAC]ackAnswer),
 		due:     make(map[MAC]time.Time),
-		silent:  make(map[MAC]struct{}),
+		silent:  make(map[MAC]time.Time),
 		known:   make(map[MAC]struct{}),
 		targets: make(map[MAC]struct{}),
 		boots:   make(map[MAC]BootID),
@@ -536,11 +539,15 @@ func (c *Claimant) trackOriginators(origs []MAC, now time.Time) {
 		}
 	}
 
-	for _, m := range []map[MAC]struct{}{c.known, c.silent} {
-		for o := range m {
-			if _, ok := present[o]; !ok {
-				delete(m, o)
-			}
+	for o := range c.known {
+		if _, ok := present[o]; !ok {
+			delete(c.known, o)
+		}
+	}
+
+	for o := range c.silent {
+		if _, ok := present[o]; !ok {
+			delete(c.silent, o)
 		}
 	}
 }
@@ -571,16 +578,25 @@ func (c *Claimant) pairFor(origs []MAC) Rendezvous {
 }
 
 // plan recomputes the pair and decides which members to claim at, and
-// when. A rendezvous node that went silent stays out of the pair until
-// the next refresh rather than the next check (spec: "until the next
+// when. A rendezvous node that went silent stays out of the pair for
+// SilentRetry rather than until the next check (spec: "until the next
 // check"): re-adding it at every check would spend three tries every 10 s
-// on a node batman-adv keeps listing for up to its purge time, and it
-// comes back at the refresh or when it leaves and re-enters the table.
+// on a node batman-adv keeps listing for up to its purge time. It comes
+// back after SilentRetry, at the refresh, or when it leaves and re-enters
+// the table. Keeping it out until the refresh instead let two rivals that
+// each met a node not yet answering (a store drops a claim from a node it
+// does not list yet) hold one address for up to ClaimRefresh.
 func (c *Claimant) plan(origs []MAC, now time.Time) {
 	refresh := !now.Before(c.nextRefresh)
 	if refresh {
 		clear(c.silent)
 		c.nextRefresh = now.Add(ClaimRefresh)
+	}
+
+	for o, at := range c.silent {
+		if now.Sub(at) >= SilentRetry {
+			delete(c.silent, o)
+		}
 	}
 
 	confirm := c.phase == phaseConfirmWait && !now.Before(c.confirmAt)
@@ -763,7 +779,7 @@ func (c *Claimant) claimAll(ctx context.Context, batch []MAC) bool {
 			c.answers[r.dst] = ans
 			c.answerGen++
 		case errors.Is(err, ErrNoReply), errors.Is(err, ErrBadClaimAck):
-			c.silent[r.dst] = struct{}{}
+			c.silent[r.dst] = c.deps.Clock.Now()
 			silent = true
 
 			c.deps.Log.Debug().Str("rendezvous", r.dst.String()).Err(err).Msg("mind: rendezvous node silent")
@@ -841,6 +857,12 @@ func (c *Claimant) claimBody() *mindv1.Claim {
 // confirm in progress, so a renumber needs two consecutive all-OK rounds;
 // mixed answers change nothing else until the next refresh or notice. It
 // reports whether the choice changed.
+//
+// Only an OK from a pair member holds a yield back. A claimant in its own
+// pair also claims at the third-ranked node, but a holder outside the pair
+// claims only at the pair, so that node may never learn of the holder and
+// would answer OK for ever. Its CONFLICT still counts: a winner it names
+// must be the one the pair names.
 func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 	members := slices.Clone(c.rv.Targets)
 	if c.rv.SelfInPair {
@@ -848,8 +870,8 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 	}
 
 	var (
-		oks     int
-		winners []MAC
+		oks, pairOKs int
+		winners      []MAC
 	)
 
 	for _, m := range members {
@@ -861,6 +883,10 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 		switch {
 		case ans.ok:
 			oks++
+
+			if slices.Contains(c.rv.Pair, m) {
+				pairOKs++
+			}
 		case !slices.Contains(winners, ans.winner):
 			winners = append(winners, ans.winner)
 		}
@@ -875,7 +901,7 @@ func (c *Claimant) evaluate(ctx context.Context, now time.Time) (bool, error) {
 		return false, nil
 	case len(winners) == 0:
 		return false, c.acked(ctx, now)
-	case oks == 0 && len(winners) == 1:
+	case pairOKs == 0 && len(winners) == 1:
 		return c.lost(ctx, winners[0], now), nil
 	default:
 		c.deps.Log.Debug().Int("ok", oks).Int("winners", len(winners)).Uint32("slot", c.cur.slot).
@@ -952,10 +978,36 @@ func (c *Claimant) apply(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// afterLoss is the slot to claim after losing the current one. ALFRED
+// numbers nodes from the bottom of the node space, so a large mesh has a
+// dense run of taken slots there, and a loser that walked it one slot at a
+// time kept its duplicate address for minutes. An established node, whose
+// slot came from its configured address, moves to its first choice; a
+// node already on or past its first choice, or whose first choice is the
+// slot it lost, moves to its NextChoice. Both are hashes spread over the
+// whole space, so the next slot is almost always free.
+func (c *Claimant) afterLoss() choice {
+	space := c.cur.space
+
+	if c.cur.established {
+		if first, err := FirstChoice(space, c.deps.Self); err == nil && first != c.cur.slot {
+			return choice{space: space, slot: first}
+		}
+	}
+
+	next, err := NextChoice(space, c.cur.slot, c.deps.Self)
+	if err != nil { // space is always valid here
+		next = (c.cur.slot + 1) % space.Size()
+	}
+
+	return choice{space: space, slot: next}
+}
+
 // lost handles a unanimous conflict naming winner. The node yields only if
 // the winner, asked directly, reports that it holds the slot. A joining
-// node then moves to the next slot; an established node renumbers at most
-// once per RenumberHold and raises an operator alert on a loss inside it.
+// node then claims the slot afterLoss picks; an established node renumbers to
+// it at most once per RenumberHold and raises an operator
+// alert on a loss inside it.
 // The winner is asked on every new set of answers, and again at most once
 // per ClaimCheck while the unanimous conflict lasts, so a winner that was
 // still in its first round, or a lost LINK_REQ, is retried within seconds
@@ -983,11 +1035,11 @@ func (c *Claimant) lost(ctx context.Context, winner MAC, now time.Time) bool {
 
 	c.setHeld(false)
 
-	next := choice{space: c.cur.space, slot: (c.cur.slot + 1) % c.cur.space.Size()}
+	next := c.afterLoss()
 
 	if !c.cur.established {
 		c.deps.Log.Info().Str("winner", winner.String()).Uint32("slot", c.cur.slot).Uint32("next", next.slot).
-			Msg("mind: slot taken; trying the next one")
+			Msg("mind: slot taken; trying another")
 		c.setChoice(next, now)
 
 		return true

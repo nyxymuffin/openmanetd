@@ -47,18 +47,38 @@ func (p *BatctlOriginatorProvider) GetOriginators() ([]Originator, error) {
 // per-request strings.ToLower on every originator. Exposed separately
 // from GetOriginators so tests can exercise the normalization without
 // exec'ing batctl.
+//
+// batctl writes each row's next hop as neigh_address (the kernel's
+// BATADV_ATTR_NEIGH_ADDRESS); batctl 2025.4 has no best_next_hop key.
+// BestNeigh takes neigh_address and falls back to best_next_hop only
+// when a row carries no neigh_address.
 func parseOriginators(output []byte) ([]Originator, error) {
-	var originators []Originator
-	if err := json.Unmarshal(output, &originators); err != nil {
+	var rows []originatorRow
+	if err := json.Unmarshal(output, &rows); err != nil {
 		return nil, fmt.Errorf("unmarshal originators: %w", err)
 	}
 
-	for i := range originators {
-		originators[i].OrigAddress = strings.ToLower(originators[i].OrigAddress)
-		originators[i].BestNeigh = strings.ToLower(originators[i].BestNeigh)
+	originators := make([]Originator, len(rows))
+
+	for i := range rows {
+		o := rows[i].Originator
+		if rows[i].NeighAddress != "" {
+			o.BestNeigh = rows[i].NeighAddress
+		}
+
+		o.OrigAddress = strings.ToLower(o.OrigAddress)
+		o.BestNeigh = strings.ToLower(o.BestNeigh)
+		originators[i] = o
 	}
 
 	return originators, nil
+}
+
+// originatorRow is one `batctl oj` row as decoded: the Originator fields
+// plus batctl's neigh_address key for the next hop.
+type originatorRow struct {
+	NeighAddress string `json:"neigh_address"`
+	Originator
 }
 
 // GetOriginatorCount returns the number of unique originators.
