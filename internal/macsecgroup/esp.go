@@ -16,6 +16,8 @@ import (
 // bridge instead of a MACsec link on a VLAN.
 type ESPRunner interface {
 	Start(ctx context.Context, cfg espgroup.Config) error
+	// Rekey changes the running group's key in place (espgroup.Daemon.Rekey).
+	Rekey(cfg espgroup.Config) error
 	Stop() error
 	Stats() espgroup.Stats
 }
@@ -60,14 +62,30 @@ func (m *Manager) startESP(ctx context.Context, rec Record) error {
 		return nil
 	}
 
-	gid, err := rec.Identity().GroupID()
+	cfg, err := m.espConfig(rec)
 	if err != nil {
 		return err
 	}
 
+	if err := m.ESP.Runner.Start(ctx, cfg); err != nil {
+		return fmt.Errorf("start ESP: %w", err)
+	}
+
+	m.started.set(m.now())
+
+	return nil
+}
+
+// espConfig is the daemon config for rec.
+func (m *Manager) espConfig(rec Record) (espgroup.Config, error) {
+	gid, err := rec.Identity().GroupID()
+	if err != nil {
+		return espgroup.Config{}, err
+	}
+
 	local, err := m.ESP.Local()
 	if err != nil {
-		return fmt.Errorf("mesh address: %w", err)
+		return espgroup.Config{}, fmt.Errorf("mesh address: %w", err)
 	}
 
 	cfg := espgroup.Config{
@@ -82,13 +100,39 @@ func (m *Manager) startESP(ctx context.Context, rec Record) error {
 		m.ESP.Configure(&cfg)
 	}
 
-	if err := m.ESP.Runner.Start(ctx, cfg); err != nil {
-		return fmt.Errorf("start ESP: %w", err)
+	return cfg, nil
+}
+
+// rekeyESP moves a running ESP group to rec's key in place, when rec is
+// the same group (same group ID) under a new key: policies and SAs stay,
+// so nothing is sent in clear, and the old key is kept for the daemon's
+// overlap. It reports false, changing nothing, when that does not apply
+// (no ESP, not running, another group) or the daemon refuses; the caller
+// then stops and starts.
+func (m *Manager) rekeyESP(stored, rec Record) bool {
+	if m.ESP == nil || !m.ESP.Runner.Stats().Running {
+		return false
 	}
 
-	m.started.set(m.now())
+	oldID, oldErr := stored.Identity().GroupID()
+	newID, newErr := rec.Identity().GroupID()
 
-	return nil
+	if oldErr != nil || newErr != nil || oldID != newID {
+		return false
+	}
+
+	cfg, err := m.espConfig(rec)
+	if err != nil {
+		return false
+	}
+
+	if err := m.ESP.Runner.Rekey(cfg); err != nil {
+		m.warn("rekey in place failed, restarting the group: " + err.Error())
+
+		return false
+	}
+
+	return true
 }
 
 func (m *Manager) stopESP(ctx context.Context, rec Record) error {

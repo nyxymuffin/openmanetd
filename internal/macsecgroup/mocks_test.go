@@ -403,8 +403,32 @@ type fakeESP struct {
 	cfg      espgroup.Config
 	stats    espgroup.Stats
 	startErr error
+	rekeyErr error
 	starts   int
 	stops    int
+	rekeys   int
+}
+
+func (f *fakeESP) Rekey(cfg espgroup.Config) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.rekeyErr != nil {
+		return f.rekeyErr
+	}
+
+	f.rekeys++
+
+	f.cfg.CAK = append([]byte(nil), cfg.CAK...)
+
+	return nil
+}
+
+func (f *fakeESP) rekeyCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.rekeys
 }
 
 func (f *fakeESP) Start(_ context.Context, cfg espgroup.Config) error {

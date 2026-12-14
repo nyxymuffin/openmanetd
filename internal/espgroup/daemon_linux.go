@@ -1,6 +1,7 @@
 package espgroup
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -22,14 +24,24 @@ const (
 	// installDelay separates an SA's first announce from installing it, so
 	// receivers can install theirs before the kernel's held packets leave.
 	installDelay = 50 * time.Millisecond
-	// refreshEvery is how often an SA that carried traffic is re-announced.
+	// refreshEvery is how soon an SA that carried traffic is first
+	// re-announced. Each refresh doubles the wait, up to refreshMax, so an
+	// SA towards a node that never accepts it (another group's node or an
+	// outsider) costs few announces; a served key request starts it over.
 	refreshEvery = 5 * time.Second
+	refreshMax   = time.Minute
+	// groupAnswerGap is the least time between two answers for one
+	// multicast SA. The answer goes to the group address, so one answer
+	// serves every member that asked at about the same time.
+	groupAnswerGap = 500 * time.Millisecond
 	// peerSyncEvery is how often the peer list is re-read.
 	peerSyncEvery = 10 * time.Second
 	// tick is the daemon's timer resolution.
 	tick = 50 * time.Millisecond
 	// ignoreUnanswered and ignoreNotJoined: how long an SPI nobody answers
-	// for, or one sent to a group this node has not joined, is skipped.
+	// for, or one sent to a group this node has not joined, is skipped. A
+	// sender that answered none of an SPI's requests is not asked again for
+	// ignoreUnanswered, unless one of its announces installs.
 	ignoreUnanswered = 5 * time.Minute
 	ignoreNotJoined  = 2 * time.Second
 	// joinedCache bounds how often /proc/net/igmp is read.
@@ -45,6 +57,16 @@ const (
 	MaxPeers = 1024
 	// maxTx bounds outbound SAs (peers plus multicast groups).
 	maxTx = MaxPeers + 256
+	// DefaultRekeyOverlap is Config.RekeyOverlap's default.
+	DefaultRekeyOverlap = 5 * time.Minute
+)
+
+var (
+	// ErrNotRunning is returned by Rekey when no run is going.
+	ErrNotRunning = errors.New("espgroup: not running")
+	// ErrRekeyScope is returned by Rekey for a config with another group
+	// or local address: that is a new run, not a new key.
+	ErrRekeyScope = errors.New("espgroup: rekey changes the group or local address")
 )
 
 // askBackoff spaces key requests for one unknown SPI: about ten seconds of
@@ -76,7 +98,7 @@ type Config struct {
 	Local netip.Addr
 	// CaptureIface is where ESP under unknown SPIs is seen (the mesh
 	// bridge). Empty disables key requests; refresh announces still
-	// install missed SAs within refreshEvery.
+	// install missed SAs within refreshMax.
 	CaptureIface string
 	// ProcSys and IGMPPath default to /proc/sys and /proc/net/igmp.
 	ProcSys  string
@@ -86,6 +108,9 @@ type Config struct {
 	Group GroupID
 	// Port defaults to Port.
 	Port uint16
+	// RekeyOverlap is how long Rekey keeps the previous group key; 0 means
+	// DefaultRekeyOverlap. See Daemon.Rekey.
+	RekeyOverlap time.Duration
 }
 
 // Stats is a snapshot of the daemon.
@@ -101,7 +126,11 @@ type Stats struct {
 	Rejected       uint64
 	RequestsSent   uint64
 	RequestsServed uint64
-	Running        bool
+	// Rekeys counts Rekey calls that changed the key.
+	Rekeys uint64
+	// Overlapping is true while the previous key from a Rekey is kept.
+	Overlapping bool
+	Running     bool
 }
 
 // Daemon runs ESP group keying: it makes an outbound SA when the kernel
@@ -132,6 +161,30 @@ func (d *Daemon) Start(ctx context.Context, cfg Config) error {
 	return nil
 }
 
+// Rekey changes the running group's key in place: policies and SAs stay,
+// so nothing is sent in clear and flows keep their SAs. For
+// cfg.RekeyOverlap (DefaultRekeyOverlap when 0) the previous key is kept:
+// announces and key requests under either key are accepted, and this node
+// keeps making and announcing its SAs under the previous key, so members
+// that have not taken the new key yet keep accepting them. When the
+// overlap ends, SAs made under the previous key are removed and the next
+// packet makes a new SA under the new key. A rollout of the new key that
+// takes longer than the overlap still splits the group until every member
+// has it. The overlap also delays, by that long, a removed member losing
+// access. Rekey during an overlap ends that overlap first. Only CAK and
+// RekeyOverlap are read from cfg; its Group and Local must match the run.
+func (d *Daemon) Rekey(cfg Config) error {
+	d.mu.Lock()
+	r := d.run
+	d.mu.Unlock()
+
+	if r == nil {
+		return ErrNotRunning
+	}
+
+	return r.rekey(cfg)
+}
+
 // Stop ends the run and removes its policies and SAs.
 func (d *Daemon) Stop() error {
 	d.mu.Lock()
@@ -160,17 +213,47 @@ func (d *Daemon) Stats() Stats {
 }
 
 type txSA struct {
+	gen       *keyGen // the group key the SA was made and is announced under
 	made      time.Time
 	installAt time.Time
 	nextRefr  time.Time
+	answered  time.Time // last answer to a key request, for a multicast SA
 	key       []byte
 	burst     []time.Duration
 	seq       uint64
 	sentSeq   uint64
+	refreshes int // refresh announces since the SA was made or last asked for
 	spi       uint32
 	nonce     Nonce
 	installed bool
 	busy      bool
+	// retired: the SA's key generation ended while it was being
+	// installed; installDue removes it once the install returns.
+	retired bool
+}
+
+// keyGen is one group key and the hello key derived from it.
+type keyGen struct {
+	cak      []byte
+	helloKey []byte
+}
+
+func newKeyGen(cak []byte, gid GroupID) (*keyGen, error) {
+	if len(cak) != CAKLen {
+		return nil, ErrCAKLength
+	}
+
+	hk, err := HelloKey(cak, gid)
+	if err != nil {
+		return nil, err
+	}
+
+	return &keyGen{cak: append([]byte(nil), cak...), helloKey: hk}, nil
+}
+
+func (g *keyGen) wipe() {
+	clear(g.cak)
+	clear(g.helloKey)
 }
 
 type ask struct {
@@ -188,21 +271,30 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	capture  *CaptureSocket
 	checker  *Checker
 	peersFn  func(ctx context.Context) ([]netip.Addr, error)
-	cak      []byte
-	helloKey []byte
 	igmpPath string
 	wg       sync.WaitGroup
 	local    netip.Addr
 	loIndex  int
 	port     uint16
 	group    GroupID
+	stopping atomic.Bool // set by stop before the socket closes
+	overlap  time.Duration
+	rekeyMu  sync.Mutex // serializes rekey calls
 
-	mu         sync.Mutex // protects the fields below
+	mu sync.Mutex // protects the fields below
+	// cur is the group key; prev is the one Rekey replaced, kept until
+	// prevUntil. Retired generations are wiped at stop, not when retired:
+	// an announce may still be encoding with one.
+	cur        *keyGen
+	prev       *keyGen
+	prevUntil  time.Time
+	retired    []*keyGen
 	tx         map[netip.Addr]*txSA
 	peers      map[netip.Addr]struct{}
 	inbound    map[flow]uint32
 	asks       map[spiKey]ask
 	ignore     map[uint32]time.Time
+	silent     map[netip.Addr]time.Time // senders that answered no key request, until
 	joined     map[netip.Addr]struct{}
 	joinedAt   time.Time
 	filterSPIs map[uint32]struct{}
@@ -221,7 +313,7 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 		return nil, ErrNotIPv4
 	}
 
-	hk, err := HelloKey(cfg.CAK, cfg.Group)
+	gen, err := newKeyGen(cfg.CAK, cfg.Group)
 	if err != nil {
 		return nil, err
 	}
@@ -229,8 +321,8 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 	r := &run{
 		start:    time.Now(),
 		log:      cfg.Log,
-		cak:      append([]byte(nil), cfg.CAK...),
-		helloKey: hk,
+		cur:      gen,
+		overlap:  overlapOrDefault(cfg.RekeyOverlap),
 		local:    cfg.Local,
 		group:    cfg.Group,
 		port:     cfg.Port,
@@ -242,6 +334,7 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 		inbound:  make(map[flow]uint32),
 		asks:     make(map[spiKey]ask),
 		ignore:   make(map[uint32]time.Time),
+		silent:   make(map[netip.Addr]time.Time),
 	}
 
 	if r.port == 0 {
@@ -266,7 +359,12 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r.cancel = cancel
 
-	r.syncPeers(runCtx)
+	// Policies an earlier run left stay in force until this run's replace
+	// them, so nothing leaves in clear across a restart. Those of peers
+	// that are gone are removed once the peer list has been read.
+	if r.syncPeers(runCtx) {
+		r.pruneStalePolicies()
+	}
 
 	r.wg.Add(3)
 
@@ -307,9 +405,11 @@ func (r *run) open(ctx context.Context, procSys, captureIface string) error {
 		return probeErr
 	}
 
-	// A run that ended without Stop left policies and SAs; stale SAs would
-	// keep ACQUIRE from firing and leave this run unable to answer.
-	if flushErr := r.kernel.Flush(); flushErr != nil {
+	// A run that ended without Stop left policies and SAs. Stale SAs
+	// would keep ACQUIRE from firing and leave this run unable to answer,
+	// so they go; the policies stay (InstallPolicies replaces them in
+	// place) so that nothing is sent in clear while this run starts.
+	if flushErr := r.kernel.FlushSAs(); flushErr != nil {
 		return flushErr
 	}
 
@@ -353,8 +453,7 @@ func (r *run) abort() {
 		r.kernel.Close()
 	}
 
-	clear(r.cak)
-	clear(r.helloKey)
+	r.cur.wipe()
 }
 
 // closeReaders closes the ACQUIRE and capture sockets. Their loops must
@@ -370,6 +469,7 @@ func (r *run) closeReaders() {
 }
 
 func (r *run) stop() error {
+	r.stopping.Store(true)
 	r.cancel()
 	_ = r.conn.Close() // unblocks udpLoop; the other loops time out within readTimeout
 	r.wg.Wait()
@@ -411,12 +511,16 @@ func (r *run) stop() error {
 	}
 
 	r.kernel.Close()
-	clear(r.cak)
-	clear(r.helloKey)
 
 	r.mu.Lock()
 	for _, t := range r.tx {
 		clear(t.key)
+	}
+
+	for _, g := range append([]*keyGen{r.cur, r.prev}, r.retired...) {
+		if g != nil {
+			g.wipe()
+		}
 	}
 	r.mu.Unlock()
 
@@ -441,6 +545,7 @@ func (r *run) stats() Stats {
 	s.LastError = r.lastErr
 	s.Peers = len(r.peers)
 	s.Inbound = len(r.inbound)
+	s.Overlapping = r.prev != nil
 
 	senders := make(map[netip.Addr]struct{}, len(r.inbound))
 	for f := range r.inbound {
@@ -458,7 +563,13 @@ func (r *run) stats() Stats {
 	return s
 }
 
+// fail records and logs an error. A send or receive on the socket that
+// stop has just closed is not one: it is the run ending.
 func (r *run) fail(what string, err error) {
+	if r.stopping.Load() && errors.Is(err, net.ErrClosed) {
+		return
+	}
+
 	r.mu.Lock()
 	r.lastErr = what + ": " + err.Error()
 	r.mu.Unlock()
@@ -476,16 +587,19 @@ func (r *run) reject(why string) {
 
 // ---- peers ----
 
-func (r *run) syncPeers(ctx context.Context) {
+// syncPeers installs policies for new peers and drops departed ones. It
+// reports whether the peer list was read and every new peer's policies
+// installed.
+func (r *run) syncPeers(ctx context.Context) bool {
 	if r.peersFn == nil {
-		return
+		return true
 	}
 
 	list, err := r.peersFn(ctx)
 	if err != nil {
 		r.fail("read peers", err)
 
-		return
+		return false
 	}
 
 	want := make(map[netip.Addr]struct{}, len(list))
@@ -516,10 +630,14 @@ func (r *run) syncPeers(ctx context.Context) {
 	}
 	r.mu.Unlock()
 
+	ok := true
+
 	for _, p := range added {
 		if err := r.kernel.InstallPolicies(PeerPolicies(r.local, p)); err != nil {
 			_ = r.kernel.RemovePolicies(PeerPolicies(r.local, p)) // undo a partial install; retried next sync
 			r.fail("install peer policies", err)
+
+			ok = false
 
 			continue
 		}
@@ -532,6 +650,138 @@ func (r *run) syncPeers(ctx context.Context) {
 	for _, p := range removed {
 		r.dropPeer(p)
 	}
+
+	return ok
+}
+
+// pruneStalePolicies removes this package's policies that the run does not
+// want: those of peers an earlier run had and this one does not.
+func (r *run) pruneStalePolicies() {
+	keep := BasePolicies(r.local, r.loIndex)
+
+	r.mu.Lock()
+	for p := range r.peers {
+		keep = append(keep, PeerPolicies(r.local, p)...)
+	}
+	r.mu.Unlock()
+
+	if err := r.kernel.PrunePolicies(keep); err != nil {
+		r.fail("remove stale policies", err)
+	}
+}
+
+// ---- rekey ----
+
+func overlapOrDefault(d time.Duration) time.Duration {
+	if d <= 0 {
+		return DefaultRekeyOverlap
+	}
+
+	return d
+}
+
+func (r *run) rekey(cfg Config) error {
+	if cfg.Group != r.group || cfg.Local != r.local {
+		return ErrRekeyScope
+	}
+
+	gen, err := newKeyGen(cfg.CAK, r.group)
+	if err != nil {
+		return err
+	}
+
+	r.rekeyMu.Lock()
+	defer r.rekeyMu.Unlock()
+
+	r.mu.Lock()
+	same := bytes.Equal(gen.cak, r.cur.cak)
+	overlapping := r.prev != nil
+	r.mu.Unlock()
+
+	if same {
+		gen.wipe()
+
+		return nil
+	}
+
+	if overlapping {
+		r.endOverlap(time.Time{}, true)
+	}
+
+	r.mu.Lock()
+	r.prev, r.cur = r.cur, gen
+	r.prevUntil = time.Now().Add(overlapOrDefault(cfg.RekeyOverlap))
+	r.counters.Rekeys++
+	r.mu.Unlock()
+
+	r.log.Info().Dur("overlap", overlapOrDefault(cfg.RekeyOverlap)).Msg("ESP: group key changed; previous key kept for the overlap")
+
+	return nil
+}
+
+// sendGen is the key new SAs and key requests use: the previous key during
+// an overlap, so members still on it accept them.
+func (r *run) sendGen() *keyGen {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.prev != nil {
+		return r.prev
+	}
+
+	return r.cur
+}
+
+// endOverlap drops the previous key when its overlap is over (or at once
+// with force) and removes the outbound SAs made under it; the next packet
+// to each of those destinations makes a new SA under the current key.
+func (r *run) endOverlap(now time.Time, force bool) {
+	type gone struct {
+		dst netip.Addr
+		spi uint32
+	}
+
+	r.mu.Lock()
+
+	if r.prev == nil || (!force && now.Before(r.prevUntil)) {
+		r.mu.Unlock()
+
+		return
+	}
+
+	old := r.prev
+	r.prev = nil
+	r.retired = append(r.retired, old)
+
+	var drop []gone
+
+	for dst, t := range r.tx {
+		if t.gen != old {
+			continue
+		}
+
+		if t.busy {
+			t.retired = true
+
+			continue
+		}
+
+		if t.installed {
+			drop = append(drop, gone{dst: dst, spi: t.spi})
+		}
+
+		clear(t.key)
+		delete(r.tx, dst)
+	}
+	r.mu.Unlock()
+
+	for _, g := range drop {
+		if err := ignoreNotFound(r.kernel.DeleteSA(r.local, g.dst, g.spi)); err != nil {
+			r.fail("remove outbound SA under the previous key", err)
+		}
+	}
+
+	r.log.Info().Int("sas", len(drop)).Msg("ESP: rekey overlap over; SAs under the previous key removed")
 }
 
 // dropPeer removes a departed peer's policies and SAs.
@@ -644,7 +894,9 @@ func (r *run) onAcquire(f Flow) {
 		return
 	}
 
-	key, err := SAKey(r.cak, r.group, r.local, f.Dst, spi, nonce)
+	gen := r.sendGen()
+
+	key, err := SAKey(gen.cak, r.group, r.local, f.Dst, spi, nonce)
 	if err != nil {
 		r.fail("derive SA key", err)
 
@@ -653,7 +905,7 @@ func (r *run) onAcquire(f Flow) {
 
 	now := time.Now()
 	t := &txSA{
-		made: now, installAt: now.Add(installDelay), nextRefr: now.Add(jitter(refreshEvery)),
+		gen: gen, made: now, installAt: now.Add(installDelay), nextRefr: now.Add(jitter(refreshEvery)),
 		key: key, burst: burst()[1:], spi: spi, nonce: nonce,
 	}
 
@@ -667,7 +919,7 @@ func (r *run) onAcquire(f Flow) {
 	r.tx[f.Dst] = t
 	r.mu.Unlock()
 
-	r.announce(f.Dst, spi, nonce, 0, f.Dst)
+	r.announce(gen, f.Dst, spi, nonce, 0, f.Dst)
 }
 
 // pause waits errorBackoff after an unexpected read error, so a loop that
@@ -691,8 +943,8 @@ func jitter(d time.Duration) time.Duration {
 	return d - d/10 + time.Duration(n.Int64())
 }
 
-func (r *run) announce(dst netip.Addr, spi uint32, nonce Nonce, seq uint64, to netip.Addr) {
-	frame, err := Encode(r.helloKey, Message{
+func (r *run) announce(gen *keyGen, dst netip.Addr, spi uint32, nonce Nonce, seq uint64, to netip.Addr) {
+	frame, err := Encode(gen.helloKey, Message{
 		Kind: KindAnnounce, Group: r.group, Src: r.local, Dst: dst,
 		SPI: spi, Nonce: nonce, Seq: seq, TimeMs: UnixMs(time.Now()),
 	})
@@ -714,6 +966,7 @@ func (r *run) announce(dst netip.Addr, spi uint32, nonce Nonce, seq uint64, to n
 }
 
 type pendingAnnounce struct {
+	gen   *keyGen
 	dst   netip.Addr
 	seq   uint64
 	spi   uint32
@@ -736,6 +989,7 @@ func (r *run) tickLoop(ctx context.Context) {
 			r.installDue(now)
 			r.burstDue(now)
 			r.refreshDue(now)
+			r.endOverlap(now, false)
 
 			if now.Sub(lastPeers) >= peerSyncEvery {
 				r.syncPeers(ctx)
@@ -773,8 +1027,16 @@ func (r *run) installDue(now time.Time) {
 		r.mu.Lock()
 		t := r.tx[j.dst]
 
+		retire := false
+
 		switch {
 		case t == nil || t.spi != j.spi:
+		case t.retired:
+			// Its key generation ended during the install.
+			clear(t.key)
+			delete(r.tx, j.dst)
+
+			retire = err == nil
 		case err != nil:
 			// The next packet raises a fresh ACQUIRE with a new SPI.
 			clear(t.key)
@@ -785,6 +1047,12 @@ func (r *run) installDue(now time.Time) {
 			t.key = nil
 		}
 		r.mu.Unlock()
+
+		if retire {
+			if delErr := ignoreNotFound(r.kernel.DeleteSA(r.local, j.dst, j.spi)); delErr != nil {
+				r.fail("remove outbound SA under the previous key", delErr)
+			}
+		}
 
 		if err != nil {
 			r.fail("install outbound SA", err)
@@ -800,14 +1068,14 @@ func (r *run) burstDue(now time.Time) {
 	for dst, t := range r.tx {
 		for len(t.burst) > 0 && !now.Before(t.made.Add(t.burst[0])) {
 			t.burst = t.burst[1:]
-			due = append(due, pendingAnnounce{dst: dst, spi: t.spi, nonce: t.nonce, seq: t.seq})
+			due = append(due, pendingAnnounce{gen: t.gen, dst: dst, spi: t.spi, nonce: t.nonce, seq: t.seq})
 			t.sentSeq = t.seq
 		}
 	}
 	r.mu.Unlock()
 
 	for _, a := range due {
-		r.announce(a.dst, a.spi, a.nonce, a.seq, a.dst)
+		r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, a.dst)
 	}
 }
 
@@ -846,8 +1114,6 @@ func (r *run) refreshDue(now time.Time) {
 			continue
 		}
 
-		t.nextRefr = now.Add(jitter(refreshEvery))
-
 		seq, ok := seqs[t.spi]
 		if !ok {
 			// The SA vanished from the kernel; make a new one on the next packet.
@@ -859,14 +1125,43 @@ func (r *run) refreshDue(now time.Time) {
 		t.seq = seq
 		if seq != t.sentSeq {
 			t.sentSeq = seq
-			due = append(due, pendingAnnounce{dst: dst, spi: t.spi, nonce: t.nonce, seq: seq})
+			t.refreshes++
+			due = append(due, pendingAnnounce{gen: t.gen, dst: dst, spi: t.spi, nonce: t.nonce, seq: seq})
 		}
+
+		t.nextRefr = now.Add(jitter(refreshAfter(t.refreshes)))
 	}
 	r.mu.Unlock()
 
 	for _, a := range due {
-		r.announce(a.dst, a.spi, a.nonce, a.seq, a.dst)
+		r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, a.dst)
 	}
+}
+
+// refreshAfter is the wait before an SA's next refresh once it has been
+// refreshed n times: refreshEvery, doubling up to refreshMax.
+func refreshAfter(n int) time.Duration {
+	d := refreshEvery
+	for range n {
+		if d >= refreshMax {
+			break
+		}
+
+		d *= 2
+	}
+
+	return min(d, refreshMax)
+}
+
+// answerTo is where the answer to a key request goes: a multicast SA's to
+// its group address, so members that missed it together get one answer, and
+// a unicast SA's to the requester, which is that SA's destination.
+func answerTo(m Message, requester netip.Addr) netip.Addr {
+	if m.Dst.IsMulticast() {
+		return m.Dst
+	}
+
+	return requester
 }
 
 // ---- inbound ----
@@ -893,7 +1188,7 @@ func (r *run) udpLoop(ctx context.Context) {
 			continue
 		}
 
-		m, err := Decode(r.helloKey, r.group, buf[:n])
+		m, gen, err := r.decode(buf[:n])
 		if err != nil {
 			r.reject(err.Error())
 
@@ -902,14 +1197,34 @@ func (r *run) udpLoop(ctx context.Context) {
 
 		switch m.Kind {
 		case KindAnnounce:
-			r.onAnnounce(m, from)
+			r.onAnnounce(m, from, gen)
 		case KindRequest:
 			r.onRequest(m, from)
 		}
 	}
 }
 
-func (r *run) onAnnounce(m Message, from netip.Addr) {
+// decode verifies a frame under the current key and, during a rekey
+// overlap, under the previous one, and returns the key it verified under.
+func (r *run) decode(frame []byte) (Message, *keyGen, error) {
+	r.mu.Lock()
+	cur, prev := r.cur, r.prev
+	r.mu.Unlock()
+
+	m, err := Decode(cur.helloKey, r.group, frame)
+	if err == nil || prev == nil || !errors.Is(err, ErrMAC) {
+		return m, cur, err
+	}
+
+	m, prevErr := Decode(prev.helloKey, r.group, frame)
+	if prevErr != nil {
+		return m, nil, err
+	}
+
+	return m, prev, nil
+}
+
+func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 	acc, err := r.checker.Announce(m, from, time.Now())
 	if err != nil {
 		r.reject(err.Error())
@@ -921,7 +1236,7 @@ func (r *run) onAnnounce(m Message, from netip.Addr) {
 		return
 	}
 
-	key, err := SAKey(r.cak, r.group, m.Src, m.Dst, m.SPI, m.Nonce)
+	key, err := SAKey(gen.cak, r.group, m.Src, m.Dst, m.SPI, m.Nonce)
 	if err != nil {
 		r.checker.Forget(m.Src, m.Dst)
 		r.fail("derive inbound key", err)
@@ -964,6 +1279,7 @@ func (r *run) onAnnounce(m Message, from netip.Addr) {
 	r.inbound[flow{src: m.Src, dst: m.Dst}] = m.SPI
 	delete(r.asks, spiKey{dst: m.Dst, spi: m.SPI})
 	delete(r.ignore, m.SPI)
+	delete(r.silent, m.Src)
 	r.filterDirt = true
 	r.counters.Installed++
 	r.mu.Unlock()
@@ -984,7 +1300,7 @@ func (r *run) onRequest(m Message, from netip.Addr) {
 
 	var a pendingAnnounce
 	if ok {
-		a = pendingAnnounce{dst: m.Dst, spi: t.spi, nonce: t.nonce, seq: t.seq}
+		a = pendingAnnounce{gen: t.gen, dst: m.Dst, spi: t.spi, nonce: t.nonce, seq: t.seq}
 	}
 	r.mu.Unlock()
 
@@ -994,13 +1310,28 @@ func (r *run) onRequest(m Message, from netip.Addr) {
 		return
 	}
 
-	if err := r.checker.AllowAnswer(m.Src, m.Dst, time.Now()); err != nil {
+	now := time.Now()
+	if err := r.checker.AllowAnswer(m.Src, m.Dst, now); err != nil {
 		r.reject(err.Error())
 
 		return
 	}
 
-	r.announce(a.dst, a.spi, a.nonce, a.seq, m.Src)
+	r.mu.Lock()
+	if cur := r.tx[m.Dst]; cur != nil && cur.spi == a.spi {
+		if m.Dst.IsMulticast() && now.Sub(cur.answered) < groupAnswerGap {
+			r.mu.Unlock()
+
+			return // the group answer just sent serves this requester too
+		}
+
+		cur.answered = now
+		cur.refreshes = 0
+		cur.nextRefr = now.Add(jitter(refreshEvery))
+	}
+	r.mu.Unlock()
+
+	r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, answerTo(m, m.Src))
 
 	r.mu.Lock()
 	r.counters.RequestsServed++
@@ -1063,6 +1394,19 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 		return
 	}
 
+	if until, ok := r.silent[p.Src]; ok {
+		if now.Before(until) {
+			// It answered none of the last SPI's requests: it holds another
+			// group's key. Its refresh announces still install a missed SA.
+			r.ignoreLocked(p.SPI, until)
+			r.mu.Unlock()
+
+			return
+		}
+
+		delete(r.silent, p.Src)
+	}
+
 	a := r.asks[k]
 	if now.Before(a.at) {
 		r.mu.Unlock()
@@ -1074,6 +1418,10 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 	if !more {
 		delete(r.asks, k)
 		r.ignoreLocked(p.SPI, now.Add(ignoreUnanswered))
+
+		if _, known := r.silent[p.Src]; known || len(r.silent) < maxIgnore {
+			r.silent[p.Src] = now.Add(ignoreUnanswered)
+		}
 		r.mu.Unlock()
 
 		return
@@ -1088,7 +1436,15 @@ func (r *run) onUnknownSPI(p ESPPacket, now time.Time) {
 	r.asks[k] = ask{at: now.Add(wait), try: a.try + 1}
 	r.mu.Unlock()
 
-	frame, err := Encode(r.helloKey, Message{
+	if a.try == 0 && r.isPeer(p.Src) {
+		// The request is unicast to the sender: record its address from
+		// the captured frame so asking costs no mesh-wide ARP flood.
+		if err := LearnNeighbour(p.Ifindex, p.Src, p.SrcMAC); err != nil {
+			r.log.Debug().Err(err).Stringer("peer", p.Src).Msg("ESP: key request falls back to ARP")
+		}
+	}
+
+	frame, err := Encode(r.sendGen().helloKey, Message{
 		Kind: KindRequest, Group: r.group, Src: r.local, Dst: p.Dst, SPI: p.SPI, TimeMs: UnixMs(now),
 	})
 	if err != nil {

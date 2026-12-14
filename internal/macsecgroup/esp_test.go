@@ -97,6 +97,69 @@ func TestESP_disableStopsDaemon(t *testing.T) {
 	assert.False(t, esp.Stats().Running)
 }
 
+func TestESP_newKeySameGroupRekeysInPlace(t *testing.T) {
+	env, esp := newESPManager(t)
+	ctx := context.Background()
+
+	_, err := env.mgr.Generate(ctx, "Blue", nil, true, false)
+	require.NoError(t, err)
+
+	old, err := env.mgr.Export()
+	require.NoError(t, err)
+
+	g, err := env.mgr.Generate(ctx, "Blue", nil, true, true)
+	require.NoError(t, err)
+	assert.True(t, g.Enabled)
+
+	rec, err := env.mgr.Export()
+	require.NoError(t, err)
+	require.NotEqual(t, old.CAK, rec.CAK, "precondition: a new key")
+	assert.True(t, rec.Enabled)
+
+	starts, stops := esp.counts()
+	assert.Equal(t, 1, starts, "no restart")
+	assert.Equal(t, 0, stops, "no stop: policies and SAs stay, nothing goes out in clear")
+	assert.Equal(t, 1, esp.rekeyCount())
+	assert.Equal(t, rec.CAK, esp.config().CAK)
+}
+
+func TestESP_otherGroupRestarts(t *testing.T) {
+	env, esp := newESPManager(t)
+	ctx := context.Background()
+
+	_, err := env.mgr.Generate(ctx, "Blue", nil, true, false)
+	require.NoError(t, err)
+
+	_, err = env.mgr.Generate(ctx, "Red", nil, true, true)
+	require.NoError(t, err)
+
+	starts, stops := esp.counts()
+	assert.Equal(t, 2, starts)
+	assert.Equal(t, 1, stops)
+	assert.Zero(t, esp.rekeyCount(), "another group ID is a new run, not a new key")
+}
+
+func TestESP_refusedRekeyRestarts(t *testing.T) {
+	env, esp := newESPManager(t)
+	ctx := context.Background()
+
+	_, err := env.mgr.Generate(ctx, "Blue", nil, true, false)
+	require.NoError(t, err)
+
+	esp.rekeyErr = espgroup.ErrRekeyScope
+
+	_, err = env.mgr.Generate(ctx, "Blue", nil, true, true)
+	require.NoError(t, err)
+
+	rec, err := env.mgr.Export()
+	require.NoError(t, err)
+
+	starts, stops := esp.counts()
+	assert.Equal(t, 2, starts)
+	assert.Equal(t, 1, stops)
+	assert.Equal(t, rec.CAK, esp.config().CAK)
+}
+
 func TestESP_failedStartRollsBack(t *testing.T) {
 	env, esp := newESPManager(t)
 	esp.startErr = errors.New("no xfrm")

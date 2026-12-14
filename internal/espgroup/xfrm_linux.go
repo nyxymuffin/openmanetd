@@ -74,23 +74,30 @@ func espTmpl() []netlink.XfrmPolicyTmpl {
 	}}
 }
 
-// BasePolicies returns the node-wide policies: the announce port and
-// loopback bypass ESP in both directions, and multicast this node sends to
-// 239/8 needs it. loIndex is the loopback interface's index.
+// BasePolicies returns the node-wide policies: the announce port bypasses
+// ESP in both directions, loopback bypasses it outbound, and multicast this
+// node sends to 239/8 needs it. loIndex is the loopback interface's index.
+//
+// There is no inbound loopback bypass: the kernel matches an inbound
+// policy's interface against the packet's route, and every locally delivered
+// packet is routed through lo, so such a bypass would accept plaintext from
+// every peer. Traffic a node sends itself needs none, as no peer policy
+// covers its own address.
 func BasePolicies(local netip.Addr, loIndex int) []netlink.XfrmPolicy {
 	anyV4 := &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
 
-	out := make([]netlink.XfrmPolicy, 0, 5)
+	out := make([]netlink.XfrmPolicy, 0, 4)
 
 	for _, dir := range []netlink.Dir{netlink.XFRM_DIR_OUT, netlink.XFRM_DIR_IN} {
-		out = append(out,
-			netlink.XfrmPolicy{
-				Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority,
-				Proto: netlink.Proto(unix.IPPROTO_UDP), DstPort: Port,
-			},
-			netlink.XfrmPolicy{Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority, Ifindex: loIndex},
-		)
+		out = append(out, netlink.XfrmPolicy{
+			Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority,
+			Proto: netlink.Proto(unix.IPPROTO_UDP), DstPort: Port,
+		})
 	}
+
+	out = append(out, netlink.XfrmPolicy{
+		Src: anyV4, Dst: anyV4, Dir: netlink.XFRM_DIR_OUT, Priority: BypassPriority, Ifindex: loIndex,
+	})
 
 	return append(out, netlink.XfrmPolicy{
 		Src: hostNet(local), Dst: prefixNet(multicastRange), Dir: netlink.XFRM_DIR_OUT,
@@ -305,24 +312,35 @@ func (k *Kernel) DeleteSA(src, dst netip.Addr, spi uint32) error {
 	}
 }
 
-// Flush removes every policy and SA a previous run left: policies at this
-// package's priorities (bypass policies without templates, ESP policies
-// whose template carries ReqID) and SAs with ReqID. A run that ended
-// without Stop (crash, kill, power loss) leaves its policies in place, so
-// traffic stays fail-closed until the next run flushes and rebuilds them.
+// Flush removes this package's policies and SAs, whatever run left them.
 func (k *Kernel) Flush() error {
+	return errors.Join(k.PrunePolicies(nil), k.FlushSAs())
+}
+
+// PrunePolicies removes this package's policies except those in keep,
+// whatever run left them.
+func (k *Kernel) PrunePolicies(keep []netlink.XfrmPolicy) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	var errs []error
+	want := make(map[string]struct{}, len(keep))
+	for i := range keep {
+		want[policyKey(&keep[i])] = struct{}{}
+	}
 
 	pols, err := k.h.XfrmPolicyList(netlink.FAMILY_V4)
 	if err != nil {
 		return fmt.Errorf("espgroup: list policies: %w", err)
 	}
 
+	var errs []error
+
 	for i := range pols {
 		if !ownPolicy(pols[i]) {
+			continue
+		}
+
+		if _, ok := want[policyKey(&pols[i])]; ok {
 			continue
 		}
 
@@ -330,6 +348,32 @@ func (k *Kernel) Flush() error {
 			errs = append(errs, fmt.Errorf("espgroup: flush policy: %w", delErr))
 		}
 	}
+
+	return errors.Join(errs...)
+}
+
+// policyKey identifies a policy by what this package sets on it.
+func policyKey(p *netlink.XfrmPolicy) string {
+	return fmt.Sprintf("%d|%s|%s|%d|%d|%d|%d", p.Dir, ipNetString(p.Src), ipNetString(p.Dst), p.Proto, p.DstPort,
+		p.Ifindex, p.Priority)
+}
+
+func ipNetString(n *net.IPNet) string {
+	if n == nil {
+		return ""
+	}
+
+	ones, _ := n.Mask.Size()
+
+	return fmt.Sprintf("%s/%d", n.IP.To16(), ones)
+}
+
+// FlushSAs removes this package's SAs, whatever run left them.
+func (k *Kernel) FlushSAs() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	var errs []error
 
 	req := k.request(nl.XFRM_MSG_GETSA, unix.NLM_F_DUMP)
 	req.AddData(&nl.XfrmUsersaId{Family: nl.FAMILY_V4, Proto: unix.IPPROTO_ESP})
