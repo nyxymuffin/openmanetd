@@ -2,6 +2,7 @@ package espgroup
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -146,5 +147,37 @@ func TestOnUnknownSPI_unansweredSPIMakesSenderSilent(t *testing.T) {
 
 	if until := r.silent[sender]; !until.Equal(now.Add(ignoreUnanswered)) {
 		t.Errorf("silent until %v, want %v", until, now.Add(ignoreUnanswered))
+	}
+}
+
+func TestRunIsPeer_cover(t *testing.T) {
+	r := &run{
+		cover: []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")},
+		peers: map[netip.Addr]struct{}{netip.MustParseAddr("10.41.200.9"): {}},
+	}
+
+	for addr, want := range map[string]bool{
+		"10.41.0.1":    true,  // gateway slot, never pulled
+		"10.41.14.254": true,  // last node slot, never pulled
+		"10.41.200.9":  true,  // known peer outside the block
+		"10.41.16.0":   false, // first DHCP window: a client
+		"10.42.0.1":    false, // another subnet
+	} {
+		if got := r.isPeer(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("isPeer(%s) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestNewRun_refusesNonIPv4Cover(t *testing.T) {
+	for _, p := range []netip.Prefix{{}, netip.MustParsePrefix("fd00::/64")} {
+		_, err := newRun(t.Context(), Config{
+			CAK:   make([]byte, CAKLen),
+			Local: netip.MustParseAddr("10.41.0.1"),
+			Cover: []netip.Prefix{p},
+		})
+		if !errors.Is(err, ErrNotIPv4) {
+			t.Errorf("Cover %v: err = %v, want ErrNotIPv4", p, err)
+		}
 	}
 }

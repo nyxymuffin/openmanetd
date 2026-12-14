@@ -301,6 +301,32 @@ func TestSubnet_windowsDoNotOverlap(t *testing.T) {
 	assert.Less(t, lastGW+mind.DHCPLeases-1, 254<<8, "gateway windows end below the bootstrap range")
 }
 
+func TestSubnet_nodeBlock(t *testing.T) {
+	n := mustSubnet(t, "10.41.0.0/16")
+	block := n.NodeBlock()
+
+	assert.Equal(t, netip.MustParsePrefix("10.41.0.0/20"), block)
+
+	for _, sp := range []struct {
+		space mind.Space
+		size  uint32
+	}{{mind.SpaceGateway, mind.GatewaySlots}, {mind.SpaceNode, mind.NodeSlots}} {
+		for slot := range sp.size {
+			addr, err := n.Address(sp.space, slot)
+			require.NoError(t, err)
+			require.True(t, block.Contains(addr), "%s %d address %s inside", sp.space, slot, addr)
+
+			first, err := n.DHCPStartAddr(sp.space, slot)
+			require.NoError(t, err)
+			require.False(t, block.Contains(first), "%s %d DHCP window %s outside", sp.space, slot, first)
+		}
+	}
+
+	assert.Equal(t, netip.MustParsePrefix("172.16.0.0/20"), mustSubnet(t, "172.16.0.0/16").NodeBlock(),
+		"relative to the configured subnet")
+	assert.False(t, mind.Subnet{}.NodeBlock().IsValid(), "zero Subnet")
+}
+
 func TestSubnet_rangeErrors(t *testing.T) {
 	n := mustSubnet(t, "10.41.0.0/16")
 

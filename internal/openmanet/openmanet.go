@@ -213,7 +213,7 @@ func Start(staticFS fs.FS) {
 	// starting ESP must not delay the API coming up. The MACsec merge
 	// watchdog does not run: groups are carried by ESP.
 	groupKeyLog := logger.GetLogger("groupkeys")
-	groupKeys := newGroupKeyManager(cfg, db, groupKeyLog)
+	groupKeys := newGroupKeyManager(cfg, db, espCover(mindPlan), groupKeyLog)
 
 	go reconcileGroupKeys(ctx, groupKeys, groupKeyLog)
 

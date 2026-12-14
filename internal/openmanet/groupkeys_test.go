@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/openmanet/openmanetd/internal/database/models"
+	"github.com/openmanet/openmanetd/internal/mind"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,4 +34,14 @@ func TestMeshNodeAddrs(t *testing.T) {
 
 	_, err = meshNodeAddrs(context.Background(), fakeMeshNodes{err: errors.New("db closed")})
 	assert.ErrorContains(t, err, "db closed")
+}
+
+func TestESPCover(t *testing.T) {
+	assert.Nil(t, espCover(nil), "no MIND: no block, mesh_nodes only")
+
+	subnet, err := mind.NewSubnet(netip.MustParsePrefix("10.41.0.0/16"))
+	require.NoError(t, err)
+
+	got := espCover(&mindPlan{subnet: subnet})
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")}, got, "MIND: the node block")
 }

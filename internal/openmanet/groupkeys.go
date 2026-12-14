@@ -20,12 +20,13 @@ import (
 // newGroupKeyManager builds the group key manager. The group is carried
 // by ESP between mesh nodes (see espgroup); MACsec links a previous
 // release left are removed when the group starts.
-func newGroupKeyManager(cfg *config.Config, db *models.Queries, log zerolog.Logger) *macsecgroup.Manager {
+func newGroupKeyManager(cfg *config.Config, db *models.Queries, cover []netip.Prefix, log zerolog.Logger) *macsecgroup.Manager {
 	return &macsecgroup.Manager{
 		ESP: &macsecgroup.ESPSettings{
 			Runner: &espgroup.Daemon{},
 			Local:  func() (netip.Addr, error) { return interfaceIPv4(cfg.GetMeshNetInterface()) },
 			Peers:  func(ctx context.Context) ([]netip.Addr, error) { return meshNodeAddrs(ctx, db) },
+			Cover:  cover,
 			Configure: func(c *espgroup.Config) {
 				c.Log = log
 			},
@@ -102,6 +103,18 @@ func migrateGroupKeys(store *macsecgroup.Store, log zerolog.Logger) {
 	for _, name := range mig.Erased {
 		log.Warn().Str("name", name).Msg("MACsec groups: erased numbered group; a node now holds one group")
 	}
+}
+
+// espCover is what ESP covers by block: MIND's node block when MIND runs,
+// whose address plan keeps every node address in it and every client
+// outside. Without MIND (ALFRED numbering mixes node and client addresses)
+// there is none, and ESP covers the nodes in mesh_nodes only.
+func espCover(plan *mindPlan) []netip.Prefix {
+	if plan == nil {
+		return nil
+	}
+
+	return []netip.Prefix{plan.subnet.NodeBlock()}
 }
 
 // meshNodeLister is the query meshNodeAddrs needs.

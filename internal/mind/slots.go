@@ -39,9 +39,12 @@ const (
 	MeshPrefixBits = 16
 
 	nodeHostsPerOctet = 254
-	nodeFirstOctet    = 1
-	nodeDHCPBase      = 16 << 8  // .16.0
-	gatewayDHCPBase   = 239 << 8 // .239.0
+	// nodeBlockBits is NodeBlock's prefix length: .0.0-.15.255, below
+	// nodeDHCPBase.
+	nodeBlockBits   = 20
+	nodeFirstOctet  = 1
+	nodeDHCPBase    = 16 << 8  // .16.0
+	gatewayDHCPBase = 239 << 8 // .239.0
 )
 
 var (
@@ -290,6 +293,19 @@ func NewSubnet(p netip.Prefix) (Subnet, error) {
 
 // Prefix returns the mesh subnet.
 func (n Subnet) Prefix() netip.Prefix { return n.prefix }
+
+// NodeBlock returns the part of the mesh subnet that holds every slot's
+// node address, gateway and node slots alike (.0.1-.14.254), and none of
+// the DHCP windows (from .16.0): the /20 at its bottom. ESP requires
+// itself for the whole block, so a node needs no list of the others to
+// refuse plaintext to or from them. It is invalid for the zero Subnet.
+func (n Subnet) NodeBlock() netip.Prefix {
+	if !n.prefix.IsValid() {
+		return netip.Prefix{}
+	}
+
+	return netip.PrefixFrom(n.prefix.Addr(), nodeBlockBits)
+}
 
 // Address returns the node address of a slot.
 func (n Subnet) Address(space Space, slot uint32) (netip.Addr, error) {

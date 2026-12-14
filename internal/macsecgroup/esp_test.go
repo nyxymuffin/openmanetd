@@ -187,6 +187,14 @@ func TestESP_status(t *testing.T) {
 			stats: espgroup.Stats{Running: true},
 			state: macsecgroup.StateNoPeers, detail: "no mesh nodes known yet",
 		},
+		"a known node uncovered": {
+			stats: espgroup.Stats{Running: true, Peers: 3, InboundSenders: 2, Unprotected: 1},
+			state: macsecgroup.StateStarting, peers: 2, detail: "1 mesh nodes not yet covered by ESP",
+		},
+		"covered, nobody sent": {
+			stats: espgroup.Stats{Running: true, Cover: 1},
+			state: macsecgroup.StateNoPeers, detail: "no group member has sent yet",
+		},
 		"nobody sent": {
 			stats: espgroup.Stats{Running: true, Peers: 3},
 			state: macsecgroup.StateNoPeers, detail: "3 mesh nodes known",

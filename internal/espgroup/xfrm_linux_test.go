@@ -212,3 +212,31 @@ func newKernel(t *testing.T) *espgroup.Kernel {
 
 	return k
 }
+
+func TestCoverPolicies(t *testing.T) {
+	assert.Empty(t, espgroup.CoverPolicies(nodeA(), nil), "no cover, no policies")
+
+	ps := espgroup.CoverPolicies(nodeA(), []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")})
+	require.Len(t, ps, 4)
+
+	// The node's own address sits in its block: its traffic to itself
+	// must not be required to be ESP.
+	self := ps[0]
+	assert.Equal(t, netlink.XFRM_DIR_IN, self.Dir)
+	assert.Equal(t, "10.41.0.1/32", self.Src.String())
+	assert.Equal(t, "10.41.0.1/32", self.Dst.String())
+	assert.Equal(t, espgroup.BypassPriority, self.Priority)
+	assert.Empty(t, self.Tmpls)
+
+	got := make([]string, 0, len(ps)-1)
+	for _, p := range ps[1:] {
+		assertESP(t, p)
+		got = append(got, p.Dir.String()+" "+p.Src.String()+" "+p.Dst.String())
+	}
+
+	assert.Equal(t, []string{
+		"dir out 10.41.0.1/32 10.41.0.0/20",
+		"dir in 10.41.0.0/20 10.41.0.1/32",
+		"dir in 10.41.0.0/20 239.0.0.0/8",
+	}, got)
+}

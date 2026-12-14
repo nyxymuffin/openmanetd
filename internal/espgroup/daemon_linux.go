@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -94,6 +95,12 @@ type Config struct {
 	// Peers returns the mesh nodes' addresses. ESP is required between
 	// this node and each of them.
 	Peers func(ctx context.Context) ([]netip.Addr, error)
+	// Cover lists IPv4 prefixes that hold mesh node addresses only, never
+	// a client's (MIND's node block). ESP is required between this node
+	// and every address in them from the start, known peer or not, so a
+	// node the peer list has not caught up with gets no plaintext. Peers
+	// inside a covered prefix need no policies of their own.
+	Cover []netip.Prefix
 	// Local is this node's mesh address.
 	Local netip.Addr
 	// CaptureIface is where ESP under unknown SPIs is seen (the mesh
@@ -115,9 +122,15 @@ type Config struct {
 
 // Stats is a snapshot of the daemon.
 type Stats struct {
-	StartedAt      time.Time
-	LastError      string
-	Peers          int
+	StartedAt time.Time
+	LastError string
+	// Cover is the number of covered prefixes (Config.Cover).
+	Cover int
+	Peers int
+	// Unprotected is the number of listed peers outside the cover whose
+	// policies the last sync could not install: traffic with them is not
+	// required to be ESP until a later sync installs them.
+	Unprotected    int
 	Outbound       int
 	Inbound        int
 	InboundSenders int
@@ -271,6 +284,7 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	capture  *CaptureSocket
 	checker  *Checker
 	peersFn  func(ctx context.Context) ([]netip.Addr, error)
+	cover    []netip.Prefix // fixed for the run
 	igmpPath string
 	wg       sync.WaitGroup
 	local    netip.Addr
@@ -285,23 +299,24 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	// cur is the group key; prev is the one Rekey replaced, kept until
 	// prevUntil. Retired generations are wiped at stop, not when retired:
 	// an announce may still be encoding with one.
-	cur        *keyGen
-	prev       *keyGen
-	prevUntil  time.Time
-	retired    []*keyGen
-	tx         map[netip.Addr]*txSA
-	peers      map[netip.Addr]struct{}
-	inbound    map[flow]uint32
-	asks       map[spiKey]ask
-	ignore     map[uint32]time.Time
-	silent     map[netip.Addr]time.Time // senders that answered no key request, until
-	joined     map[netip.Addr]struct{}
-	joinedAt   time.Time
-	filterSPIs map[uint32]struct{}
-	filterAt   time.Time
-	filterDirt bool
-	lastErr    string
-	counters   Stats
+	cur         *keyGen
+	prev        *keyGen
+	prevUntil   time.Time
+	retired     []*keyGen
+	tx          map[netip.Addr]*txSA
+	peers       map[netip.Addr]struct{}
+	unprotected int // listed peers whose policies the last sync could not install
+	inbound     map[flow]uint32
+	asks        map[spiKey]ask
+	ignore      map[uint32]time.Time
+	silent      map[netip.Addr]time.Time // senders that answered no key request, until
+	joined      map[netip.Addr]struct{}
+	joinedAt    time.Time
+	filterSPIs  map[uint32]struct{}
+	filterAt    time.Time
+	filterDirt  bool
+	lastErr     string
+	counters    Stats
 }
 
 func newRun(ctx context.Context, cfg Config) (*run, error) {
@@ -313,12 +328,23 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 		return nil, ErrNotIPv4
 	}
 
+	cover := make([]netip.Prefix, 0, len(cfg.Cover))
+
+	for _, p := range cfg.Cover {
+		if !p.IsValid() || !p.Addr().Is4() {
+			return nil, ErrNotIPv4
+		}
+
+		cover = append(cover, p.Masked())
+	}
+
 	gen, err := newKeyGen(cfg.CAK, cfg.Group)
 	if err != nil {
 		return nil, err
 	}
 
 	r := &run{
+		cover:    cover,
 		start:    time.Now(),
 		log:      cfg.Log,
 		cur:      gen,
@@ -413,7 +439,7 @@ func (r *run) open(ctx context.Context, procSys, captureIface string) error {
 		return flushErr
 	}
 
-	if polErr := r.kernel.InstallPolicies(BasePolicies(r.local, r.loIndex)); polErr != nil {
+	if polErr := r.kernel.InstallPolicies(r.basePolicies()); polErr != nil {
 		return polErr
 	}
 
@@ -449,7 +475,7 @@ func (r *run) abort() {
 	r.closeReaders()
 
 	if r.kernel != nil {
-		_ = r.kernel.RemovePolicies(BasePolicies(r.local, r.loIndex)) // best effort; the next start flushes
+		_ = r.kernel.RemovePolicies(r.basePolicies()) // best effort; the next start flushes
 		r.kernel.Close()
 	}
 
@@ -497,7 +523,7 @@ func (r *run) stop() error {
 
 	var errs []error
 
-	errs = append(errs, r.kernel.RemovePolicies(BasePolicies(r.local, r.loIndex)))
+	errs = append(errs, r.kernel.RemovePolicies(r.basePolicies()))
 	for _, p := range peers {
 		errs = append(errs, r.kernel.RemovePolicies(PeerPolicies(r.local, p)))
 	}
@@ -543,7 +569,9 @@ func (r *run) stats() Stats {
 	s.Running = true
 	s.StartedAt = r.start
 	s.LastError = r.lastErr
+	s.Cover = len(r.cover)
 	s.Peers = len(r.peers)
+	s.Unprotected = r.unprotected
 	s.Inbound = len(r.inbound)
 	s.Overlapping = r.prev != nil
 
@@ -610,6 +638,10 @@ func (r *run) syncPeers(ctx context.Context) bool {
 			continue
 		}
 
+		if r.inCover(p) {
+			continue // the cover's policies already require ESP
+		}
+
 		want[p] = struct{}{}
 	}
 
@@ -630,14 +662,14 @@ func (r *run) syncPeers(ctx context.Context) bool {
 	}
 	r.mu.Unlock()
 
-	ok := true
+	failed := 0
 
 	for _, p := range added {
 		if err := r.kernel.InstallPolicies(PeerPolicies(r.local, p)); err != nil {
 			_ = r.kernel.RemovePolicies(PeerPolicies(r.local, p)) // undo a partial install; retried next sync
 			r.fail("install peer policies", err)
 
-			ok = false
+			failed++
 
 			continue
 		}
@@ -647,17 +679,39 @@ func (r *run) syncPeers(ctx context.Context) bool {
 		r.mu.Unlock()
 	}
 
+	r.mu.Lock()
+	r.unprotected = failed
+	r.mu.Unlock()
+
 	for _, p := range removed {
 		r.dropPeer(p)
 	}
 
-	return ok
+	return failed == 0
+}
+
+// basePolicies is the run's node-wide policies: BasePolicies and the
+// cover's.
+func (r *run) basePolicies() []netlink.XfrmPolicy {
+	return append(BasePolicies(r.local, r.loIndex), CoverPolicies(r.local, r.cover)...)
+}
+
+// inCover reports whether a is inside a covered prefix. r.cover is fixed
+// for the run, so no lock is needed.
+func (r *run) inCover(a netip.Addr) bool {
+	for _, p := range r.cover {
+		if p.Contains(a) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // pruneStalePolicies removes this package's policies that the run does not
 // want: those of peers an earlier run had and this one does not.
 func (r *run) pruneStalePolicies() {
-	keep := BasePolicies(r.local, r.loIndex)
+	keep := r.basePolicies()
 
 	r.mu.Lock()
 	for p := range r.peers {
@@ -825,7 +879,13 @@ func (r *run) dropPeer(p netip.Addr) {
 	}
 }
 
+// isPeer reports whether ESP is required with a: a known peer, or any
+// address in a covered prefix.
 func (r *run) isPeer(a netip.Addr) bool {
+	if r.inCover(a) {
+		return true
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

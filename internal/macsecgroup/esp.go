@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 
 	"github.com/openmanet/openmanetd/internal/espgroup"
@@ -31,6 +32,9 @@ type ESPSettings struct {
 	Runner ESPRunner
 	// Configure fills the rest of the daemon's config (its logger).
 	Configure func(cfg *espgroup.Config)
+	// Cover lists prefixes that hold mesh node addresses only
+	// (espgroup.Config.Cover); empty when the address plan sets none apart.
+	Cover []netip.Prefix
 }
 
 // GroupID returns the 2-byte group ID ESP frames carry: the identity's ID
@@ -90,6 +94,7 @@ func (m *Manager) espConfig(rec Record) (espgroup.Config, error) {
 
 	cfg := espgroup.Config{
 		Peers:        m.ESP.Peers,
+		Cover:        slices.Clone(m.ESP.Cover),
 		Local:        local,
 		CaptureIface: m.MeshBridge(),
 		CAK:          rec.CAK,
@@ -148,7 +153,9 @@ func (m *Manager) stopESP(ctx context.Context, rec Record) error {
 }
 
 // espStatus maps the daemon's counters onto the group status: secured once
-// at least one peer's SA is installed.
+// at least one peer's SA is installed and every known node is covered by a
+// policy (the cover's, which a running daemon always has installed, or its
+// own).
 func (m *Manager) espStatus(st Status) Status {
 	s := m.ESP.Runner.Stats()
 
@@ -163,8 +170,16 @@ func (m *Manager) espStatus(st Status) Status {
 		if st.Detail == "" {
 			st.Detail = "ESP is not running"
 		}
+	case s.Unprotected > 0:
+		// Not secured while a known node has no policy: its traffic may
+		// still leave in clear. The next peer sync retries the install.
+		st.State = StateStarting
+		st.Detail = joinDetail(st.Detail, strconv.Itoa(s.Unprotected)+" mesh nodes not yet covered by ESP")
 	case s.InboundSenders > 0:
 		st.State = StateSecured
+	case s.Peers == 0 && s.Cover > 0:
+		st.State = StateNoPeers
+		st.Detail = joinDetail(st.Detail, "no group member has sent yet")
 	case s.Peers == 0:
 		st.State = StateNoPeers
 		st.Detail = joinDetail(st.Detail, "no mesh nodes known yet")

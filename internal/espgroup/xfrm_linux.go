@@ -59,12 +59,21 @@ var (
 	ErrExists = errors.New("espgroup: an SA with this destination and SPI exists")
 )
 
-// The policies cover traffic between mesh nodes only, by address, not the
-// whole mesh prefix: AP clients share the mesh's addresses and must stay
-// reachable in plaintext (the web UI, DHCP, their own traffic). Client
-// traffic is therefore not encrypted over the air; routing clients per node
-// is the planned fix. Packets from addresses that are not peers are not
-// required to be ESP.
+// The policies cover traffic between mesh nodes only, not the whole mesh
+// prefix: AP clients share the mesh's addresses and must stay reachable in
+// plaintext (the web UI, DHCP, their own traffic). Client traffic is
+// therefore not encrypted over the air; routing clients per node is the
+// planned fix. Node addresses are covered by block where the address plan
+// sets one apart from the clients' (CoverPolicies, MIND's node block), so a
+// node not yet heard of is covered too; outside such a block, by known
+// peer (PeerPolicies). Packets from addresses in neither are not required
+// to be ESP.
+//
+// Not covered yet: traffic a node sends through its group's gateway to an
+// address outside the mesh (the internet) crosses the radio in plaintext,
+// since its destination is not a node address. Each gateway serves one
+// group, so that hop needs ESP under the group key too (tunnel mode to
+// the gateway); it is owed.
 
 func espTmpl() []netlink.XfrmPolicyTmpl {
 	return []netlink.XfrmPolicyTmpl{{
@@ -103,6 +112,36 @@ func BasePolicies(local netip.Addr, loIndex int) []netlink.XfrmPolicy {
 		Src: hostNet(local), Dst: prefixNet(multicastRange), Dir: netlink.XFRM_DIR_OUT,
 		Priority: ESPPriority, Tmpls: espTmpl(),
 	})
+}
+
+// CoverPolicies returns the policies that require ESP between this node and
+// every address in the covered prefixes, whether or not it is a known peer:
+// unicast both ways, and multicast sent from the prefix. A prefix holds
+// mesh node addresses only, never a client's (Config.Cover). The node's own
+// address is usually inside one, so an inbound bypass for its traffic to
+// itself comes first (outbound, the loopback bypass covers it); a packet
+// that arrives from outside with this node's address as source is a
+// martian and never reaches the policy check.
+func CoverPolicies(local netip.Addr, cover []netip.Prefix) []netlink.XfrmPolicy {
+	if len(cover) == 0 {
+		return nil
+	}
+
+	out := make([]netlink.XfrmPolicy, 0, 1+3*len(cover))
+
+	out = append(out, netlink.XfrmPolicy{
+		Src: hostNet(local), Dst: hostNet(local), Dir: netlink.XFRM_DIR_IN, Priority: BypassPriority,
+	})
+
+	for _, p := range cover {
+		out = append(out,
+			netlink.XfrmPolicy{Src: hostNet(local), Dst: prefixNet(p), Dir: netlink.XFRM_DIR_OUT, Priority: ESPPriority, Tmpls: espTmpl()},
+			netlink.XfrmPolicy{Src: prefixNet(p), Dst: hostNet(local), Dir: netlink.XFRM_DIR_IN, Priority: ESPPriority, Tmpls: espTmpl()},
+			netlink.XfrmPolicy{Src: prefixNet(p), Dst: prefixNet(multicastRange), Dir: netlink.XFRM_DIR_IN, Priority: ESPPriority, Tmpls: espTmpl()},
+		)
+	}
+
+	return out
 }
 
 // PeerPolicies returns the policies that require ESP between this node and

@@ -691,3 +691,205 @@ func TestLearnNeighbour(t *testing.T) {
 	assert.Equal(t, mac, got[0].HardwareAddr)
 	assert.Equal(t, netlink.NUD_REACHABLE, got[0].State)
 }
+
+// TestXfrm_coverDropsPlaintextFromNodeBlock: with only the cover's
+// policies (no peers), plaintext from any address in the node block is
+// dropped, plaintext from a client address outside it is delivered, and
+// the node still reaches itself on its own block address.
+func TestXfrm_coverDropsPlaintextFromNodeBlock(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	b := netip.MustParseAddr("10.41.0.2")
+	cover := []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")}
+
+	setNetns(t, nsB)
+	kB := newKernel(t)
+	upWithAddr(t, "veth1", "10.41.0.2/16")
+	require.NoError(t, kB.InstallPolicies(append(espgroup.BasePolicies(b, loIndex(t)), espgroup.CoverPolicies(b, cover)...)))
+
+	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rx.Close() }) // test teardown
+
+	received := func() (string, bool) {
+		require.NoError(t, rx.SetReadDeadline(time.Now().Add(500*time.Millisecond)))
+
+		buf := make([]byte, 16)
+
+		n, _, readErr := rx.ReadFromUDPAddrPort(buf)
+		if readErr != nil {
+			return "", false
+		}
+
+		return string(buf[:n]), true
+	}
+
+	// The node's own traffic to itself, inside its block.
+	self, err := net.DialUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 0)),
+		net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = self.Close() }) // test teardown
+	_, err = self.Write([]byte("self"))
+	require.NoError(t, err)
+
+	got, ok := received()
+	require.True(t, ok, "traffic to itself was dropped")
+	assert.Equal(t, "self", got)
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.3.7/16")  // a node slot nobody listed as a peer
+	upWithAddr(t, "veth0", "10.41.16.5/16") // a client in the first DHCP window
+
+	send := func(src netip.Addr, msg string) {
+		c, dialErr := net.DialUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(src, 0)),
+			net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+		require.NoError(t, dialErr)
+		t.Cleanup(func() { _ = c.Close() }) // test teardown
+
+		for range 3 {
+			_, writeErr := c.Write([]byte(msg))
+			require.NoError(t, writeErr)
+		}
+	}
+
+	send(netip.MustParseAddr("10.41.3.7"), "node")
+
+	_, ok = received()
+	assert.False(t, ok, "plaintext from an unlisted node in the block was delivered")
+
+	send(netip.MustParseAddr("10.41.16.5"), "client")
+
+	got, ok = received()
+	require.True(t, ok, "plaintext from a client outside the block was dropped")
+	assert.Equal(t, "client", got)
+}
+
+// TestDaemon_coverWithoutPeers runs two daemons that know no peers at all
+// (an empty mesh_nodes, as MIND leaves it for nodes nobody pulled): the
+// cover alone raises the ACQUIRE, keys the SA and carries the traffic.
+func TestDaemon_coverWithoutPeers(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	a, b := nodeA(), netip.MustParseAddr("10.41.3.7")
+
+	cak := make([]byte, espgroup.CAKLen)
+	for i := range cak {
+		cak[i] = byte(i)
+	}
+
+	cfg := func(local netip.Addr, iface string) espgroup.Config {
+		return espgroup.Config{
+			Peers:        func(context.Context) ([]netip.Addr, error) { return nil, nil },
+			Cover:        []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")},
+			Log:          zerolog.Nop(),
+			CAK:          cak,
+			Local:        local,
+			CaptureIface: iface,
+			Group:        testGID(),
+		}
+	}
+
+	var da, db espgroup.Daemon
+
+	setNetns(t, nsB)
+	upWithAddr(t, "veth1", "10.41.3.7/16")
+	require.NoError(t, db.Start(t.Context(), cfg(b, "veth1")))
+	t.Cleanup(func() { _ = db.Stop() }) // test teardown
+
+	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rx.Close() }) // test teardown
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.0.1/16")
+	require.NoError(t, da.Start(t.Context(), cfg(a, "veth0")))
+	t.Cleanup(func() { _ = da.Stop() }) // test teardown
+
+	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Close() }) // test teardown
+
+	delivered := func() bool {
+		_, _ = tx.Write([]byte("hello")) // held or dropped until the SA exists
+
+		_ = rx.SetReadDeadline(time.Now().Add(100 * time.Millisecond)) // poll
+		buf := make([]byte, 16)
+		n, readErr := rx.Read(buf)
+
+		return readErr == nil && string(buf[:n]) == "hello"
+	}
+
+	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "flow with no peers listed")
+
+	sa, sb := da.Stats(), db.Stats()
+	assert.Equal(t, 0, sa.Peers, "no peer list involved")
+	assert.Equal(t, 1, sa.Cover)
+	assert.Equal(t, 1, sa.Outbound)
+	assert.Equal(t, 1, sb.InboundSenders)
+
+	setNetns(t, nsB)
+	require.NoError(t, db.Stop())
+
+	got, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Empty(t, got, "stop removes the cover's policies too")
+}
+
+// TestDaemon_peersInsideCoverSkipped: a listed peer inside the cover gets
+// no policies of its own (the cover's apply); one outside it does.
+func TestDaemon_peersInsideCoverSkipped(t *testing.T) {
+	inNewNetns(t)
+
+	inside, outside := netip.MustParseAddr("10.41.3.7"), netip.MustParseAddr("10.41.200.9")
+
+	var d espgroup.Daemon
+
+	require.NoError(t, d.Start(t.Context(), espgroup.Config{
+		Peers: func(context.Context) ([]netip.Addr, error) { return []netip.Addr{inside, outside}, nil },
+		Cover: []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")},
+		Log:   zerolog.Nop(),
+		CAK:   make([]byte, espgroup.CAKLen),
+		Local: nodeA(),
+		Group: testGID(),
+	}))
+	t.Cleanup(func() { _ = d.Stop() }) // test teardown
+
+	st := d.Stats()
+	assert.Equal(t, 1, st.Peers, "only the peer outside the cover")
+	assert.Equal(t, 0, st.Unprotected)
+
+	pols, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+
+	var hosts []string
+
+	for _, p := range pols {
+		if p.Dir == netlink.XFRM_DIR_OUT && p.Dst != nil {
+			if ones, _ := p.Dst.Mask.Size(); ones == 32 {
+				hosts = append(hosts, p.Dst.IP.String())
+			}
+		}
+	}
+
+	assert.Equal(t, []string{outside.String()}, hosts, "outbound per-peer policies")
+}
