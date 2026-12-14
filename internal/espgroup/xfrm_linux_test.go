@@ -240,3 +240,40 @@ func TestCoverPolicies(t *testing.T) {
 		"dir in 10.41.0.0/20 239.0.0.0/8",
 	}, got)
 }
+
+func TestParseInboundSeq(t *testing.T) {
+	esn := &nl.XfrmReplayStateEsn{BmpLen: 1, OSeq: 9, Seq: 7, SeqHi: 2, ReplayWindow: 32}
+
+	payload := func(src netip.Addr, proto uint8, reqid uint32, esn *nl.XfrmReplayStateEsn) []byte {
+		info := nl.XfrmUsersaInfo{Family: nl.FAMILY_V4, Reqid: reqid}
+		info.Id.Proto = proto
+		info.Id.Spi = nl.Swap32(0xdeadbeef)
+		info.Id.Daddr.FromIP(nodeA().AsSlice())
+		info.Saddr.FromIP(src.AsSlice())
+		b := append([]byte(nil), info.Serialize()...)
+
+		if esn != nil {
+			b = append(b, nl.NewRtAttr(nl.XFRMA_REPLAY_ESN_VAL, esn.Serialize()).Serialize()...)
+		}
+
+		return b
+	}
+
+	id, seq, ok := espgroup.ParseInboundSeq(payload(nodeB(), unix.IPPROTO_ESP, espgroup.ReqID, esn), nodeA())
+	require.True(t, ok)
+	assert.Equal(t, espgroup.SAID{Src: nodeB(), Dst: nodeA(), SPI: 0xdeadbeef}, id)
+	assert.Equal(t, uint64(2<<32|7), seq, "the received sequence, not the output one")
+
+	for name, m := range map[string][]byte{
+		"own outbound SA": payload(nodeA(), unix.IPPROTO_ESP, espgroup.ReqID, esn),
+		"other reqid":     payload(nodeB(), unix.IPPROTO_ESP, espgroup.ReqID+1, esn),
+		"not ESP":         payload(nodeB(), unix.IPPROTO_AH, espgroup.ReqID, esn),
+		"no ESN":          payload(nodeB(), unix.IPPROTO_ESP, espgroup.ReqID, nil),
+		"short":           make([]byte, 10),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, ok := espgroup.ParseInboundSeq(m, nodeA())
+			assert.False(t, ok)
+		})
+	}
+}

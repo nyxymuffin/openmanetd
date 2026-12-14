@@ -893,3 +893,111 @@ func TestDaemon_peersInsideCoverSkipped(t *testing.T) {
 
 	assert.Equal(t, []string{outside.String()}, hosts, "outbound per-peer policies")
 }
+
+// TestDaemon_idleSAsExpire: SAs that carry nothing are removed on both
+// sides, one that carries traffic is kept, and the flow comes back on the
+// next packet: by a fresh outbound SA after the sender's expiry, and by a
+// key request after the receiver's.
+func TestDaemon_idleSAsExpire(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	a, b := nodeA(), netip.MustParseAddr("10.41.0.2")
+	cak := make([]byte, espgroup.CAKLen)
+
+	cfg := func(local, iface string) espgroup.Config {
+		return espgroup.Config{
+			Peers:        func(context.Context) ([]netip.Addr, error) { return nil, nil },
+			Log:          zerolog.Nop(),
+			CAK:          cak,
+			Local:        netip.MustParseAddr(local),
+			CaptureIface: iface,
+			Group:        testGID(),
+			Cover:        []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")},
+		}
+	}
+
+	var da, db espgroup.Daemon
+
+	setNetns(t, nsB)
+	upWithAddr(t, "veth1", "10.41.0.2/16")
+	require.NoError(t, db.Start(t.Context(), cfg(b.String(), "veth1")))
+	t.Cleanup(func() { _ = db.Stop() }) // test teardown
+
+	rx, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rx.Close() }) // test teardown
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.0.1/16")
+	require.NoError(t, da.Start(t.Context(), cfg(a.String(), "veth0")))
+	t.Cleanup(func() { _ = da.Stop() }) // test teardown
+
+	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Close() }) // test teardown
+
+	delivered := func() bool {
+		_, _ = tx.Write([]byte("hello")) // held or dropped until the SA exists
+
+		_ = rx.SetReadDeadline(time.Now().Add(100 * time.Millisecond)) // poll
+		buf := make([]byte, 16)
+		n, readErr := rx.Read(buf)
+
+		return readErr == nil && string(buf[:n]) == "hello"
+	}
+
+	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "first flow")
+
+	t0 := time.Now()
+
+	// Both sides take a first reading, then traffic flows: nothing is idle.
+	da.ExpireIdleAt(t0)
+	db.ExpireIdleAt(t0)
+	require.True(t, delivered(), "traffic between the readings")
+	da.ExpireIdleAt(t0.Add(espgroup.TxIdle))
+	db.ExpireIdleAt(t0.Add(espgroup.RxIdle))
+	assert.Equal(t, 1, da.Stats().Outbound, "an outbound SA that carried traffic was expired")
+	assert.Equal(t, 1, db.Stats().Inbound, "an inbound SA that received traffic was expired (inbound seq not read?)")
+
+	// Idle on the sender: its SA goes, the next packet makes a new one.
+	announced := da.Stats().Announced
+	t1 := t0.Add(espgroup.TxIdle)
+	da.ExpireIdleAt(t1.Add(espgroup.TxIdle))
+	assert.Equal(t, 0, da.Stats().Outbound, "idle outbound SA kept")
+	assert.Equal(t, uint64(1), da.Stats().Expired)
+
+	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "after the sender's expiry")
+	assert.Greater(t, da.Stats().Announced, announced, "a fresh SA was announced")
+
+	// Idle on the receiver: its inbound SA goes; the sender still holds
+	// its SA, so the receiver asks for it on the next packet.
+	setNetns(t, nsB)
+
+	t2 := t1.Add(espgroup.RxIdle)
+	db.ExpireIdleAt(t2)
+	db.ExpireIdleAt(t2.Add(espgroup.RxIdle))
+	assert.Equal(t, 0, db.Stats().Inbound, "idle inbound SA kept")
+
+	sas, err := netlink.XfrmStateList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+
+	for _, s := range sas {
+		assert.NotEqual(t, a.String(), s.Src.String(), "the expired inbound SA is still in the kernel")
+	}
+
+	asked := db.Stats().RequestsSent
+
+	setNetns(t, nsA)
+	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "after the receiver's expiry")
+	assert.Greater(t, db.Stats().RequestsSent, asked, "the receiver asked for the SA")
+}

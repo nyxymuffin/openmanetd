@@ -36,7 +36,9 @@ const (
 	// Offsets in a netlink XFRM_MSG_NEWSA payload (struct xfrm_usersa_info
 	// then attributes) and in struct xfrm_replay_state_esn.
 	esnOSeqOff   = 4
+	esnSeqOff    = 8
 	esnOSeqHiOff = 12
+	esnSeqHiOff  = 16
 	esnMinLen    = 24
 	// struct xfrm_user_acquire: xfrm_id (24), saddr (16), then the
 	// selector: daddr (+0), saddr (+16), four 16-bit ports, family (+40).
@@ -537,6 +539,76 @@ func ParseOutboundSeq(m []byte, src netip.Addr) (spi uint32, seq uint64, ok bool
 	}
 
 	return 0, 0, false
+}
+
+// SAID names one SA: its addresses and SPI.
+type SAID struct {
+	Src netip.Addr
+	Dst netip.Addr
+	SPI uint32
+}
+
+// InboundSeqs returns the highest received ESN sequence number of every
+// IPv4 ESP SA of this package that is not from local: the inbound SAs.
+func (k *Kernel) InboundSeqs(local netip.Addr) (map[SAID]uint64, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	req := k.request(nl.XFRM_MSG_GETSA, unix.NLM_F_DUMP)
+	req.AddData(&nl.XfrmUsersaId{Family: nl.FAMILY_V4, Proto: unix.IPPROTO_ESP})
+
+	msgs, err := req.Execute(unix.NETLINK_XFRM, nl.XFRM_MSG_NEWSA)
+	if err != nil {
+		return nil, fmt.Errorf("espgroup: list SAs: %w", err)
+	}
+
+	out := make(map[SAID]uint64, len(msgs))
+
+	for _, m := range msgs {
+		if id, seq, ok := ParseInboundSeq(m, local); ok {
+			out[id] = seq
+		}
+	}
+
+	return out, nil
+}
+
+// ParseInboundSeq reads the SA and its highest received ESN sequence
+// number from one XFRM_MSG_NEWSA payload, if it is an IPv4 ESP SA of this
+// package (ReqID) with ESN whose source is not local.
+func ParseInboundSeq(m []byte, local netip.Addr) (id SAID, seq uint64, ok bool) {
+	if len(m) < nl.SizeofXfrmUsersaInfo {
+		return SAID{}, 0, false
+	}
+
+	info := nl.DeserializeXfrmUsersaInfo(m)
+	if info.Family != nl.FAMILY_V4 || info.Id.Proto != unix.IPPROTO_ESP || info.Reqid != ReqID {
+		return SAID{}, 0, false
+	}
+
+	src := netip.AddrFrom4([4]byte(info.Saddr[:4]))
+	if src == local {
+		return SAID{}, 0, false
+	}
+
+	attrs, err := nl.ParseRouteAttr(m[nl.SizeofXfrmUsersaInfo:])
+	if err != nil {
+		return SAID{}, 0, false
+	}
+
+	for _, a := range attrs {
+		if a.Attr.Type != nl.XFRMA_REPLAY_ESN_VAL || len(a.Value) < esnMinLen {
+			continue
+		}
+
+		lo := nl.NativeEndian().Uint32(a.Value[esnSeqOff:])
+		hi := nl.NativeEndian().Uint32(a.Value[esnSeqHiOff:])
+		id = SAID{Src: src, Dst: netip.AddrFrom4([4]byte(info.Id.Daddr[:4])), SPI: nl.Swap32(info.Id.Spi)}
+
+		return id, uint64(hi)<<32 | uint64(lo), true
+	}
+
+	return SAID{}, 0, false
 }
 
 // SetLarvalDrop sets net.core.xfrm_larval_drop under procSys (normally

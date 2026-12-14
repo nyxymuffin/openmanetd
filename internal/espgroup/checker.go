@@ -181,6 +181,26 @@ func (c *Checker) Forget(src, dst netip.Addr) (uint32, bool) {
 	return known.spi, have
 }
 
+// ForgetSPI is Forget for an SA removed for idleness: it drops the record
+// only while it still names spi, so an SA the same sender announced since
+// stays recorded. It reports whether it dropped one.
+func (c *Checker) ForgetSPI(src, dst netip.Addr, spi uint32) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	f := flow{src: src, dst: dst}
+
+	known, have := c.rx[f]
+	if !have || known.spi != spi {
+		return false
+	}
+
+	delete(c.owner, spiKey{dst: dst, spi: spi})
+	delete(c.rx, f)
+
+	return true
+}
+
 // Inbound returns the SPI of the inbound SA recorded for (src, dst).
 func (c *Checker) Inbound(src, dst netip.Addr) (uint32, bool) {
 	c.mu.Lock()

@@ -54,6 +54,28 @@ const (
 	// maxIgnore bounds the ignored-SPI table; past it, unknown SPIs are
 	// neither asked about nor filtered.
 	maxIgnore = 1024
+	// txIdle is how long an outbound SA may send nothing before it is
+	// removed; the next packet to its destination makes a fresh one (one
+	// ACQUIRE and announce, as at first contact). Without it every node a
+	// host ever sent to would hold a table slot until the group stops.
+	txIdle = 10 * time.Minute
+	// rxIdle is how long an inbound SA may receive nothing before it is
+	// removed. It is longer than txIdle plus refreshMax, so a sender's own
+	// expiry and its last refresh come first; a sender that still uses the
+	// SA gets it back through a key request.
+	rxIdle = 15 * time.Minute
+	// idleSweep is how often SA activity is read from the kernel.
+	idleSweep = 30 * time.Second
+	// evictMinIdle is the least idle time of an SA evicted to make room
+	// when a table is full; with none that idle, the new SA is refused
+	// (fail-closed: traffic to it is dropped, never sent in clear).
+	//
+	// It must exceed twice FreshnessWindow plus idleSweep, and rxIdle with
+	// it. A removed inbound SA can be reinstalled only by an announce that
+	// is still fresh, and an SA idle this long has carried no packet since
+	// any announce that fresh, so the reinstalled SA's replay window
+	// starts above every packet an attacker could have captured on it.
+	evictMinIdle = 2 * time.Minute
 	// MaxPeers bounds the policy table.
 	MaxPeers = 1024
 	// maxTx bounds outbound SAs (peers plus multicast groups).
@@ -141,6 +163,10 @@ type Stats struct {
 	RequestsServed uint64
 	// Rekeys counts Rekey calls that changed the key.
 	Rekeys uint64
+	// Expired counts SAs removed for idleness, both directions.
+	Expired uint64
+	// Evicted counts idle SAs removed to make room in a full table.
+	Evicted uint64
 	// Overlapping is true while the previous key from a Rekey is kept.
 	Overlapping bool
 	Running     bool
@@ -231,6 +257,7 @@ type txSA struct {
 	installAt time.Time
 	nextRefr  time.Time
 	answered  time.Time // last answer to a key request, for a multicast SA
+	idle      idleMark  // traffic seen by the idle sweep
 	key       []byte
 	burst     []time.Duration
 	seq       uint64
@@ -274,6 +301,25 @@ type ask struct {
 	try int
 }
 
+// idleMark is an SA's sequence number when last read and when it last
+// moved. A different SPI under the same mark means a new SA: it starts
+// active.
+type idleMark struct {
+	active time.Time
+	seq    uint64
+	spi    uint32
+}
+
+// touch records seq for the SA spi at now and reports how long the SA has
+// been idle.
+func (m *idleMark) touch(spi uint32, seq uint64, now time.Time) time.Duration {
+	if m.active.IsZero() || m.spi != spi || m.seq != seq {
+		*m = idleMark{active: now, seq: seq, spi: spi}
+	}
+
+	return now.Sub(m.active)
+}
+
 type run struct { //nolint:govet // fieldalignment: mu must sit directly above the fields it guards (.claude/rules/concurrency.md); 8 bytes in the same size class
 	start    time.Time
 	log      zerolog.Logger
@@ -307,6 +353,7 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	peers       map[netip.Addr]struct{}
 	unprotected int // listed peers whose policies the last sync could not install
 	inbound     map[flow]uint32
+	rxIdle      map[flow]idleMark // activity of the inbound SAs, by flow
 	asks        map[spiKey]ask
 	ignore      map[uint32]time.Time
 	silent      map[netip.Addr]time.Time // senders that answered no key request, until
@@ -358,6 +405,7 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 		tx:       make(map[netip.Addr]*txSA),
 		peers:    make(map[netip.Addr]struct{}),
 		inbound:  make(map[flow]uint32),
+		rxIdle:   make(map[flow]idleMark),
 		asks:     make(map[spiKey]ask),
 		ignore:   make(map[uint32]time.Time),
 		silent:   make(map[netip.Addr]time.Time),
@@ -862,6 +910,7 @@ func (r *run) dropPeer(p netip.Addr) {
 	for i, f := range gone {
 		spis[i] = r.inbound[f]
 		delete(r.inbound, f)
+		delete(r.rxIdle, f)
 	}
 	r.mu.Unlock()
 
@@ -933,11 +982,24 @@ func (r *run) onAcquire(f Flow) {
 
 	r.mu.Lock()
 	_, have := r.tx[f.Dst]
-	full := len(r.tx) >= maxTx
+
+	var (
+		victim  txGone
+		evicted bool
+	)
+
+	full := !have && len(r.tx) >= maxTx
+	if full {
+		victim, evicted = r.evictTxLocked(time.Now())
+	}
 	r.mu.Unlock()
 
-	if have || full {
-		return
+	if have || (full && !evicted) {
+		return // a full table of busy SAs: the packet is dropped, not sent in clear
+	}
+
+	if evicted {
+		r.removeIdle([]txGone{victim}, nil)
 	}
 
 	spi, err := NewSPI(rand.Reader)
@@ -1040,6 +1102,7 @@ func (r *run) tickLoop(ctx context.Context) {
 	defer t.Stop()
 
 	lastPeers := time.Now()
+	lastIdle := lastPeers
 
 	for {
 		select {
@@ -1055,6 +1118,12 @@ func (r *run) tickLoop(ctx context.Context) {
 				r.syncPeers(ctx)
 
 				lastPeers = now
+			}
+
+			if now.Sub(lastIdle) >= idleSweep {
+				r.expireIdle(now)
+
+				lastIdle = now
 			}
 
 			r.refilter(now)
@@ -1198,6 +1267,191 @@ func (r *run) refreshDue(now time.Time) {
 	}
 }
 
+// ---- idle SAs ----
+
+// txGone and rxGone are SAs taken out of the tables, still to be removed
+// from the kernel.
+type (
+	txGone struct {
+		dst netip.Addr
+		spi uint32
+	}
+	rxGone struct {
+		f   flow
+		spi uint32
+	}
+)
+
+// expireIdle reads every SA's sequence number from the kernel and removes
+// the outbound SAs idle past txIdle and the inbound ones idle past rxIdle.
+func (r *run) expireIdle(now time.Time) {
+	out, err := r.kernel.OutboundSeqs(r.local)
+	if err != nil {
+		r.fail("read sequence numbers", err)
+
+		return
+	}
+
+	in, err := r.kernel.InboundSeqs(r.local)
+	if err != nil {
+		r.fail("read inbound sequence numbers", err)
+
+		return
+	}
+
+	tx, rx := r.markIdle(now, out, in)
+	r.removeIdle(tx, rx)
+}
+
+// markIdle updates the idle marks from the kernel's sequence numbers (out:
+// outbound by SPI, in: inbound by SA) and takes the SAs idle past their
+// limit out of the tables. An SA the kernel did not list is left alone:
+// refreshDue forgets a vanished outbound SA, and a vanished inbound one is
+// asked for again on its next packet.
+func (r *run) markIdle(now time.Time, out map[uint32]uint64, in map[SAID]uint64) ([]txGone, []rxGone) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var (
+		tx []txGone
+		rx []rxGone
+	)
+
+	for dst, t := range r.tx {
+		seq, ok := out[t.spi]
+		if !t.installed || t.busy || !ok {
+			continue
+		}
+
+		if t.idle.touch(t.spi, seq, now) >= txIdle {
+			tx = append(tx, txGone{dst: dst, spi: t.spi})
+		}
+	}
+
+	for _, g := range tx {
+		delete(r.tx, g.dst)
+	}
+
+	for f, spi := range r.inbound {
+		seq, ok := in[SAID{Src: f.src, Dst: f.dst, SPI: spi}]
+		if !ok {
+			continue
+		}
+
+		m := r.rxIdle[f]
+		idle := m.touch(spi, seq, now)
+		r.rxIdle[f] = m
+
+		if idle >= rxIdle {
+			rx = append(rx, rxGone{f: f, spi: spi})
+		}
+	}
+
+	for _, g := range rx {
+		delete(r.inbound, g.f)
+		delete(r.rxIdle, g.f)
+	}
+
+	for f := range r.rxIdle {
+		if _, ok := r.inbound[f]; !ok {
+			delete(r.rxIdle, f) // its SA went another way (peer dropped, replaced)
+		}
+	}
+
+	if len(rx) > 0 {
+		r.filterDirt = true
+	}
+
+	r.counters.Expired += uint64(len(tx) + len(rx))
+
+	return tx, rx
+}
+
+// evictTxLocked takes the outbound SA that has been idle longest out of
+// the table, if it has been idle for at least evictMinIdle, to make room
+// for a new one. Idleness is as of the last sweep; an SA never swept
+// counts from when it was made. r.mu must be held.
+func (r *run) evictTxLocked(now time.Time) (txGone, bool) {
+	var (
+		victim txGone
+		oldest time.Time
+	)
+
+	for dst, t := range r.tx {
+		if !t.installed || t.busy {
+			continue
+		}
+
+		since := t.idle.active
+		if since.IsZero() {
+			since = t.made
+		}
+
+		if now.Sub(since) >= evictMinIdle && (oldest.IsZero() || since.Before(oldest)) {
+			victim, oldest = txGone{dst: dst, spi: t.spi}, since
+		}
+	}
+
+	if oldest.IsZero() {
+		return txGone{}, false
+	}
+
+	delete(r.tx, victim.dst)
+	r.counters.Evicted++
+
+	return victim, true
+}
+
+// evictRxLocked takes the inbound SA that has been idle longest, as of the
+// last sweep, out of the table, if it has been idle for at least
+// evictMinIdle. An SA not yet swept is not evicted. r.mu must be held.
+func (r *run) evictRxLocked(now time.Time) (rxGone, bool) {
+	var (
+		victim rxGone
+		oldest time.Time
+	)
+
+	for f, spi := range r.inbound {
+		m, ok := r.rxIdle[f]
+		if !ok || m.spi != spi {
+			continue
+		}
+
+		if now.Sub(m.active) >= evictMinIdle && (oldest.IsZero() || m.active.Before(oldest)) {
+			victim, oldest = rxGone{f: f, spi: spi}, m.active
+		}
+	}
+
+	if oldest.IsZero() {
+		return rxGone{}, false
+	}
+
+	delete(r.inbound, victim.f)
+	delete(r.rxIdle, victim.f)
+	r.filterDirt = true
+	r.counters.Evicted++
+
+	return victim, true
+}
+
+// removeIdle removes SAs taken out of the tables from the kernel, and the
+// inbound ones from the checker too.
+func (r *run) removeIdle(tx []txGone, rx []rxGone) {
+	for _, g := range tx {
+		if err := ignoreNotFound(r.kernel.DeleteSA(r.local, g.dst, g.spi)); err != nil {
+			r.fail("remove idle outbound SA", err)
+		}
+	}
+
+	for _, g := range rx {
+		r.checker.ForgetSPI(g.f.src, g.f.dst, g.spi)
+
+		if err := ignoreNotFound(r.kernel.DeleteSA(g.f.src, g.f.dst, g.spi)); err != nil {
+			r.fail("remove idle inbound SA", err)
+		}
+	}
+}
+
 // refreshAfter is the wait before an SA's next refresh once it has been
 // refreshed n times: refreshEvery, doubling up to refreshMax.
 func refreshAfter(n int) time.Duration {
@@ -1285,7 +1539,23 @@ func (r *run) decode(frame []byte) (Message, *keyGen, error) {
 }
 
 func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
-	acc, err := r.checker.Announce(m, from, time.Now())
+	now := time.Now()
+
+	acc, err := r.checker.Announce(m, from, now)
+	if errors.Is(err, ErrTableFull) {
+		// Make room by evicting the longest-idle inbound SA, then try once
+		// more; with none idle enough the announce is refused (its traffic
+		// is dropped, never accepted in clear).
+		r.mu.Lock()
+		victim, evicted := r.evictRxLocked(now)
+		r.mu.Unlock()
+
+		if evicted {
+			r.removeIdle(nil, []rxGone{victim})
+			acc, err = r.checker.Announce(m, from, now)
+		}
+	}
+
 	if err != nil {
 		r.reject(err.Error())
 
@@ -1324,6 +1594,7 @@ func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 
 		r.mu.Lock()
 		delete(r.inbound, flow{src: m.Src, dst: m.Dst})
+		delete(r.rxIdle, flow{src: m.Src, dst: m.Dst})
 		r.mu.Unlock()
 
 		r.fail("install inbound SA", err)
