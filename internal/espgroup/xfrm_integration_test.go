@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -1000,4 +1001,299 @@ func TestDaemon_idleSAsExpire(t *testing.T) {
 	setNetns(t, nsA)
 	require.Eventually(t, delivered, 5*time.Second, 50*time.Millisecond, "after the receiver's expiry")
 	assert.Greater(t, db.Stats().RequestsSent, asked, "the receiver asked for the SA")
+}
+
+// guardPolicyCount counts the boot guard's block policies in the current
+// network namespace.
+func guardPolicyCount(t *testing.T) int {
+	t.Helper()
+
+	ps, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+
+	n := 0
+
+	for _, p := range ps {
+		if p.Priority == espgroup.GuardPriority && p.Action == netlink.XFRM_POLICY_BLOCK {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestGuard_blocksMeshIPUntilDaemon: with the boot guard alone, plaintext
+// to and from mesh nodes is dropped both ways while the node's traffic to
+// itself, to clients and on the announce port passes; once both daemons
+// run, traffic flows under ESP and the guard is gone.
+func TestGuard_blocksMeshIPUntilDaemon(t *testing.T) {
+	runtime.LockOSThread()
+
+	nsA, nsB := newNetnsFD(t), newNetnsFD(t)
+	setNetns(t, nsA)
+
+	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: "veth0"}, PeerName: "veth1"}
+	require.NoError(t, netlink.LinkAdd(veth))
+
+	peer, err := netlink.LinkByName("veth1")
+	require.NoError(t, err)
+	require.NoError(t, netlink.LinkSetNsFd(peer, nsB))
+
+	a, b := nodeA(), netip.MustParseAddr("10.41.0.2")
+	client := netip.MustParseAddr("10.41.16.5")
+	block := netip.MustParsePrefix("10.41.0.0/20")
+
+	setNetns(t, nsB)
+	upWithAddr(t, "veth1", "10.41.0.2/16")
+	upWithAddr(t, "veth1", "10.41.16.5/16")
+
+	listen := func(addr netip.Addr, port uint16) *net.UDPConn {
+		c, listenErr := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, port)))
+		require.NoError(t, listenErr)
+		t.Cleanup(func() { _ = c.Close() }) // test teardown
+
+		return c
+	}
+
+	// received reports whether c got anything, then drains it, so the next
+	// check sees only what is sent after this one.
+	received := func(c *net.UDPConn) bool {
+		require.NoError(t, c.SetReadDeadline(time.Now().Add(300*time.Millisecond)))
+
+		_, readErr := c.Read(make([]byte, 16))
+
+		for drainErr := readErr; drainErr == nil; {
+			require.NoError(t, c.SetReadDeadline(time.Now().Add(20*time.Millisecond)))
+			_, drainErr = c.Read(make([]byte, 16))
+		}
+
+		return readErr == nil
+	}
+
+	send := func(src, dst netip.Addr, port uint16) {
+		c, dialErr := net.DialUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(src, 0)),
+			net.UDPAddrFromAddrPort(netip.AddrPortFrom(dst, port)))
+		if dialErr != nil {
+			// An outbound block policy refuses the connect itself (EPERM).
+			require.ErrorIs(t, dialErr, unix.EPERM)
+
+			return
+		}
+
+		t.Cleanup(func() { _ = c.Close() }) // test teardown
+
+		for range 3 {
+			_, _ = c.Write([]byte("x")) // a block policy fails the send: that is the point
+		}
+	}
+
+	atB, atClient := listen(b, 9999), listen(client, 9999)
+
+	setNetns(t, nsA)
+	upWithAddr(t, "veth0", "10.41.0.1/16")
+	require.NoError(t, espgroup.InstallGuard(espgroup.Guard{
+		Mesh: netip.MustParsePrefix("10.41.0.0/16"), Block: block, Local: a,
+	}))
+	assert.Equal(t, 3, guardPolicyCount(t))
+
+	atA, atAnnounce := listen(a, 9999), listen(a, espgroup.Port)
+
+	send(a, a, 9999)
+	assert.True(t, received(atA), "the node's traffic to itself was dropped")
+
+	send(a, b, 9999)
+	assert.False(t, received(atB), "plaintext to a mesh node left the guarded node")
+
+	send(a, client, 9999)
+	assert.True(t, received(atClient), "traffic to a client was dropped")
+
+	setNetns(t, nsB)
+	send(b, a, 9999)
+	assert.False(t, received(atA), "plaintext from a mesh node was accepted")
+
+	send(b, a, espgroup.Port)
+	assert.True(t, received(atAnnounce), "the announce port was blocked")
+
+	require.NoError(t, atAnnounce.Close()) // the daemon takes the port
+
+	// Both daemons start; the guard on A hands over to A's policies.
+	cak := make([]byte, espgroup.CAKLen)
+	cfg := func(local netip.Addr, iface string) espgroup.Config {
+		return espgroup.Config{
+			Peers:        func(context.Context) ([]netip.Addr, error) { return nil, nil },
+			Log:          zerolog.Nop(),
+			CAK:          cak,
+			Local:        local,
+			CaptureIface: iface,
+			Group:        testGID(),
+			Cover:        []netip.Prefix{block},
+		}
+	}
+
+	var da, db espgroup.Daemon
+
+	require.NoError(t, db.Start(t.Context(), cfg(b, "veth1")))
+	t.Cleanup(func() { _ = db.Stop() }) // test teardown
+
+	setNetns(t, nsA)
+	require.NoError(t, da.Start(t.Context(), cfg(a, "veth0")))
+	t.Cleanup(func() { _ = da.Stop() }) // test teardown
+
+	assert.Zero(t, guardPolicyCount(t), "the guard outlived the daemon's start")
+
+	tx, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Close() }) // test teardown
+
+	require.Eventually(t, func() bool {
+		_, _ = tx.Write([]byte("x")) // held until the SA exists
+
+		return received(atB)
+	}, 5*time.Second, 50*time.Millisecond, "traffic under ESP after the start")
+}
+
+// TestGuard_failedStartKeepsItAndStopClears: a start that fails leaves the
+// node closed, guard and all; Stop, which turns the group off, clears it.
+func TestGuard_failedStartKeepsItAndStopClears(t *testing.T) {
+	runtime.LockOSThread()
+
+	setNetns(t, newNetnsFD(t))
+	require.NoError(t, netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "mesh0"}}))
+	upWithAddr(t, "mesh0", "10.41.0.1/16")
+
+	require.NoError(t, espgroup.InstallGuard(espgroup.Guard{
+		Mesh: netip.MustParsePrefix("10.41.0.0/16"), Block: netip.MustParsePrefix("10.41.0.0/20"),
+	}))
+
+	// The announce port is taken, so the start fails after its policies
+	// are in.
+	taken, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(nodeA(), espgroup.Port)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = taken.Close() }) // test teardown
+
+	var d espgroup.Daemon
+
+	err = d.Start(t.Context(), espgroup.Config{
+		Peers:        func(context.Context) ([]netip.Addr, error) { return nil, nil },
+		Log:          zerolog.Nop(),
+		CAK:          make([]byte, espgroup.CAKLen),
+		Local:        nodeA(),
+		CaptureIface: "mesh0",
+		Group:        testGID(),
+		Cover:        []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")},
+	})
+	require.Error(t, err)
+
+	assert.Equal(t, 3, guardPolicyCount(t), "a failed start removed the guard")
+
+	ps, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+
+	esp := 0
+
+	for _, p := range ps {
+		if p.Priority == espgroup.ESPPriority {
+			esp++
+		}
+	}
+
+	assert.Positive(t, esp, "a failed start removed its own ESP policies")
+
+	require.NoError(t, d.Stop())
+
+	ps, err = netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Empty(t, ps, "Stop with no run left policies")
+}
+
+// TestGuard_removedOnceAPeerSyncSucceeds: when the first peer list read
+// fails the start cannot prune, so the guard is removed by the tick loop
+// after the first good sync.
+func TestGuard_removedOnceAPeerSyncSucceeds(t *testing.T) {
+	runtime.LockOSThread()
+
+	setNetns(t, newNetnsFD(t))
+	require.NoError(t, netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "mesh0"}}))
+	upWithAddr(t, "mesh0", "10.41.0.1/16")
+
+	block := netip.MustParsePrefix("10.41.0.0/20")
+	require.NoError(t, espgroup.InstallGuard(espgroup.Guard{Mesh: netip.MustParsePrefix("10.41.0.0/16"), Block: block}))
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+
+	var d espgroup.Daemon
+
+	require.NoError(t, d.Start(t.Context(), espgroup.Config{
+		Peers: func(context.Context) ([]netip.Addr, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			calls++
+			if calls == 1 {
+				return nil, errors.New("mesh_nodes not readable yet")
+			}
+
+			return nil, nil
+		},
+		Log:          zerolog.Nop(),
+		CAK:          make([]byte, espgroup.CAKLen),
+		Local:        nodeA(),
+		CaptureIface: "mesh0",
+		Group:        testGID(),
+		Cover:        []netip.Prefix{block},
+	}))
+	t.Cleanup(func() { _ = d.Stop() }) // test teardown
+
+	assert.Equal(t, 3, guardPolicyCount(t), "the guard went before any good peer sync")
+
+	// Polled on this goroutine: it is locked to the test namespace's thread,
+	// and require.Eventually would check from another.
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+
+	deadline := time.After(15 * time.Second)
+
+	for guardPolicyCount(t) != 0 {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatal("the guard was never removed")
+		}
+	}
+}
+
+// TestGuard_stopClearsItWithoutAGoodSync: a running daemon whose peer
+// list never read never pruned the guard; Stop, turning the group off,
+// still removes it.
+func TestGuard_stopClearsItWithoutAGoodSync(t *testing.T) {
+	runtime.LockOSThread()
+
+	setNetns(t, newNetnsFD(t))
+	require.NoError(t, netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "mesh0"}}))
+	upWithAddr(t, "mesh0", "10.41.0.1/16")
+
+	block := netip.MustParsePrefix("10.41.0.0/20")
+	require.NoError(t, espgroup.InstallGuard(espgroup.Guard{Mesh: netip.MustParsePrefix("10.41.0.0/16"), Block: block}))
+
+	var d espgroup.Daemon
+
+	require.NoError(t, d.Start(t.Context(), espgroup.Config{
+		Peers:        func(context.Context) ([]netip.Addr, error) { return nil, errors.New("never readable") },
+		Log:          zerolog.Nop(),
+		CAK:          make([]byte, espgroup.CAKLen),
+		Local:        nodeA(),
+		CaptureIface: "mesh0",
+		Group:        testGID(),
+		Cover:        []netip.Prefix{block},
+	}))
+	require.Equal(t, 3, guardPolicyCount(t))
+
+	require.NoError(t, d.Stop())
+
+	ps, err := netlink.XfrmPolicyList(netlink.FAMILY_V4)
+	require.NoError(t, err)
+	assert.Empty(t, ps, "Stop left policies")
 }

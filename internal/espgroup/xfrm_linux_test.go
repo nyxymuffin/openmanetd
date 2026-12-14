@@ -277,3 +277,63 @@ func TestParseInboundSeq(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardPolicies(t *testing.T) {
+	g := espgroup.Guard{
+		Mesh:  netip.MustParsePrefix("10.41.5.0/16"), // masked by GuardPolicies
+		Block: netip.MustParsePrefix("10.41.0.0/20"),
+		Local: netip.MustParseAddr("10.41.3.7"),
+	}
+
+	ps, err := espgroup.GuardPolicies(g, 1)
+	require.NoError(t, err)
+
+	base := espgroup.BasePolicies(g.Local, 1)
+
+	require.Len(t, ps, 7)
+
+	// The daemon's bypasses, identical, so its install replaces them in
+	// place and its prune keeps them.
+	for i := range 3 {
+		assert.Equal(t, base[i].String(), ps[i].String())
+	}
+
+	self := ps[3]
+	assert.Equal(t, netlink.XFRM_DIR_IN, self.Dir)
+	assert.Equal(t, "10.41.3.7/32", self.Src.String())
+	assert.Equal(t, "10.41.3.7/32", self.Dst.String())
+	assert.Equal(t, espgroup.BypassPriority, self.Priority)
+
+	got := make([]string, 0, 3)
+
+	for _, p := range ps[4:] {
+		assert.Equal(t, netlink.XFRM_POLICY_BLOCK, p.Action)
+		assert.Equal(t, espgroup.GuardPriority, p.Priority)
+		assert.Empty(t, p.Tmpls)
+		got = append(got, p.Dir.String()+" "+p.Src.String()+" "+p.Dst.String())
+	}
+
+	assert.Equal(t, []string{
+		"dir out 10.41.0.0/16 10.41.0.0/20",
+		"dir out 10.41.0.0/16 239.0.0.0/8",
+		"dir in 10.41.0.0/20 0.0.0.0/0",
+	}, got)
+
+	// No local address: no self bypass.
+	g.Local = netip.Addr{}
+	ps, err = espgroup.GuardPolicies(g, 1)
+	require.NoError(t, err)
+	assert.Len(t, ps, 6)
+
+	for name, bad := range map[string]espgroup.Guard{
+		"no mesh":    {Block: g.Block},
+		"no block":   {Mesh: g.Mesh},
+		"IPv6 mesh":  {Mesh: netip.MustParsePrefix("fd00::/64"), Block: g.Block},
+		"IPv6 local": {Mesh: g.Mesh, Block: g.Block, Local: netip.MustParseAddr("fd00::1")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := espgroup.GuardPolicies(bad, 1)
+			assert.ErrorIs(t, err, espgroup.ErrNotIPv4)
+		})
+	}
+}

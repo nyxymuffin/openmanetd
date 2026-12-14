@@ -224,7 +224,8 @@ func (d *Daemon) Rekey(cfg Config) error {
 	return r.rekey(cfg)
 }
 
-// Stop ends the run and removes its policies and SAs.
+// Stop ends the run and removes its policies and SAs. With no run it
+// removes whatever policies and SAs of this package are left.
 func (d *Daemon) Stop() error {
 	d.mu.Lock()
 	r := d.run
@@ -232,7 +233,11 @@ func (d *Daemon) Stop() error {
 	d.mu.Unlock()
 
 	if r == nil {
-		return nil
+		// Nothing running, yet a failed start, a run that ended
+		// without Stop, or the boot guard may have left policies that
+		// keep the mesh closed. Stop is how the group is turned off,
+		// so they go too.
+		return FlushLeftovers()
 	}
 
 	return r.stop()
@@ -351,7 +356,8 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	retired     []*keyGen
 	tx          map[netip.Addr]*txSA
 	peers       map[netip.Addr]struct{}
-	unprotected int // listed peers whose policies the last sync could not install
+	unprotected int  // listed peers whose policies the last sync could not install
+	pruned      bool // stale policies and the boot guard removed; tick loop only after start
 	inbound     map[flow]uint32
 	rxIdle      map[flow]idleMark // activity of the inbound SAs, by flow
 	asks        map[spiKey]ask
@@ -522,8 +528,10 @@ func (r *run) abort() {
 
 	r.closeReaders()
 
+	// The policies stay: a start that fails leaves the node closed, as
+	// the boot guard does, never open. The next start replaces them, and
+	// Stop removes them when the group is turned off.
 	if r.kernel != nil {
-		_ = r.kernel.RemovePolicies(r.basePolicies()) // best effort; the next start flushes
 		r.kernel.Close()
 	}
 
@@ -583,6 +591,10 @@ func (r *run) stop() error {
 	for f, spi := range in {
 		errs = append(errs, ignoreNotFound(r.kernel.DeleteSA(f.src, f.dst, spi)))
 	}
+
+	// Whatever else of this package is left goes too: the boot guard, if
+	// no peer sync ever succeeded to prune it, and stale peers' policies.
+	errs = append(errs, r.kernel.PrunePolicies(nil))
 
 	r.kernel.Close()
 
@@ -757,7 +769,9 @@ func (r *run) inCover(a netip.Addr) bool {
 }
 
 // pruneStalePolicies removes this package's policies that the run does not
-// want: those of peers an earlier run had and this one does not.
+// want: those of peers an earlier run had and this one does not, and the
+// boot guard (GuardPolicies), which the run's own policies have replaced.
+// Until it succeeds the tick loop retries it after each good peer sync.
 func (r *run) pruneStalePolicies() {
 	keep := r.basePolicies()
 
@@ -769,7 +783,11 @@ func (r *run) pruneStalePolicies() {
 
 	if err := r.kernel.PrunePolicies(keep); err != nil {
 		r.fail("remove stale policies", err)
+
+		return
 	}
+
+	r.pruned = true
 }
 
 // ---- rekey ----
@@ -1115,7 +1133,9 @@ func (r *run) tickLoop(ctx context.Context) {
 			r.endOverlap(now, false)
 
 			if now.Sub(lastPeers) >= peerSyncEvery {
-				r.syncPeers(ctx)
+				if r.syncPeers(ctx) && !r.pruned {
+					r.pruneStalePolicies() // the first sync failed: the guard and stale peers are still up
+				}
 
 				lastPeers = now
 			}

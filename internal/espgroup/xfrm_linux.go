@@ -26,6 +26,10 @@ const (
 	BypassPriority = 10
 	// ESPPriority is the priority of the policies that require ESP.
 	ESPPriority = 100
+	// GuardPriority is the priority of the boot guard's block policies
+	// (GuardPolicies). It loses to ESPPriority, so a starting daemon's
+	// policies take over before its prune removes the guard.
+	GuardPriority = 300
 
 	aeadName = "rfc4106(gcm(aes))"
 	icvBits  = 128
@@ -85,6 +89,25 @@ func espTmpl() []netlink.XfrmPolicyTmpl {
 	}}
 }
 
+// bypassPolicies returns the announce port bypasses, both directions, and
+// the outbound loopback bypass.
+func bypassPolicies(loIndex int) []netlink.XfrmPolicy {
+	anyV4 := &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
+
+	out := make([]netlink.XfrmPolicy, 0, 7)
+
+	for _, dir := range []netlink.Dir{netlink.XFRM_DIR_OUT, netlink.XFRM_DIR_IN} {
+		out = append(out, netlink.XfrmPolicy{
+			Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority,
+			Proto: netlink.Proto(unix.IPPROTO_UDP), DstPort: Port,
+		})
+	}
+
+	return append(out, netlink.XfrmPolicy{
+		Src: anyV4, Dst: anyV4, Dir: netlink.XFRM_DIR_OUT, Priority: BypassPriority, Ifindex: loIndex,
+	})
+}
+
 // BasePolicies returns the node-wide policies: the announce port bypasses
 // ESP in both directions, loopback bypasses it outbound, and multicast this
 // node sends to 239/8 needs it. loIndex is the loopback interface's index.
@@ -95,22 +118,7 @@ func espTmpl() []netlink.XfrmPolicyTmpl {
 // every peer. Traffic a node sends itself needs none, as no peer policy
 // covers its own address.
 func BasePolicies(local netip.Addr, loIndex int) []netlink.XfrmPolicy {
-	anyV4 := &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
-
-	out := make([]netlink.XfrmPolicy, 0, 4)
-
-	for _, dir := range []netlink.Dir{netlink.XFRM_DIR_OUT, netlink.XFRM_DIR_IN} {
-		out = append(out, netlink.XfrmPolicy{
-			Src: anyV4, Dst: anyV4, Dir: dir, Priority: BypassPriority,
-			Proto: netlink.Proto(unix.IPPROTO_UDP), DstPort: Port,
-		})
-	}
-
-	out = append(out, netlink.XfrmPolicy{
-		Src: anyV4, Dst: anyV4, Dir: netlink.XFRM_DIR_OUT, Priority: BypassPriority, Ifindex: loIndex,
-	})
-
-	return append(out, netlink.XfrmPolicy{
+	return append(bypassPolicies(loIndex), netlink.XfrmPolicy{
 		Src: hostNet(local), Dst: prefixNet(multicastRange), Dir: netlink.XFRM_DIR_OUT,
 		Priority: ESPPriority, Tmpls: espTmpl(),
 	})
@@ -144,6 +152,98 @@ func CoverPolicies(local netip.Addr, cover []netip.Prefix) []netlink.XfrmPolicy 
 	}
 
 	return out
+}
+
+// Guard is what the boot guard blocks until the ESP daemon starts.
+type Guard struct {
+	// Local is the node's mesh address as configured, if known. Its
+	// traffic to itself is let through; unknown, that traffic is blocked
+	// until the daemon starts.
+	Local netip.Addr
+	// Mesh is the mesh subnet: outbound traffic from any address in it
+	// is blocked toward Block and toward the multicast range.
+	Mesh netip.Prefix
+	// Block holds the mesh node addresses (the MIND node block, or the
+	// whole mesh subnet without MIND): traffic from them is blocked.
+	Block netip.Prefix
+}
+
+// GuardPolicies returns the boot guard: block policies that keep mesh IP
+// traffic from crossing the radio in clear between boot and the ESP
+// daemon's start, and from being accepted in clear from mesh nodes. The
+// announce port and loopback bypasses are the daemon's own (BasePolicies),
+// so it starts with them already in place. The guard needs no SA and no
+// local address: a mesh node is cut off at the IP layer, never sent to in
+// clear, until the daemon replaces the guard with its policies and prunes
+// it. If the daemon never starts the guard stays: the group's fail-closed
+// choice. Its traffic over MIND, batman-adv and the node's AP or Ethernet
+// is not mesh IP and is unaffected.
+func GuardPolicies(g Guard, loIndex int) ([]netlink.XfrmPolicy, error) {
+	for _, p := range []netip.Prefix{g.Mesh, g.Block} {
+		if !p.IsValid() || !p.Addr().Is4() {
+			return nil, ErrNotIPv4
+		}
+	}
+
+	if g.Local.IsValid() && !g.Local.Is4() {
+		return nil, ErrNotIPv4
+	}
+
+	mesh, block := g.Mesh.Masked(), g.Block.Masked()
+	anyV4 := &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
+
+	out := bypassPolicies(loIndex)
+
+	if g.Local.IsValid() {
+		out = append(out, netlink.XfrmPolicy{
+			Src: hostNet(g.Local), Dst: hostNet(g.Local), Dir: netlink.XFRM_DIR_IN, Priority: BypassPriority,
+		})
+	}
+
+	block1 := func(src, dst *net.IPNet, dir netlink.Dir) netlink.XfrmPolicy {
+		return netlink.XfrmPolicy{Src: src, Dst: dst, Dir: dir, Priority: GuardPriority, Action: netlink.XFRM_POLICY_BLOCK}
+	}
+
+	return append(out,
+		block1(prefixNet(mesh), prefixNet(block), netlink.XFRM_DIR_OUT),
+		block1(prefixNet(mesh), prefixNet(multicastRange), netlink.XFRM_DIR_OUT),
+		block1(prefixNet(block), anyV4, netlink.XFRM_DIR_IN),
+	), nil
+}
+
+// InstallGuard installs GuardPolicies(g) in the calling thread's network
+// namespace.
+func InstallGuard(g Guard) error {
+	lo, err := netlink.LinkByName("lo")
+	if err != nil {
+		return fmt.Errorf("espgroup: find loopback: %w", err)
+	}
+
+	ps, err := GuardPolicies(g, lo.Attrs().Index)
+	if err != nil {
+		return err
+	}
+
+	k, err := NewKernel()
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+
+	return k.InstallPolicies(ps)
+}
+
+// FlushLeftovers removes this package's policies and SAs from the calling
+// thread's network namespace, whatever left them: a run that ended without
+// Stop, or the boot guard.
+func FlushLeftovers() error {
+	k, err := NewKernel()
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+
+	return k.Flush()
 }
 
 // PeerPolicies returns the policies that require ESP between this node and
@@ -450,6 +550,8 @@ func ownPolicy(p netlink.XfrmPolicy) bool {
 	switch p.Priority {
 	case BypassPriority:
 		return len(p.Tmpls) == 0
+	case GuardPriority:
+		return len(p.Tmpls) == 0 && p.Action == netlink.XFRM_POLICY_BLOCK
 	case ESPPriority:
 		for _, t := range p.Tmpls {
 			if t.Reqid == ReqID {

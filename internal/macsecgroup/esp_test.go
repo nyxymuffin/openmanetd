@@ -201,7 +201,7 @@ func TestESP_status(t *testing.T) {
 		},
 		"stopped": {
 			stats: espgroup.Stats{},
-			state: macsecgroup.StateFailed, detail: "ESP is not running",
+			state: macsecgroup.StateFailed, detail: "ESP is not running; mesh IP traffic is blocked until it starts",
 		},
 		"error shown": {
 			stats: espgroup.Stats{Running: true, Peers: 1, InboundSenders: 1, LastError: "send announce: boom"},

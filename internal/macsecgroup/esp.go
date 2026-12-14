@@ -170,6 +170,9 @@ func (m *Manager) espStatus(st Status) Status {
 		if st.Detail == "" {
 			st.Detail = "ESP is not running"
 		}
+		// Fail-closed: the boot guard or a failed start's policies keep
+		// mesh IP blocked until ESP runs or the group is turned off.
+		st.Detail = joinDetail(st.Detail, "mesh IP traffic is blocked until it starts")
 	case s.Unprotected > 0:
 		// Not secured while a known node has no policy: its traffic may
 		// still leave in clear. The next peer sync retries the install.
