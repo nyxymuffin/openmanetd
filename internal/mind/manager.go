@@ -77,6 +77,11 @@ type Deps struct {
 	// GatewayMode reports whether batman-adv is in gw_mode server
 	// (batmanadv.GetMeshConfig(...).IsGatewayMode()). Required.
 	GatewayMode func(ctx context.Context) (bool, error)
+	// OnGateway is told, after each gateway round whose gw_mode read
+	// succeeded, whether this node is a gateway and, if not, the gateway
+	// its default route points at (invalid until one has answered). The
+	// ESP daemon tunnels to it. Optional.
+	OnGateway func(self bool, via netip.Addr)
 	// Keys is the group keyring; nil means an empty one (no group, mesh
 	// scope). The group key store fills it (wired in a later piece).
 	Keys *Keyring
@@ -456,6 +461,16 @@ func (m *Manager) gatewayTick(ctx context.Context) {
 		m.log.Debug().Err(err).Msg("mind: gateway follower")
 	default:
 		m.log.Warn().Err(err).Msg("mind: gateway follower")
+	}
+
+	if m.deps.OnGateway != nil {
+		var via netip.Addr
+
+		if st := m.follower.Status(); !gateway && st.Following {
+			via = st.Answer.IPv4
+		}
+
+		m.deps.OnGateway(gateway, via)
 	}
 }
 

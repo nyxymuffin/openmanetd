@@ -237,3 +237,75 @@ func TestManager_reopensSocketWhenInterfaceRecreated(t *testing.T) {
 	<-first.closed // the old socket was closed
 	assert.NotSame(t, first, second)
 }
+
+// gatewayRoles records OnGateway calls.
+type gatewayRoles struct {
+	calls chan gatewayRole
+}
+
+type gatewayRole struct {
+	via  netip.Addr
+	self bool
+}
+
+func newGatewayRoles() *gatewayRoles {
+	return &gatewayRoles{calls: make(chan gatewayRole, 16)} // more rounds than a test runs
+}
+
+func (g *gatewayRoles) on(self bool, via netip.Addr) {
+	select {
+	case g.calls <- gatewayRole{self: self, via: via}:
+	default:
+	}
+}
+
+// TestManager_reportsGatewayRole: each gateway round tells OnGateway the
+// node's role, a follower's once its gateway has answered being that
+// gateway's address (where its default route points).
+func TestManager_reportsGatewayRole(t *testing.T) {
+	hub := newFakeHub()
+	gwMAC, clientMAC := mustMAC(t, "02:00:00:00:00:01"), mustMAC(t, "02:00:00:00:00:02")
+
+	gwClock, gwNode := newFakeClock(), newFakeNode()
+	gwT := hub.Open(gwMAC)
+	gwRoles := newGatewayRoles()
+	gwDeps := baseDeps(t, gwMAC, gwClock, gwNode)
+	gwDeps.Listen = func(string) (mind.Transport, error) { return gwT, nil }
+	gwDeps.GatewayMode = gatewayMode(true)
+	gwDeps.Claims = &fakeClaimHolder{space: mind.SpaceGateway, slot: 0, held: true}
+	gwDeps.Addrs = func(string) ([]netip.Addr, error) { return addrs("10.41.0.1"), nil }
+	gwDeps.OnGateway = gwRoles.on
+
+	gw, err := mind.New(true, gwDeps)
+	require.NoError(t, err)
+	runManager(t, gw)
+
+	assert.Equal(t, gatewayRole{self: true}, <-gwRoles.calls)
+
+	clientClock, clientNode := newFakeClock(), newFakeNode()
+	clientNode.SetGateways(mind.BatmanGateway{OrigAddress: gwMAC.String(), Throughput: 1000, Best: true})
+
+	clientT := hub.Open(clientMAC)
+	clientRoles := newGatewayRoles()
+	clientDeps := baseDeps(t, clientMAC, clientClock, clientNode)
+	clientDeps.Listen = func(string) (mind.Transport, error) { return clientT, nil }
+	clientDeps.OnGateway = clientRoles.on
+
+	client, err := mind.New(true, clientDeps)
+	require.NoError(t, err)
+	runManager(t, client)
+
+	// The first round asks; it reports the gateway if the answer came in
+	// within it, otherwise nothing yet and the gateway on the next round.
+	want := gatewayRole{via: netip.MustParseAddr("10.41.0.1")}
+
+	first := <-clientRoles.calls
+
+	<-clientNode.routed
+
+	if first != want {
+		assert.Equal(t, gatewayRole{}, first, "a follower is never a gateway")
+		clientClock.Advance(mind.GatewayPoll)
+		assert.Equal(t, want, <-clientRoles.calls)
+	}
+}

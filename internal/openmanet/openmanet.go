@@ -21,6 +21,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/database"
 	"github.com/openmanet/openmanetd/internal/database/models"
+	"github.com/openmanet/openmanetd/internal/espgroup"
 	"github.com/openmanet/openmanetd/internal/frontend"
 	"github.com/openmanet/openmanetd/internal/gpsd"
 	"github.com/openmanet/openmanetd/internal/instrumentation"
@@ -72,6 +73,13 @@ func Start(staticFS fs.FS) {
 	// ALFRED instead of running neither.
 	mindPlan := planMind(cfg, meshgroup.NewStore(meshgroup.DefaultStoreDir), time.Now(), logger.GetLogger("mind"))
 	mindRunning := mindPlan != nil
+
+	// One ESP daemon: the group key manager runs it, and MIND tells it
+	// the gateway role its gateway tunnel follows.
+	espDaemon := &espgroup.Daemon{}
+	if mindPlan != nil {
+		mindPlan.onGateway = espGatewayRole(espDaemon)
+	}
 
 	// While MIND runs, its pulled links stand in for batadv-vis: the
 	// snapshotter serves the vis document from the MIND topology instead of
@@ -213,7 +221,7 @@ func Start(staticFS fs.FS) {
 	// starting ESP must not delay the API coming up. The MACsec merge
 	// watchdog does not run: groups are carried by ESP.
 	groupKeyLog := logger.GetLogger("groupkeys")
-	groupKeys := newGroupKeyManager(cfg, db, espCover(mindPlan), groupKeyLog)
+	groupKeys := newGroupKeyManager(cfg, db, espDaemon, mindPlan, groupKeyLog)
 
 	go reconcileGroupKeys(ctx, groupKeys, groupKeyLog)
 

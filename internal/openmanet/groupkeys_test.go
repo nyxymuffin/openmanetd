@@ -45,3 +45,12 @@ func TestESPCover(t *testing.T) {
 	got := espCover(&mindPlan{subnet: subnet})
 	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.41.0.0/20")}, got, "MIND: the node block")
 }
+
+func TestESPMesh(t *testing.T) {
+	assert.False(t, espMesh(nil).IsValid(), "no MIND: no gateway tunnel")
+
+	subnet, err := mind.NewSubnet(netip.MustParsePrefix("10.41.0.0/16"))
+	require.NoError(t, err)
+
+	assert.Equal(t, netip.MustParsePrefix("10.41.0.0/16"), espMesh(&mindPlan{subnet: subnet}))
+}

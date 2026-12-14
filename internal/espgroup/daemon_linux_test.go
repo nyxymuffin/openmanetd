@@ -175,7 +175,7 @@ func TestNewRun_refusesNonIPv4Cover(t *testing.T) {
 			CAK:   make([]byte, CAKLen),
 			Local: netip.MustParseAddr("10.41.0.1"),
 			Cover: []netip.Prefix{p},
-		})
+		}, GatewayRole{})
 		if !errors.Is(err, ErrNotIPv4) {
 			t.Errorf("Cover %v: err = %v, want ErrNotIPv4", p, err)
 		}

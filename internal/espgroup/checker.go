@@ -51,7 +51,12 @@ type Accepted struct {
 	OldSPI uint32
 }
 
-type flow struct{ src, dst netip.Addr }
+// flow is one inbound SA slot: a sender, a destination, and whether it is
+// the gateway tunnel (a node may hold both with its gateway).
+type flow struct {
+	src, dst netip.Addr
+	tunnel   bool
+}
 
 type spiKey struct {
 	dst netip.Addr
@@ -95,9 +100,11 @@ func NewChecker(local netip.Addr, maxFlows int) *Checker {
 // On success the Checker records the SA as current for (Src, Dst); if the
 // caller then fails to install it, it calls Forget.
 func (c *Checker) Announce(m Message, from netip.Addr, now time.Time) (Accepted, error) {
-	if m.Kind != KindAnnounce {
+	if m.Kind != KindAnnounce && m.Kind != KindAnnounceTunnel {
 		return Accepted{}, ErrWrongKind
 	}
+
+	tunnel := m.Kind == KindAnnounceTunnel
 
 	if m.Src != from {
 		return Accepted{}, ErrSourceMismatch
@@ -111,7 +118,7 @@ func (c *Checker) Announce(m Message, from netip.Addr, now time.Time) (Accepted,
 		return Accepted{}, ErrReservedSPI
 	}
 
-	if m.Dst != c.local && !m.Dst.IsMulticast() {
+	if m.Dst != c.local && (tunnel || !m.Dst.IsMulticast()) {
 		return Accepted{}, ErrNotForUs
 	}
 
@@ -122,7 +129,7 @@ func (c *Checker) Announce(m Message, from netip.Addr, now time.Time) (Accepted,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	f := flow{src: m.Src, dst: m.Dst}
+	f := flow{src: m.Src, dst: m.Dst, tunnel: tunnel}
 	known, have := c.rx[f]
 
 	if have && m.TimeMs <= known.timeMs {
@@ -167,14 +174,16 @@ func (c *Checker) Announce(m Message, from netip.Addr, now time.Time) (Accepted,
 // install or when the SA is aged out, and returns its SPI so the caller can
 // remove it from the kernel.
 func (c *Checker) Forget(src, dst netip.Addr) (uint32, bool) {
+	return c.forget(flow{src: src, dst: dst})
+}
+
+func (c *Checker) forget(f flow) (uint32, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	f := flow{src: src, dst: dst}
-
 	known, have := c.rx[f]
 	if have {
-		delete(c.owner, spiKey{dst: dst, spi: known.spi})
+		delete(c.owner, spiKey{dst: f.dst, spi: known.spi})
 		delete(c.rx, f)
 	}
 
@@ -185,17 +194,19 @@ func (c *Checker) Forget(src, dst netip.Addr) (uint32, bool) {
 // only while it still names spi, so an SA the same sender announced since
 // stays recorded. It reports whether it dropped one.
 func (c *Checker) ForgetSPI(src, dst netip.Addr, spi uint32) bool {
+	return c.forgetSPI(flow{src: src, dst: dst}, spi)
+}
+
+func (c *Checker) forgetSPI(f flow, spi uint32) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	f := flow{src: src, dst: dst}
 
 	known, have := c.rx[f]
 	if !have || known.spi != spi {
 		return false
 	}
 
-	delete(c.owner, spiKey{dst: dst, spi: spi})
+	delete(c.owner, spiKey{dst: f.dst, spi: spi})
 	delete(c.rx, f)
 
 	return true
@@ -203,10 +214,14 @@ func (c *Checker) ForgetSPI(src, dst netip.Addr, spi uint32) bool {
 
 // Inbound returns the SPI of the inbound SA recorded for (src, dst).
 func (c *Checker) Inbound(src, dst netip.Addr) (uint32, bool) {
+	return c.lookup(flow{src: src, dst: dst})
+}
+
+func (c *Checker) lookup(f flow) (uint32, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	known, have := c.rx[flow{src: src, dst: dst}]
+	known, have := c.rx[f]
 
 	return known.spi, have
 }

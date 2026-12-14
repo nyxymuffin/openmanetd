@@ -249,3 +249,46 @@ func TestUnixMs(t *testing.T) {
 	assert.Equal(t, uint64(1765281600000), espgroup.UnixMs(t0()))
 	assert.Equal(t, uint64(0), espgroup.UnixMs(time.UnixMilli(-5)), "before 1970 clamps to zero")
 }
+
+func tunnelAnnounce(src, dst netip.Addr, spi uint32, at time.Time) espgroup.Message {
+	m := announce(src, dst, spi, at)
+	m.Kind = espgroup.KindAnnounceTunnel
+
+	return m
+}
+
+// A node holds a transport SA and a gateway tunnel SA from the same sender
+// side by side: neither replaces the other.
+func TestChecker_tunnelIsItsOwnFlow(t *testing.T) {
+	c := espgroup.NewChecker(nodeB(), 16)
+
+	got, err := c.Announce(announce(nodeA(), nodeB(), 0x100, t0()), nodeA(), t0())
+	require.NoError(t, err)
+	assert.Equal(t, espgroup.Install, got.Verdict)
+
+	got, err = c.Announce(tunnelAnnounce(nodeA(), nodeB(), 0x200, t0()), nodeA(), t0())
+	require.NoError(t, err)
+	assert.Equal(t, espgroup.Accepted{Verdict: espgroup.Install}, got, "not a Replace of the transport SA")
+
+	spi, ok := c.Inbound(nodeA(), nodeB())
+	assert.True(t, ok)
+	assert.Equal(t, uint32(0x100), spi, "the transport SA is untouched")
+
+	got, err = c.Announce(tunnelAnnounce(nodeA(), nodeB(), 0x300, t0().Add(time.Second)), nodeA(), t0().Add(time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, espgroup.Accepted{Verdict: espgroup.Replace, OldSPI: 0x200}, got)
+
+	// One SPI names one SA at a destination, whatever its mode.
+	_, err = c.Announce(tunnelAnnounce(nodeC(), nodeB(), 0x100, t0()), nodeC(), t0())
+	require.ErrorIs(t, err, espgroup.ErrSPICollision)
+}
+
+func TestChecker_tunnelUnicastOnly(t *testing.T) {
+	c := espgroup.NewChecker(nodeB(), 16)
+
+	_, err := c.Announce(tunnelAnnounce(nodeA(), group1(), 0x100, t0()), nodeA(), t0())
+	require.ErrorIs(t, err, espgroup.ErrNotForUs, "a tunnel is never a group SA")
+
+	_, err = c.Announce(tunnelAnnounce(nodeA(), nodeC(), 0x100, t0()), nodeA(), t0())
+	require.ErrorIs(t, err, espgroup.ErrNotForUs)
+}

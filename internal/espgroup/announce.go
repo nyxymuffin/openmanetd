@@ -33,7 +33,15 @@ const (
 	// KindRequest asks Dst's SA sender for an announce: Src is the
 	// requester, Nonce and Seq are zero.
 	KindRequest Kind = 2
+	// KindAnnounceTunnel carries a gateway tunnel SA from its sender (Src)
+	// to Dst: a follower's to its group's gateway, or the gateway's back.
+	// Older receivers reject it as an unknown kind.
+	KindAnnounceTunnel Kind = 3
 )
+
+func (k Kind) valid() bool {
+	return k == KindAnnounce || k == KindRequest || k == KindAnnounceTunnel
+}
 
 // Decode errors.
 var (
@@ -68,7 +76,7 @@ func Encode(helloKey []byte, m Message) ([]byte, error) {
 		return nil, ErrNotIPv4
 	}
 
-	if m.Kind != KindAnnounce && m.Kind != KindRequest {
+	if !m.Kind.valid() {
 		return nil, ErrKind
 	}
 
@@ -103,7 +111,7 @@ func Decode(helloKey []byte, gid GroupID, frame []byte) (Message, error) {
 	}
 
 	m := Message{Kind: Kind(body[1])}
-	if m.Kind != KindAnnounce && m.Kind != KindRequest {
+	if !m.Kind.valid() {
 		return Message{}, ErrKind
 	}
 

@@ -17,7 +17,7 @@ func newIdleRun(t *testing.T) *run {
 		log:     zerolog.Nop(),
 		local:   local,
 		checker: NewChecker(local, maxTx),
-		tx:      make(map[netip.Addr]*txSA),
+		tx:      make(map[txKey]*txSA),
 		inbound: make(map[flow]uint32),
 		rxIdle:  make(map[flow]idleMark),
 	}
@@ -66,10 +66,10 @@ func TestMarkIdle_outbound(t *testing.T) {
 	gone := netip.MustParseAddr("10.41.0.4")
 	pending := netip.MustParseAddr("10.41.0.5")
 
-	r.tx[quiet] = &txSA{spi: 0x100, installed: true}
-	r.tx[busy] = &txSA{spi: 0x200, installed: true}
-	r.tx[gone] = &txSA{spi: 0x300, installed: true}
-	r.tx[pending] = &txSA{spi: 0x400, busy: true}
+	r.tx[txKey{dst: quiet}] = &txSA{spi: 0x100, installed: true}
+	r.tx[txKey{dst: busy}] = &txSA{spi: 0x200, installed: true}
+	r.tx[txKey{dst: gone}] = &txSA{spi: 0x300, installed: true}
+	r.tx[txKey{dst: pending}] = &txSA{spi: 0x400, busy: true}
 
 	seqs := map[uint32]uint64{0x100: 7, 0x200: 1, 0x400: 0}
 
@@ -95,12 +95,12 @@ func TestMarkIdle_outbound(t *testing.T) {
 		}
 	}
 
-	if _, ok := r.tx[quiet]; ok {
+	if _, ok := r.tx[txKey{dst: quiet}]; ok {
 		t.Error("the expired SA is still in the table")
 	}
 
 	for _, dst := range []netip.Addr{busy, gone, pending} {
-		if _, ok := r.tx[dst]; !ok {
+		if _, ok := r.tx[txKey{dst: dst}]; !ok {
 			t.Errorf("%s was removed: busy, unlisted and installing SAs stay", dst)
 		}
 	}
@@ -161,28 +161,28 @@ func TestEvictTxLocked(t *testing.T) {
 	b := netip.MustParseAddr("10.41.0.3")
 	c := netip.MustParseAddr("10.41.0.4")
 
-	r.tx[a] = &txSA{spi: 1, installed: true, idle: idleMark{active: now.Add(-5 * time.Minute), spi: 1}}
-	r.tx[b] = &txSA{spi: 2, installed: true, idle: idleMark{active: now.Add(-9 * time.Minute), spi: 2}}
-	r.tx[c] = &txSA{spi: 3, busy: true, made: now.Add(-time.Hour)}
+	r.tx[txKey{dst: a}] = &txSA{spi: 1, installed: true, idle: idleMark{active: now.Add(-5 * time.Minute), spi: 1}}
+	r.tx[txKey{dst: b}] = &txSA{spi: 2, installed: true, idle: idleMark{active: now.Add(-9 * time.Minute), spi: 2}}
+	r.tx[txKey{dst: c}] = &txSA{spi: 3, busy: true, made: now.Add(-time.Hour)}
 
 	got, ok := r.evictTxLocked(now)
 	if !ok || got != (txGone{dst: b, spi: 2}) {
 		t.Fatalf("evicted %v, %v; want the longest idle (b)", got, ok)
 	}
 
-	if _, still := r.tx[b]; still || r.counters.Evicted != 1 {
+	if _, still := r.tx[txKey{dst: b}]; still || r.counters.Evicted != 1 {
 		t.Errorf("b still in table %v, Evicted %d", still, r.counters.Evicted)
 	}
 
 	// None idle long enough: refuse.
-	r.tx[a].idle.active = now.Add(-evictMinIdle / 2)
+	r.tx[txKey{dst: a}].idle.active = now.Add(-evictMinIdle / 2)
 	if got, ok := r.evictTxLocked(now); ok {
 		t.Errorf("evicted %v with nothing idle for evictMinIdle", got)
 	}
 
 	// Never swept: idleness counts from when it was made.
 	d := netip.MustParseAddr("10.41.0.5")
-	r.tx[d] = &txSA{spi: 4, installed: true, made: now.Add(-time.Hour)}
+	r.tx[txKey{dst: d}] = &txSA{spi: 4, installed: true, made: now.Add(-time.Hour)}
 
 	if got, ok := r.evictTxLocked(now); !ok || got.dst != d {
 		t.Errorf("evicted %v, %v; want the unswept old SA", got, ok)

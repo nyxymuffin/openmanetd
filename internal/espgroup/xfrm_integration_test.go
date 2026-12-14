@@ -155,7 +155,7 @@ func TestXfrm_acquire(t *testing.T) {
 		}
 	}
 
-	assert.Contains(t, flows, espgroup.Flow{Src: nodeA(), Dst: nodeC()})
+	assert.Contains(t, flows, espgroup.Flow{Src: nodeA(), Dst: nodeC(), Peer: nodeC()}, "transport: the SA goes to the destination")
 }
 
 func TestXfrm_larvalDrop(t *testing.T) {
@@ -740,6 +740,7 @@ func TestXfrm_coverDropsPlaintextFromNodeBlock(t *testing.T) {
 		net.UDPAddrFromAddrPort(netip.AddrPortFrom(b, 9999)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = self.Close() }) // test teardown
+
 	_, err = self.Write([]byte("self"))
 	require.NoError(t, err)
 

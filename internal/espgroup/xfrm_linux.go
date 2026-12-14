@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/vishvananda/netlink"
@@ -26,6 +28,19 @@ const (
 	BypassPriority = 10
 	// ESPPriority is the priority of the policies that require ESP.
 	ESPPriority = 100
+	// TunnelReqID ties the gateway tunnel SAs to their policy templates.
+	TunnelReqID = 2
+	// ClientPriority is the priority of the bypasses for mesh clients and,
+	// on a follower, for the node's non-mesh networks (FollowerPolicies).
+	// It loses to ESPPriority, so node addresses stay ESP, and beats
+	// TunnelPriority, so client and LAN traffic is not tunneled.
+	ClientPriority = 150
+	// TunnelPriority is the priority of the gateway tunnel policies.
+	TunnelPriority = 200
+	// GatewayBlockPriority is the priority of a gateway's blocks on
+	// traffic it would otherwise forward to or from mesh nodes in clear
+	// (GatewayPolicies). Per-follower tunnel policies beat it.
+	GatewayBlockPriority = 250
 	// GuardPriority is the priority of the boot guard's block policies
 	// (GuardPolicies). It loses to ESPPriority, so a starting daemon's
 	// policies take over before its prune removes the guard.
@@ -49,7 +64,11 @@ const (
 	acquireSelDaddr  = 40
 	acquireSelSaddr  = acquireSelDaddr + 16
 	acquireSelFamily = acquireSelDaddr + 40
-	acquireMinLen    = acquireSelFamily + 2
+	// Then the policy (struct xfrm_userpolicy_info, at +96): its selector
+	// (56), lifetime config (64) and current lifetime (32) come before its
+	// priority.
+	acquirePolicyPriority = 40 + 2*nl.SizeofXfrmSelector + nl.SizeofXfrmLifetimeCfg + nl.SizeofXfrmLifetimeCur
+	acquireMinLen         = acquirePolicyPriority + 4
 )
 
 // multicastRange is the multicast destinations ESP covers.
@@ -75,11 +94,10 @@ var (
 // peer (PeerPolicies). Packets from addresses in neither are not required
 // to be ESP.
 //
-// Not covered yet: traffic a node sends through its group's gateway to an
-// address outside the mesh (the internet) crosses the radio in plaintext,
-// since its destination is not a node address. Each gateway serves one
-// group, so that hop needs ESP under the group key too (tunnel mode to
-// the gateway); it is owed.
+// Traffic a node sends through its group's gateway to an address outside
+// the mesh (the internet) goes in an ESP tunnel to that gateway under the
+// group key (FollowerPolicies, GatewayPolicies, FollowerTunnelPolicies);
+// AP clients' traffic is bridged, never passes the node's xfrm, and is not.
 
 func espTmpl() []netlink.XfrmPolicyTmpl {
 	return []netlink.XfrmPolicyTmpl{{
@@ -278,7 +296,10 @@ type Kernel struct { //nolint:govet // fieldalignment: mu must sit directly abov
 // NewKernel opens netlink sockets in the calling thread's network
 // namespace.
 func NewKernel() (*Kernel, error) {
-	h, err := netlink.NewHandle(unix.NETLINK_XFRM)
+	// NETLINK_ROUTE too: a request on a family the handle has no socket
+	// for opens one in the calling thread's namespace, which need not be
+	// the daemon's (LANPrefixes runs on the tick loop).
+	h, err := netlink.NewHandle(unix.NETLINK_XFRM, unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, fmt.Errorf("espgroup: xfrm handle: %w", err)
 	}
@@ -348,6 +369,9 @@ type SA struct {
 	Dst netip.Addr
 	Key []byte
 	SPI uint32
+	// Tunnel makes it a gateway tunnel SA (tunnel mode, TunnelReqID)
+	// between Src and Dst, carrying any inner addresses.
+	Tunnel bool
 }
 
 // AddOutbound installs sa as this node's outbound SA, with ESN. Its
@@ -428,6 +452,13 @@ func usersaInfo(sa SA) *nl.XfrmUsersaInfo {
 	msg.Lft.HardByteLimit = nl.XFRM_INF
 	msg.Lft.SoftPacketLimit = nl.XFRM_INF
 	msg.Lft.HardPacketLimit = nl.XFRM_INF
+
+	if sa.Tunnel {
+		// Any inner addresses: the policies decide what may use it.
+		msg.Mode = uint8(netlink.XFRM_MODE_TUNNEL)
+		msg.Reqid = TunnelReqID
+		msg.Sel.Family = nl.FAMILY_V4
+	}
 
 	return msg
 }
@@ -530,7 +561,7 @@ func (k *Kernel) FlushSAs() error {
 		}
 
 		info := nl.DeserializeXfrmUsersaInfo(m)
-		if info.Family != nl.FAMILY_V4 || info.Id.Proto != unix.IPPROTO_ESP || info.Reqid != ReqID {
+		if info.Family != nl.FAMILY_V4 || info.Id.Proto != unix.IPPROTO_ESP || !ownReqID(info.Reqid) {
 			continue
 		}
 
@@ -546,10 +577,26 @@ func (k *Kernel) FlushSAs() error {
 	return errors.Join(errs...)
 }
 
+func ownReqID(id uint32) bool { return id == ReqID || id == TunnelReqID }
+
 func ownPolicy(p netlink.XfrmPolicy) bool {
 	switch p.Priority {
-	case BypassPriority:
-		return len(p.Tmpls) == 0
+	case BypassPriority, ClientPriority:
+		return len(p.Tmpls) == 0 && p.Action == netlink.XFRM_POLICY_ALLOW
+	case TunnelPriority:
+		if len(p.Tmpls) == 0 {
+			return p.Action == netlink.XFRM_POLICY_BLOCK
+		}
+
+		for _, t := range p.Tmpls {
+			if t.Reqid == TunnelReqID {
+				return true
+			}
+		}
+
+		return false
+	case GatewayBlockPriority:
+		return len(p.Tmpls) == 0 && p.Action == netlink.XFRM_POLICY_BLOCK
 	case GuardPriority:
 		return len(p.Tmpls) == 0 && p.Action == netlink.XFRM_POLICY_BLOCK
 	case ESPPriority:
@@ -684,7 +731,7 @@ func ParseInboundSeq(m []byte, local netip.Addr) (id SAID, seq uint64, ok bool) 
 	}
 
 	info := nl.DeserializeXfrmUsersaInfo(m)
-	if info.Family != nl.FAMILY_V4 || info.Id.Proto != unix.IPPROTO_ESP || info.Reqid != ReqID {
+	if info.Family != nl.FAMILY_V4 || info.Id.Proto != unix.IPPROTO_ESP || !ownReqID(info.Reqid) {
 		return SAID{}, 0, false
 	}
 
@@ -735,6 +782,11 @@ func SetLarvalDrop(procSys string, drop bool) error {
 type Flow struct {
 	Src netip.Addr
 	Dst netip.Addr
+	// Peer is the SA's destination: Dst, or for a gateway tunnel the
+	// tunnel's far end.
+	Peer netip.Addr
+	// Tunnel is set when a gateway tunnel policy (TunnelPriority) asked.
+	Tunnel bool
 }
 
 // AcquireSocket receives the kernel's XFRM_MSG_ACQUIRE notifications.
@@ -801,7 +853,177 @@ func ParseAcquire(b []byte) (Flow, bool) {
 	}
 
 	return Flow{
-		Src: netip.AddrFrom4([4]byte(b[acquireSelSaddr : acquireSelSaddr+4])),
-		Dst: netip.AddrFrom4([4]byte(b[acquireSelDaddr : acquireSelDaddr+4])),
+		Src:    netip.AddrFrom4([4]byte(b[acquireSelSaddr : acquireSelSaddr+4])),
+		Dst:    netip.AddrFrom4([4]byte(b[acquireSelDaddr : acquireSelDaddr+4])),
+		Peer:   netip.AddrFrom4([4]byte(b[0:4])), // xfrm_id.daddr: the template's destination
+		Tunnel: nl.NativeEndian().Uint32(b[acquirePolicyPriority:]) == TunnelPriority,
 	}, true
+}
+
+// ---- gateway tunnel ----
+
+// Fixed prefixes the follower policies name.
+var (
+	anyV4Prefix      = netip.MustParsePrefix("0.0.0.0/0")          //nolint:gochecknoglobals // constant prefix
+	linkMulticast    = netip.MustParsePrefix("224.0.0.0/4")        //nolint:gochecknoglobals // constant prefix
+	limitedBroadcast = netip.MustParsePrefix("255.255.255.255/32") //nolint:gochecknoglobals // constant prefix
+)
+
+func tunnelTmpl(src, dst netip.Addr) []netlink.XfrmPolicyTmpl {
+	return []netlink.XfrmPolicyTmpl{{
+		Src:   net.IP(src.AsSlice()),
+		Dst:   net.IP(dst.AsSlice()),
+		Proto: netlink.XFRM_PROTO_ESP,
+		Mode:  netlink.XFRM_MODE_TUNNEL,
+		Reqid: TunnelReqID,
+	}}
+}
+
+// FollowerPolicies returns a non-gateway node's gateway tunnel policies.
+// Everything it sends into the mesh (meshIfindex) to an address that is
+// neither a node (CoverPolicies, which win), a mesh client nor multicast
+// or broadcast goes in an ESP tunnel to gw, its group's gateway. Anything
+// that reaches its own address from outside the mesh and its other
+// networks must have come out of that tunnel. lan lists the node's other
+// networks (LANPrefixes): their traffic to it is let through. With no
+// gateway (gw invalid) both are blocked instead, so nothing bound for the
+// internet crosses the mesh in clear.
+func FollowerPolicies(local netip.Addr, mesh netip.Prefix, meshIfindex int, gw netip.Addr, lan []netip.Prefix) []netlink.XfrmPolicy {
+	allow := func(src, dst netip.Prefix, dir netlink.Dir) netlink.XfrmPolicy {
+		return netlink.XfrmPolicy{Src: prefixNet(src), Dst: prefixNet(dst), Dir: dir, Priority: ClientPriority}
+	}
+
+	self := netip.PrefixFrom(local, 32)
+
+	out := make([]netlink.XfrmPolicy, 0, 6+len(lan))
+	out = append(out,
+		allow(self, mesh, netlink.XFRM_DIR_OUT),
+		allow(mesh, self, netlink.XFRM_DIR_IN),
+		allow(self, linkMulticast, netlink.XFRM_DIR_OUT),
+		allow(self, limitedBroadcast, netlink.XFRM_DIR_OUT),
+	)
+
+	for _, p := range lan {
+		out = append(out, allow(p, self, netlink.XFRM_DIR_IN))
+	}
+
+	tunOut := netlink.XfrmPolicy{
+		Src: hostNet(local), Dst: prefixNet(anyV4Prefix), Dir: netlink.XFRM_DIR_OUT,
+		Priority: TunnelPriority, Ifindex: meshIfindex,
+	}
+	tunIn := netlink.XfrmPolicy{
+		Src: prefixNet(anyV4Prefix), Dst: hostNet(local), Dir: netlink.XFRM_DIR_IN, Priority: TunnelPriority,
+	}
+
+	if gw.IsValid() {
+		tunOut.Tmpls = tunnelTmpl(local, gw)
+		tunIn.Tmpls = tunnelTmpl(gw, local)
+	} else {
+		tunOut.Action = netlink.XFRM_POLICY_BLOCK
+		tunIn.Action = netlink.XFRM_POLICY_BLOCK
+	}
+
+	return append(out, tunOut, tunIn)
+}
+
+// GatewayPolicies returns a gateway's blocks on mesh node traffic it
+// would otherwise carry in clear: anything it forwards or sends to the
+// node block, anything from the node block it forwards or receives. Its
+// own traffic with nodes is ESP (CoverPolicies win), and its followers'
+// tunnels have their own policies (FollowerTunnelPolicies win), so what
+// is left is plaintext from nodes of other groups or without the key, and
+// replies to them: dropped. Link multicast and broadcast from the block
+// stay allowed, as a follower may send them (FollowerPolicies).
+func GatewayPolicies(block netip.Prefix) []netlink.XfrmPolicy {
+	allow := func(dst netip.Prefix) netlink.XfrmPolicy {
+		return netlink.XfrmPolicy{Src: prefixNet(block), Dst: prefixNet(dst), Dir: netlink.XFRM_DIR_IN, Priority: ClientPriority}
+	}
+
+	b := func(src, dst netip.Prefix, dir netlink.Dir) netlink.XfrmPolicy {
+		return netlink.XfrmPolicy{
+			Src: prefixNet(src), Dst: prefixNet(dst), Dir: dir,
+			Priority: GatewayBlockPriority, Action: netlink.XFRM_POLICY_BLOCK,
+		}
+	}
+
+	return []netlink.XfrmPolicy{
+		allow(linkMulticast),
+		allow(limitedBroadcast),
+		b(anyV4Prefix, block, netlink.XFRM_DIR_OUT),
+		b(block, anyV4Prefix, netlink.XFRM_DIR_FWD),
+		b(block, anyV4Prefix, netlink.XFRM_DIR_IN),
+	}
+}
+
+// FollowerTunnelPolicies returns a gateway's policies for one follower f
+// that has announced a tunnel SA to it: what f sends through the gateway
+// must come out of f's tunnel, and what the gateway forwards or sends to f
+// goes into its tunnel to f.
+func FollowerTunnelPolicies(gw, f netip.Addr) []netlink.XfrmPolicy {
+	from := tunnelTmpl(f, gw)
+
+	return []netlink.XfrmPolicy{
+		{Src: hostNet(f), Dst: prefixNet(anyV4Prefix), Dir: netlink.XFRM_DIR_FWD, Priority: TunnelPriority, Tmpls: from},
+		{Src: hostNet(f), Dst: prefixNet(anyV4Prefix), Dir: netlink.XFRM_DIR_IN, Priority: TunnelPriority, Tmpls: from},
+		{
+			Src: prefixNet(anyV4Prefix), Dst: hostNet(f), Dir: netlink.XFRM_DIR_OUT, Priority: TunnelPriority,
+			Tmpls: tunnelTmpl(gw, f),
+		},
+	}
+}
+
+// LANPrefixes lists, in the kernel's network namespace, the destinations of the routes, in every table, that
+// leave through an interface other than the mesh's or loopback, IPv4 and
+// not default: the node's own networks (Ethernet LAN, overlays). Prefixes
+// that overlap mesh are left out, so no route can open the mesh.
+func (k *Kernel) LANPrefixes(meshIfindex, loIndex int, mesh netip.Prefix) ([]netip.Prefix, error) {
+	k.mu.Lock()
+	routes, err := k.h.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: unix.RT_TABLE_UNSPEC}, netlink.RT_FILTER_TABLE)
+	k.mu.Unlock()
+
+	if err != nil {
+		return nil, fmt.Errorf("espgroup: list routes: %w", err)
+	}
+
+	seen := make(map[netip.Prefix]struct{}, len(routes))
+	out := make([]netip.Prefix, 0, len(routes))
+
+	for _, rt := range routes {
+		if rt.LinkIndex == 0 || rt.LinkIndex == meshIfindex || rt.LinkIndex == loIndex || rt.Dst == nil {
+			continue
+		}
+
+		p, ok := netipPrefix(rt.Dst)
+		if !ok || p.Bits() == 0 || p.Addr().IsMulticast() || p.Overlaps(mesh) {
+			continue
+		}
+
+		if _, dup := seen[p]; !dup {
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
+
+	return out, nil
+}
+
+func netipPrefix(n *net.IPNet) (netip.Prefix, bool) {
+	a, ok := netip.AddrFromSlice(n.IP)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+
+	a = a.Unmap()
+	if !a.Is4() {
+		return netip.Prefix{}, false
+	}
+
+	ones, bits := n.Mask.Size()
+	if bits != 32 {
+		return netip.Prefix{}, false
+	}
+
+	return netip.PrefixFrom(a, ones).Masked(), true
 }

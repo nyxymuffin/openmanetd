@@ -39,8 +39,11 @@ func alfredWorkerEnabled(dataType, mindRunning bool) bool {
 // workers and the topology providers, so all three follow one answer to
 // "does MIND run".
 type mindPlan struct {
-	keys   *mind.Keyring
-	subnet mind.Subnet
+	keys *mind.Keyring
+	// onGateway is told MIND's gateway role each round (mind.Deps.OnGateway);
+	// the ESP daemon's gateway tunnel follows it. Optional.
+	onGateway func(self bool, via netip.Addr)
+	subnet    mind.Subnet
 }
 
 // planMind reads what MIND needs to start when mind.enable is set: the
@@ -125,6 +128,7 @@ func startMind(
 			Subnet:    plan.subnet,
 			Interface: cfg.GetMindInterface(),
 			Keys:      plan.keys,
+			OnGateway: plan.onGateway,
 			Gateways: func(context.Context) ([]mind.BatmanGateway, error) {
 				gws, gwErr := batmanadv.GetMeshGateways(batIface)
 				if gwErr != nil {

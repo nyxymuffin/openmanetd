@@ -153,7 +153,7 @@ func TestDecode_versionAndKind(t *testing.T) {
 		"older version": {idx: 0, val: 2, want: espgroup.ErrVersion},
 		"newer version": {idx: 0, val: 4, want: espgroup.ErrVersion},
 		"kind zero":     {idx: 1, val: 0, want: espgroup.ErrKind},
-		"kind three":    {idx: 1, val: 3, want: espgroup.ErrKind},
+		"kind four":     {idx: 1, val: 4, want: espgroup.ErrKind},
 	} {
 		t.Run(name, func(t *testing.T) {
 			frame, err := espgroup.Encode(key, emuAnnounceMsg())
@@ -208,4 +208,17 @@ func TestEncode_rejects(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEncodeDecode_tunnelAnnounce(t *testing.T) {
+	key := testHelloKey(t)
+	m := emuAnnounceMsg()
+	m.Kind = espgroup.KindAnnounceTunnel
+
+	frame, err := espgroup.Encode(key, m)
+	require.NoError(t, err)
+
+	got, err := espgroup.Decode(key, testGID(), frame)
+	require.NoError(t, err)
+	assert.Equal(t, m, got)
 }

@@ -123,6 +123,9 @@ type Config struct {
 	// node the peer list has not caught up with gets no plaintext. Peers
 	// inside a covered prefix need no policies of their own.
 	Cover []netip.Prefix
+	// Mesh is the mesh subnet. Set with Cover (MIND), it turns on the
+	// gateway tunnel (Daemon.SetGateway); zero leaves it off.
+	Mesh netip.Prefix
 	// Local is this node's mesh address.
 	Local netip.Addr
 	// CaptureIface is where ESP under unknown SPIs is seen (the mesh
@@ -142,9 +145,20 @@ type Config struct {
 	RekeyOverlap time.Duration
 }
 
+// GatewayRole is this node's place on the gateway hop (MIND's gateway
+// follower): a gateway serving its group's followers, or a follower of Via.
+type GatewayRole struct {
+	// Via is the gateway this node follows; invalid when it has none.
+	Via netip.Addr
+	// Self is set when this node is a gateway (batman-adv gw_mode server).
+	Self bool
+}
+
 // Stats is a snapshot of the daemon.
 type Stats struct {
 	StartedAt time.Time
+	// Via is the gateway this node tunnels to (GatewayRole.Via).
+	Via       netip.Addr
 	LastError string
 	// Cover is the number of covered prefixes (Config.Cover).
 	Cover int
@@ -167,18 +181,23 @@ type Stats struct {
 	Expired uint64
 	// Evicted counts idle SAs removed to make room in a full table.
 	Evicted uint64
+	// Tunnels counts installed gateway tunnel SAs, both directions.
+	Tunnels int
 	// Overlapping is true while the previous key from a Rekey is kept.
 	Overlapping bool
 	Running     bool
+	// Gateway is set while this node serves as its group's gateway.
+	Gateway bool
 }
 
 // Daemon runs ESP group keying: it makes an outbound SA when the kernel
 // asks for one, announces it, installs peers' announced SAs and asks for
 // SAs it missed. Start and Stop may be called repeatedly; one run at a
 // time.
-type Daemon struct { //nolint:govet // fieldalignment: mu must sit directly above the field it guards (.claude/rules/concurrency.md)
-	mu  sync.Mutex // protects run
-	run *run
+type Daemon struct { //nolint:govet // fieldalignment: mu must sit directly above the fields it guards (.claude/rules/concurrency.md)
+	mu   sync.Mutex // protects the fields below
+	run  *run
+	role GatewayRole // the last SetGateway, kept across runs
 }
 
 // Start begins a run in the calling thread's network namespace.
@@ -190,7 +209,7 @@ func (d *Daemon) Start(ctx context.Context, cfg Config) error {
 		return errors.New("espgroup: already running")
 	}
 
-	r, err := newRun(ctx, cfg)
+	r, err := newRun(ctx, cfg, d.role)
 	if err != nil {
 		return err
 	}
@@ -222,6 +241,21 @@ func (d *Daemon) Rekey(cfg Config) error {
 	}
 
 	return r.rekey(cfg)
+}
+
+// SetGateway tells the daemon this node's place on the gateway hop. MIND
+// calls it every gateway poll; it costs nothing when nothing changed. It
+// is kept across runs, so a run started later begins with it. Until the
+// first call a follower's internet traffic into the mesh is blocked.
+func (d *Daemon) SetGateway(role GatewayRole) {
+	d.mu.Lock()
+	d.role = role
+	r := d.run
+	d.mu.Unlock()
+
+	if r != nil {
+		r.setRole(role)
+	}
 }
 
 // Stop ends the run and removes its policies and SAs. With no run it
@@ -336,6 +370,9 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	checker  *Checker
 	peersFn  func(ctx context.Context) ([]netip.Addr, error)
 	cover    []netip.Prefix // fixed for the run
+	mesh     netip.Prefix   // the mesh subnet; invalid: no gateway tunnel. Fixed for the run
+	meshIdx  int            // the mesh interface's index, for the follower tunnel policy
+	roleMu   sync.Mutex     // serializes role and LAN policy changes
 	igmpPath string
 	wg       sync.WaitGroup
 	local    netip.Addr
@@ -354,7 +391,11 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	prev        *keyGen
 	prevUntil   time.Time
 	retired     []*keyGen
-	tx          map[netip.Addr]*txSA
+	tx          map[txKey]*txSA
+	role        GatewayRole             // applied; tick loop writes it (applyRole)
+	nextRole    GatewayRole             // the last SetGateway, for applyRole
+	followers   map[netip.Addr]struct{} // a gateway's followers with tunnel policies installed
+	lan         []netip.Prefix          // a follower's non-mesh networks, bypassed inbound
 	peers       map[netip.Addr]struct{}
 	unprotected int  // listed peers whose policies the last sync could not install
 	pruned      bool // stale policies and the boot guard removed; tick loop only after start
@@ -372,7 +413,7 @@ type run struct { //nolint:govet // fieldalignment: mu must sit directly above t
 	counters    Stats
 }
 
-func newRun(ctx context.Context, cfg Config) (*run, error) {
+func newRun(ctx context.Context, cfg Config, role GatewayRole) (*run, error) {
 	if len(cfg.CAK) != CAKLen {
 		return nil, ErrCAKLength
 	}
@@ -391,30 +432,38 @@ func newRun(ctx context.Context, cfg Config) (*run, error) {
 		cover = append(cover, p.Masked())
 	}
 
+	if cfg.Mesh.IsValid() && !cfg.Mesh.Addr().Is4() {
+		return nil, ErrNotIPv4
+	}
+
 	gen, err := newKeyGen(cfg.CAK, cfg.Group)
 	if err != nil {
 		return nil, err
 	}
 
 	r := &run{
-		cover:    cover,
-		start:    time.Now(),
-		log:      cfg.Log,
-		cur:      gen,
-		overlap:  overlapOrDefault(cfg.RekeyOverlap),
-		local:    cfg.Local,
-		group:    cfg.Group,
-		port:     cfg.Port,
-		peersFn:  cfg.Peers,
-		igmpPath: cfg.IGMPPath,
-		checker:  NewChecker(cfg.Local, maxTx),
-		tx:       make(map[netip.Addr]*txSA),
-		peers:    make(map[netip.Addr]struct{}),
-		inbound:  make(map[flow]uint32),
-		rxIdle:   make(map[flow]idleMark),
-		asks:     make(map[spiKey]ask),
-		ignore:   make(map[uint32]time.Time),
-		silent:   make(map[netip.Addr]time.Time),
+		cover:     cover,
+		mesh:      meshFor(cfg.Mesh, cover),
+		start:     time.Now(),
+		log:       cfg.Log,
+		cur:       gen,
+		overlap:   overlapOrDefault(cfg.RekeyOverlap),
+		local:     cfg.Local,
+		group:     cfg.Group,
+		port:      cfg.Port,
+		peersFn:   cfg.Peers,
+		igmpPath:  cfg.IGMPPath,
+		checker:   NewChecker(cfg.Local, maxTx),
+		tx:        make(map[txKey]*txSA),
+		role:      role,
+		nextRole:  role,
+		followers: make(map[netip.Addr]struct{}),
+		peers:     make(map[netip.Addr]struct{}),
+		inbound:   make(map[flow]uint32),
+		rxIdle:    make(map[flow]idleMark),
+		asks:      make(map[spiKey]ask),
+		ignore:    make(map[uint32]time.Time),
+		silent:    make(map[netip.Addr]time.Time),
 	}
 
 	if r.port == 0 {
@@ -493,6 +542,18 @@ func (r *run) open(ctx context.Context, procSys, captureIface string) error {
 		return flushErr
 	}
 
+	if r.mesh.IsValid() {
+		// The follower's tunnel policy is limited to what it routes into
+		// the mesh; without the mesh interface it cannot be.
+		mi, miErr := net.InterfaceByName(captureIface)
+		if miErr != nil {
+			return fmt.Errorf("espgroup: mesh interface for the gateway tunnel: %w", miErr)
+		}
+
+		r.meshIdx = mi.Index
+		r.lan = r.readLAN()
+	}
+
 	if polErr := r.kernel.InstallPolicies(r.basePolicies()); polErr != nil {
 		return polErr
 	}
@@ -564,10 +625,10 @@ func (r *run) stop() error {
 		peers = append(peers, p)
 	}
 
-	tx := make(map[netip.Addr]uint32, len(r.tx))
-	for dst, t := range r.tx {
+	tx := make(map[txKey]uint32, len(r.tx))
+	for k, t := range r.tx {
 		if t.installed {
-			tx[dst] = t.spi
+			tx[k] = t.spi
 		}
 	}
 
@@ -584,8 +645,8 @@ func (r *run) stop() error {
 		errs = append(errs, r.kernel.RemovePolicies(PeerPolicies(r.local, p)))
 	}
 
-	for dst, spi := range tx {
-		errs = append(errs, ignoreNotFound(r.kernel.DeleteSA(r.local, dst, spi)))
+	for k, spi := range tx {
+		errs = append(errs, ignoreNotFound(r.kernel.DeleteSA(r.local, k.dst, spi)))
 	}
 
 	for f, spi := range in {
@@ -634,6 +695,8 @@ func (r *run) stats() Stats {
 	s.Unprotected = r.unprotected
 	s.Inbound = len(r.inbound)
 	s.Overlapping = r.prev != nil
+	s.Gateway = r.role.Self
+	s.Via = r.role.Via
 
 	senders := make(map[netip.Addr]struct{}, len(r.inbound))
 	for f := range r.inbound {
@@ -642,9 +705,19 @@ func (r *run) stats() Stats {
 
 	s.InboundSenders = len(senders)
 
-	for _, t := range r.tx {
+	for f := range r.inbound {
+		if f.tunnel {
+			s.Tunnels++
+		}
+	}
+
+	for k, t := range r.tx {
 		if t.installed {
 			s.Outbound++
+
+			if k.tunnel {
+				s.Tunnels++
+			}
 		}
 	}
 
@@ -750,10 +823,13 @@ func (r *run) syncPeers(ctx context.Context) bool {
 	return failed == 0
 }
 
-// basePolicies is the run's node-wide policies: BasePolicies and the
-// cover's.
+// basePolicies is the run's node-wide policies: BasePolicies, the
+// cover's, and the gateway tunnel's for its role (rolePolicies). r.mu must
+// not be held.
 func (r *run) basePolicies() []netlink.XfrmPolicy {
-	return append(BasePolicies(r.local, r.loIndex), CoverPolicies(r.local, r.cover)...)
+	out := append(BasePolicies(r.local, r.loIndex), CoverPolicies(r.local, r.cover)...)
+
+	return append(out, r.rolePolicies()...)
 }
 
 // inCover reports whether a is inside a covered prefix. r.cover is fixed
@@ -875,7 +951,7 @@ func (r *run) endOverlap(now time.Time, force bool) {
 
 	var drop []gone
 
-	for dst, t := range r.tx {
+	for k, t := range r.tx {
 		if t.gen != old {
 			continue
 		}
@@ -887,11 +963,11 @@ func (r *run) endOverlap(now time.Time, force bool) {
 		}
 
 		if t.installed {
-			drop = append(drop, gone{dst: dst, spi: t.spi})
+			drop = append(drop, gone{dst: k.dst, spi: t.spi})
 		}
 
 		clear(t.key)
-		delete(r.tx, dst)
+		delete(r.tx, k)
 	}
 	r.mu.Unlock()
 
@@ -913,8 +989,8 @@ func (r *run) dropPeer(p netip.Addr) {
 	r.mu.Lock()
 	delete(r.peers, p)
 
-	t := r.tx[p]
-	delete(r.tx, p)
+	t := r.tx[txKey{dst: p}]
+	delete(r.tx, txKey{dst: p})
 
 	var gone []flow
 
@@ -941,9 +1017,14 @@ func (r *run) dropPeer(p netip.Addr) {
 	}
 
 	for i, f := range gone {
-		r.checker.Forget(f.src, f.dst)
+		r.checker.forget(f)
 		_ = ignoreNotFound(r.kernel.DeleteSA(f.src, f.dst, spis[i])) // best effort: the peer is gone
 	}
+
+	// Its gateway tunnel goes with it, and on a gateway its follower
+	// policies.
+	r.dropFollower(p)
+	r.dropTunnel(p)
 }
 
 // isPeer reports whether ESP is required with a: a known peer, or any
@@ -994,12 +1075,25 @@ func (r *run) acquireLoop(ctx context.Context) {
 }
 
 func (r *run) onAcquire(f Flow) {
-	if f.Src != r.local || (!f.Dst.IsMulticast() && !r.isPeer(f.Dst)) {
+	var k txKey
+
+	switch {
+	case f.Tunnel:
+		// A gateway tunnel: the SA goes to the tunnel's far end, whatever
+		// the inner addresses (on a gateway the source is an internet host).
+		if !r.tunnelAllowed(f.Peer) {
+			return
+		}
+
+		k = txKey{dst: f.Peer, tunnel: true}
+	case f.Src != r.local || (!f.Dst.IsMulticast() && !r.isPeer(f.Dst)):
 		return
+	default:
+		k = txKey{dst: f.Dst}
 	}
 
 	r.mu.Lock()
-	_, have := r.tx[f.Dst]
+	_, have := r.tx[k]
 
 	var (
 		victim  txGone
@@ -1036,7 +1130,7 @@ func (r *run) onAcquire(f Flow) {
 
 	gen := r.sendGen()
 
-	key, err := SAKey(gen.cak, r.group, r.local, f.Dst, spi, nonce)
+	key, err := SAKey(gen.cak, r.group, r.local, k.dst, spi, nonce)
 	if err != nil {
 		r.fail("derive SA key", err)
 
@@ -1050,16 +1144,16 @@ func (r *run) onAcquire(f Flow) {
 	}
 
 	r.mu.Lock()
-	if _, raced := r.tx[f.Dst]; raced {
+	if _, raced := r.tx[k]; raced {
 		r.mu.Unlock()
 
 		return
 	}
 
-	r.tx[f.Dst] = t
+	r.tx[k] = t
 	r.mu.Unlock()
 
-	r.announce(gen, f.Dst, spi, nonce, 0, f.Dst)
+	r.announce(pendingAnnounce{gen: gen, dst: k.dst, spi: spi, nonce: nonce, tunnel: k.tunnel}, k.dst)
 }
 
 // pause waits errorBackoff after an unexpected read error, so a loop that
@@ -1083,10 +1177,17 @@ func jitter(d time.Duration) time.Duration {
 	return d - d/10 + time.Duration(n.Int64())
 }
 
-func (r *run) announce(gen *keyGen, dst netip.Addr, spi uint32, nonce Nonce, seq uint64, to netip.Addr) {
-	frame, err := Encode(gen.helloKey, Message{
-		Kind: KindAnnounce, Group: r.group, Src: r.local, Dst: dst,
-		SPI: spi, Nonce: nonce, Seq: seq, TimeMs: UnixMs(time.Now()),
+// announce sends a's SA to to (its destination, or the multicast group
+// for an answer to a group SA).
+func (r *run) announce(a pendingAnnounce, to netip.Addr) {
+	kind := KindAnnounce
+	if a.tunnel {
+		kind = KindAnnounceTunnel
+	}
+
+	frame, err := Encode(a.gen.helloKey, Message{
+		Kind: kind, Group: r.group, Src: r.local, Dst: a.dst,
+		SPI: a.spi, Nonce: a.nonce, Seq: a.seq, TimeMs: UnixMs(time.Now()),
 	})
 	if err != nil {
 		r.fail("encode announce", err)
@@ -1106,11 +1207,12 @@ func (r *run) announce(gen *keyGen, dst netip.Addr, spi uint32, nonce Nonce, seq
 }
 
 type pendingAnnounce struct {
-	gen   *keyGen
-	dst   netip.Addr
-	seq   uint64
-	spi   uint32
-	nonce Nonce
+	gen    *keyGen
+	dst    netip.Addr
+	seq    uint64
+	spi    uint32
+	nonce  Nonce
+	tunnel bool
 }
 
 func (r *run) tickLoop(ctx context.Context) {
@@ -1131,11 +1233,14 @@ func (r *run) tickLoop(ctx context.Context) {
 			r.burstDue(now)
 			r.refreshDue(now)
 			r.endOverlap(now, false)
+			r.applyRole()
 
 			if now.Sub(lastPeers) >= peerSyncEvery {
 				if r.syncPeers(ctx) && !r.pruned {
 					r.pruneStalePolicies() // the first sync failed: the guard and stale peers are still up
 				}
+
+				r.syncLAN()
 
 				lastPeers = now
 			}
@@ -1153,7 +1258,7 @@ func (r *run) tickLoop(ctx context.Context) {
 
 func (r *run) installDue(now time.Time) {
 	type job struct {
-		dst netip.Addr
+		k   txKey
 		key []byte
 		spi uint32
 	}
@@ -1162,19 +1267,19 @@ func (r *run) installDue(now time.Time) {
 
 	var jobs []job
 
-	for dst, t := range r.tx {
+	for k, t := range r.tx {
 		if !t.installed && !t.busy && !now.Before(t.installAt) {
 			t.busy = true
-			jobs = append(jobs, job{dst: dst, key: t.key, spi: t.spi})
+			jobs = append(jobs, job{k: k, key: t.key, spi: t.spi})
 		}
 	}
 	r.mu.Unlock()
 
 	for _, j := range jobs {
-		err := r.kernel.AddOutbound(SA{Src: r.local, Dst: j.dst, Key: j.key, SPI: j.spi})
+		err := r.kernel.AddOutbound(SA{Src: r.local, Dst: j.k.dst, Key: j.key, SPI: j.spi, Tunnel: j.k.tunnel})
 
 		r.mu.Lock()
-		t := r.tx[j.dst]
+		t := r.tx[j.k]
 
 		retire := false
 
@@ -1183,13 +1288,13 @@ func (r *run) installDue(now time.Time) {
 		case t.retired:
 			// Its key generation ended during the install.
 			clear(t.key)
-			delete(r.tx, j.dst)
+			delete(r.tx, j.k)
 
 			retire = err == nil
 		case err != nil:
 			// The next packet raises a fresh ACQUIRE with a new SPI.
 			clear(t.key)
-			delete(r.tx, j.dst)
+			delete(r.tx, j.k)
 		default:
 			t.installed, t.busy = true, false
 			clear(t.key)
@@ -1198,7 +1303,7 @@ func (r *run) installDue(now time.Time) {
 		r.mu.Unlock()
 
 		if retire {
-			if delErr := ignoreNotFound(r.kernel.DeleteSA(r.local, j.dst, j.spi)); delErr != nil {
+			if delErr := ignoreNotFound(r.kernel.DeleteSA(r.local, j.k.dst, j.spi)); delErr != nil {
 				r.fail("remove outbound SA under the previous key", delErr)
 			}
 		}
@@ -1214,17 +1319,17 @@ func (r *run) burstDue(now time.Time) {
 
 	var due []pendingAnnounce
 
-	for dst, t := range r.tx {
+	for k, t := range r.tx {
 		for len(t.burst) > 0 && !now.Before(t.made.Add(t.burst[0])) {
 			t.burst = t.burst[1:]
-			due = append(due, pendingAnnounce{gen: t.gen, dst: dst, spi: t.spi, nonce: t.nonce, seq: t.seq})
+			due = append(due, pendingAnnounce{gen: t.gen, dst: k.dst, spi: t.spi, nonce: t.nonce, seq: t.seq, tunnel: k.tunnel})
 			t.sentSeq = t.seq
 		}
 	}
 	r.mu.Unlock()
 
 	for _, a := range due {
-		r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, a.dst)
+		r.announce(a, a.dst)
 	}
 }
 
@@ -1258,7 +1363,7 @@ func (r *run) refreshDue(now time.Time) {
 
 	var due []pendingAnnounce
 
-	for dst, t := range r.tx {
+	for k, t := range r.tx {
 		if !t.installed || now.Before(t.nextRefr) {
 			continue
 		}
@@ -1266,7 +1371,7 @@ func (r *run) refreshDue(now time.Time) {
 		seq, ok := seqs[t.spi]
 		if !ok {
 			// The SA vanished from the kernel; make a new one on the next packet.
-			delete(r.tx, dst)
+			delete(r.tx, k)
 
 			continue
 		}
@@ -1275,7 +1380,7 @@ func (r *run) refreshDue(now time.Time) {
 		if seq != t.sentSeq {
 			t.sentSeq = seq
 			t.refreshes++
-			due = append(due, pendingAnnounce{gen: t.gen, dst: dst, spi: t.spi, nonce: t.nonce, seq: seq})
+			due = append(due, pendingAnnounce{gen: t.gen, dst: k.dst, spi: t.spi, nonce: t.nonce, seq: seq, tunnel: k.tunnel})
 		}
 
 		t.nextRefr = now.Add(jitter(refreshAfter(t.refreshes)))
@@ -1283,7 +1388,7 @@ func (r *run) refreshDue(now time.Time) {
 	r.mu.Unlock()
 
 	for _, a := range due {
-		r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, a.dst)
+		r.announce(a, a.dst)
 	}
 }
 
@@ -1293,8 +1398,9 @@ func (r *run) refreshDue(now time.Time) {
 // from the kernel.
 type (
 	txGone struct {
-		dst netip.Addr
-		spi uint32
+		dst    netip.Addr
+		spi    uint32
+		tunnel bool
 	}
 	rxGone struct {
 		f   flow
@@ -1337,19 +1443,19 @@ func (r *run) markIdle(now time.Time, out map[uint32]uint64, in map[SAID]uint64)
 		rx []rxGone
 	)
 
-	for dst, t := range r.tx {
+	for k, t := range r.tx {
 		seq, ok := out[t.spi]
 		if !t.installed || t.busy || !ok {
 			continue
 		}
 
 		if t.idle.touch(t.spi, seq, now) >= txIdle {
-			tx = append(tx, txGone{dst: dst, spi: t.spi})
+			tx = append(tx, txGone{dst: k.dst, spi: t.spi, tunnel: k.tunnel})
 		}
 	}
 
 	for _, g := range tx {
-		delete(r.tx, g.dst)
+		delete(r.tx, txKey{dst: g.dst, tunnel: g.tunnel})
 	}
 
 	for f, spi := range r.inbound {
@@ -1397,7 +1503,7 @@ func (r *run) evictTxLocked(now time.Time) (txGone, bool) {
 		oldest time.Time
 	)
 
-	for dst, t := range r.tx {
+	for k, t := range r.tx {
 		if !t.installed || t.busy {
 			continue
 		}
@@ -1408,7 +1514,7 @@ func (r *run) evictTxLocked(now time.Time) (txGone, bool) {
 		}
 
 		if now.Sub(since) >= evictMinIdle && (oldest.IsZero() || since.Before(oldest)) {
-			victim, oldest = txGone{dst: dst, spi: t.spi}, since
+			victim, oldest = txGone{dst: k.dst, spi: t.spi, tunnel: k.tunnel}, since
 		}
 	}
 
@@ -1416,7 +1522,7 @@ func (r *run) evictTxLocked(now time.Time) (txGone, bool) {
 		return txGone{}, false
 	}
 
-	delete(r.tx, victim.dst)
+	delete(r.tx, txKey{dst: victim.dst, tunnel: victim.tunnel})
 	r.counters.Evicted++
 
 	return victim, true
@@ -1455,7 +1561,9 @@ func (r *run) evictRxLocked(now time.Time) (rxGone, bool) {
 }
 
 // removeIdle removes SAs taken out of the tables from the kernel, and the
-// inbound ones from the checker too.
+// inbound ones from the checker too. On a gateway, a follower whose tunnel
+// SA went loses its tunnel policies with it: what it sends or is sent in
+// clear is then blocked, and its next tunnel announce restores them.
 func (r *run) removeIdle(tx []txGone, rx []rxGone) {
 	for _, g := range tx {
 		if err := ignoreNotFound(r.kernel.DeleteSA(r.local, g.dst, g.spi)); err != nil {
@@ -1464,10 +1572,14 @@ func (r *run) removeIdle(tx []txGone, rx []rxGone) {
 	}
 
 	for _, g := range rx {
-		r.checker.ForgetSPI(g.f.src, g.f.dst, g.spi)
+		r.checker.forgetSPI(g.f, g.spi)
 
 		if err := ignoreNotFound(r.kernel.DeleteSA(g.f.src, g.f.dst, g.spi)); err != nil {
 			r.fail("remove idle inbound SA", err)
+		}
+
+		if g.f.tunnel {
+			r.dropFollower(g.f.src)
 		}
 	}
 }
@@ -1530,7 +1642,7 @@ func (r *run) udpLoop(ctx context.Context) {
 		}
 
 		switch m.Kind {
-		case KindAnnounce:
+		case KindAnnounce, KindAnnounceTunnel:
 			r.onAnnounce(m, from, gen)
 		case KindRequest:
 			r.onRequest(m, from)
@@ -1561,6 +1673,18 @@ func (r *run) decode(frame []byte) (Message, *keyGen, error) {
 func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 	now := time.Now()
 
+	tunnel := m.Kind == KindAnnounceTunnel
+	if tunnel && !r.tunnelAllowed(m.Src) {
+		// A follower takes a tunnel only from the gateway it follows; a
+		// gateway from group members. Anything else is refused before it
+		// takes a slot.
+		r.reject("tunnel announce from a node not on this node's gateway hop")
+
+		return
+	}
+
+	f := flow{src: m.Src, dst: m.Dst, tunnel: tunnel}
+
 	acc, err := r.checker.Announce(m, from, now)
 	if errors.Is(err, ErrTableFull) {
 		// Make room by evicting the longest-idle inbound SA, then try once
@@ -1588,14 +1712,14 @@ func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 
 	key, err := SAKey(gen.cak, r.group, m.Src, m.Dst, m.SPI, m.Nonce)
 	if err != nil {
-		r.checker.Forget(m.Src, m.Dst)
+		r.checker.forget(f)
 		r.fail("derive inbound key", err)
 
 		return
 	}
 	defer clear(key)
 
-	sa := SA{Src: m.Src, Dst: m.Dst, Key: key, SPI: m.SPI}
+	sa := SA{Src: m.Src, Dst: m.Dst, Key: key, SPI: m.SPI, Tunnel: tunnel}
 
 	if acc.Verdict == Replace && acc.OldSPI == m.SPI {
 		// Same SPI, new key: the old SA must go first.
@@ -1610,14 +1734,18 @@ func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 	}
 
 	if err != nil {
-		r.checker.Forget(m.Src, m.Dst)
+		r.checker.forget(f)
 
 		r.mu.Lock()
-		delete(r.inbound, flow{src: m.Src, dst: m.Dst})
-		delete(r.rxIdle, flow{src: m.Src, dst: m.Dst})
+		delete(r.inbound, f)
+		delete(r.rxIdle, f)
 		r.mu.Unlock()
 
 		r.fail("install inbound SA", err)
+
+		if tunnel {
+			r.dropFollower(m.Src)
+		}
 
 		return
 	}
@@ -1626,8 +1754,17 @@ func (r *run) onAnnounce(m Message, from netip.Addr, gen *keyGen) {
 		_ = ignoreNotFound(r.kernel.DeleteSA(m.Src, m.Dst, acc.OldSPI)) // best effort: the new SA already serves
 	}
 
+	if tunnel && r.isGateway() && !r.addFollower(m.Src) {
+		// Without its policies the gateway would block the follower's
+		// tunneled traffic anyway; drop the SA so a later announce retries.
+		r.checker.forget(f)
+		_ = ignoreNotFound(r.kernel.DeleteSA(m.Src, m.Dst, m.SPI)) // best effort: unused without its policies
+
+		return
+	}
+
 	r.mu.Lock()
-	r.inbound[flow{src: m.Src, dst: m.Dst}] = m.SPI
+	r.inbound[f] = m.SPI
 	delete(r.asks, spiKey{dst: m.Dst, spi: m.SPI})
 	delete(r.ignore, m.SPI)
 	delete(r.silent, m.Src)
@@ -1645,13 +1782,22 @@ func (r *run) onRequest(m Message, from netip.Addr) {
 		return
 	}
 
+	// The SPI says which of our SAs to m.Dst is missing: the transport one
+	// or the gateway tunnel.
 	r.mu.Lock()
-	t := r.tx[m.Dst]
+	k := txKey{dst: m.Dst}
+	t := r.tx[k]
+
+	if t == nil || t.spi != m.SPI {
+		k = txKey{dst: m.Dst, tunnel: true}
+		t = r.tx[k]
+	}
+
 	ok := t != nil && t.installed && t.spi == m.SPI
 
 	var a pendingAnnounce
 	if ok {
-		a = pendingAnnounce{gen: t.gen, dst: m.Dst, spi: t.spi, nonce: t.nonce, seq: t.seq}
+		a = pendingAnnounce{gen: t.gen, dst: m.Dst, spi: t.spi, nonce: t.nonce, seq: t.seq, tunnel: k.tunnel}
 	}
 	r.mu.Unlock()
 
@@ -1669,7 +1815,7 @@ func (r *run) onRequest(m Message, from netip.Addr) {
 	}
 
 	r.mu.Lock()
-	if cur := r.tx[m.Dst]; cur != nil && cur.spi == a.spi {
+	if cur := r.tx[k]; cur != nil && cur.spi == a.spi {
 		if m.Dst.IsMulticast() && now.Sub(cur.answered) < groupAnswerGap {
 			r.mu.Unlock()
 
@@ -1682,7 +1828,7 @@ func (r *run) onRequest(m Message, from netip.Addr) {
 	}
 	r.mu.Unlock()
 
-	r.announce(a.gen, a.dst, a.spi, a.nonce, a.seq, answerTo(m, m.Src))
+	r.announce(a, answerTo(m, m.Src))
 
 	r.mu.Lock()
 	r.counters.RequestsServed++
@@ -1930,4 +2076,16 @@ func (r *run) refilter(now time.Time) {
 	r.mu.Lock()
 	r.filterSPIs = skip
 	r.mu.Unlock()
+}
+
+// meshFor is the run's mesh subnet: cfg.Mesh when a cover goes with it,
+// otherwise none. The gateway tunnel needs MIND's node block, since a
+// gateway blocks plaintext from the block and a follower's mesh bypass
+// must not reach past it.
+func meshFor(mesh netip.Prefix, cover []netip.Prefix) netip.Prefix {
+	if !mesh.IsValid() || len(cover) == 0 {
+		return netip.Prefix{}
+	}
+
+	return mesh.Masked()
 }

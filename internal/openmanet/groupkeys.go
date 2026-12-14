@@ -20,15 +20,20 @@ import (
 // newGroupKeyManager builds the group key manager. The group is carried
 // by ESP between mesh nodes (see espgroup); MACsec links a previous
 // release left are removed when the group starts.
-func newGroupKeyManager(cfg *config.Config, db *models.Queries, cover []netip.Prefix, log zerolog.Logger) *macsecgroup.Manager {
+// esp is the ESP daemon, shared with MIND, whose gateway role it
+// tunnels by (mindPlan.onGateway); plan is nil without MIND.
+func newGroupKeyManager(cfg *config.Config, db *models.Queries, esp *espgroup.Daemon, plan *mindPlan, log zerolog.Logger) *macsecgroup.Manager {
+	mesh := espMesh(plan)
+
 	return &macsecgroup.Manager{
 		ESP: &macsecgroup.ESPSettings{
-			Runner: &espgroup.Daemon{},
+			Runner: esp,
 			Local:  func() (netip.Addr, error) { return interfaceIPv4(cfg.GetMeshNetInterface()) },
 			Peers:  func(ctx context.Context) ([]netip.Addr, error) { return meshNodeAddrs(ctx, db) },
-			Cover:  cover,
+			Cover:  espCover(plan),
 			Configure: func(c *espgroup.Config) {
 				c.Log = log
+				c.Mesh = mesh
 			},
 		},
 		Store: macsecgroup.NewStore(macsecgroup.DefaultStoreDir),
@@ -115,6 +120,23 @@ func espCover(plan *mindPlan) []netip.Prefix {
 	}
 
 	return []netip.Prefix{plan.subnet.NodeBlock()}
+}
+
+// espMesh is the mesh subnet for the ESP gateway tunnel: MIND's, or none
+// without MIND (no node block, so no tunnel).
+func espMesh(plan *mindPlan) netip.Prefix {
+	if plan == nil {
+		return netip.Prefix{}
+	}
+
+	return plan.subnet.Prefix()
+}
+
+// espGatewayRole hands MIND's gateway role to the ESP daemon.
+func espGatewayRole(esp *espgroup.Daemon) func(self bool, via netip.Addr) {
+	return func(self bool, via netip.Addr) {
+		esp.SetGateway(espgroup.GatewayRole{Self: self, Via: via})
+	}
 }
 
 // meshNodeLister is the query meshNodeAddrs needs.
