@@ -156,8 +156,14 @@ func (r *Keyring) Set(k *GroupKey, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.setLocked(k, now)
+}
+
+// setLocked is Set with r.mu held; it reports whether the current key
+// changed.
+func (r *Keyring) setLocked(k *GroupKey, now time.Time) bool {
 	if r.current.Equal(k) {
-		return
+		return false
 	}
 
 	if r.current != nil {
@@ -166,6 +172,8 @@ func (r *Keyring) Set(k *GroupKey, now time.Time) {
 	}
 
 	r.current = k
+
+	return true
 }
 
 // Current returns the current key, or nil when the node has no group.
@@ -237,8 +245,8 @@ type GroupLoader interface {
 // errors never quote the key (meshgroup.ErrCorrupt), so they are safe to
 // log.
 //
-// The keyring is read once at start, so a group change takes an openmanetd
-// restart. For the spec's previous-key window to survive that restart, the
+// A group change while openmanetd runs reaches the keyring through Reload.
+// For the spec's previous-key window to survive a restart, the
 // store keeps the record a change replaced (`openmanetd group clear`,
 // meshgroup.Store.Delete) with the time it was replaced. If that was less
 // than PreviousKeyLifetime ago (wall clock), its key is loaded as the
@@ -263,6 +271,26 @@ func LoadKeyring(store GroupLoader, now time.Time) (*Keyring, error) {
 	}
 
 	return ring, nil
+}
+
+// Reload re-reads the stored group and makes its key current at now (a
+// time.Now reading), as Set does: a changed group or CAK becomes current
+// and the old key stays as the previous key for PreviousKeyLifetime. A
+// deleted or disabled group clears the current key (mesh scope). It
+// reports whether the current key changed. A store that cannot be read or
+// holds an unusable group is an error and leaves the keyring as it was:
+// the node keeps speaking the group it has rather than dropping to mesh
+// scope.
+func (r *Keyring) Reload(store GroupLoader, now time.Time) (bool, error) {
+	k, err := currentKey(store)
+	if err != nil {
+		return false, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.setLocked(k, now), nil
 }
 
 // currentKey derives the stored group's key: nil with no group or a

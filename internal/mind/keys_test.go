@@ -258,6 +258,69 @@ func TestLoadKeyring(t *testing.T) {
 	})
 }
 
+// TestKeyring_Reload walks a node through the group changes the group
+// key API makes while openmanetd runs: none, added, unchanged, rekeyed,
+// disabled, unreadable and deleted.
+func TestKeyring_Reload(t *testing.T) {
+	now := time.Unix(1000, 0)
+	alpha, err := meshgroup.DeriveID("alpha")
+	require.NoError(t, err)
+
+	key1, key2 := mustKey(t, 1, alpha), mustKey(t, 2, alpha)
+	rec1 := meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 1), Enabled: true}
+	rec2 := meshgroup.Record{Name: "alpha", CAK: seqCAK(t, 2), Enabled: true}
+
+	ring, err := mind.LoadKeyring(fakeGroupLoader{err: meshgroup.ErrNotFound}, now)
+	require.NoError(t, err)
+
+	changed, err := ring.Reload(fakeGroupLoader{err: meshgroup.ErrNotFound}, now)
+	require.NoError(t, err)
+	assert.False(t, changed, "still no group")
+
+	changed, err = ring.Reload(fakeGroupLoader{rec: rec1}, now)
+	require.NoError(t, err)
+	assert.True(t, changed, "group added")
+	assert.Equal(t, alpha, ring.Group())
+
+	changed, err = ring.Reload(fakeGroupLoader{rec: rec1}, now)
+	require.NoError(t, err)
+	assert.False(t, changed, "same group and CAK")
+
+	changed, err = ring.Reload(fakeGroupLoader{rec: rec2}, now)
+	require.NoError(t, err)
+	assert.True(t, changed, "rekeyed")
+	assert.True(t, ring.Current().Equal(key2))
+
+	keys, err := ring.Lookup(alpha, key1.ID(), now)
+	require.NoError(t, err, "the old CAK still opens during the previous-key window")
+	assert.True(t, keys[len(keys)-1].Equal(key1))
+
+	changed, err = ring.Reload(fakeGroupLoader{err: meshgroup.ErrCorrupt}, now)
+	require.ErrorIs(t, err, meshgroup.ErrCorrupt)
+	assert.False(t, changed)
+	assert.True(t, ring.Current().Equal(key2), "an unreadable store keeps the current group")
+
+	disabled := rec2
+	disabled.Enabled = false
+
+	changed, err = ring.Reload(fakeGroupLoader{rec: disabled}, now)
+	require.NoError(t, err)
+	assert.True(t, changed, "disabled group is mesh scope")
+	assert.True(t, ring.Group().IsZero())
+
+	changed, err = ring.Reload(fakeGroupLoader{rec: rec2}, now)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	changed, err = ring.Reload(fakeGroupLoader{err: meshgroup.ErrNotFound}, now)
+	require.NoError(t, err)
+	assert.True(t, changed, "group deleted")
+	assert.Nil(t, ring.Current())
+
+	_, err = ring.Lookup(alpha, key2.ID(), now)
+	require.NoError(t, err, "the deleted group's key still opens during the window")
+}
+
 func TestLoadKeyring_previousKey(t *testing.T) {
 	now := time.Unix(10_000, 0)
 	alpha, err := meshgroup.DeriveID("alpha")

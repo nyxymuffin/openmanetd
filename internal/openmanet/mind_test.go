@@ -258,3 +258,57 @@ func TestMindOriginators(t *testing.T) {
 
 	assert.Equal(t, []mind.MAC{{2, 0, 0, 0, 0, 0x0a}, {2, 0, 0, 0, 0, 0x0c}}, mindOriginators(rows))
 }
+
+// TestReloadGroup checks the watcher's single read: a group added after
+// start moves the shared keyring to group scope, a lasting store error is
+// reported once, and deleting the group returns to mesh scope.
+func TestReloadGroup(t *testing.T) {
+	now := time.Now()
+	rec := meshgroup.Record{Name: "alpha", CAK: testCAK(t), Enabled: true}
+
+	alpha, err := meshgroup.DeriveID("alpha")
+	require.NoError(t, err)
+
+	plan := planMind(mindConfig(map[string]any{"mind.enable": true}), fakeGroupLoader{err: meshgroup.ErrNotFound}, now, zerolog.Nop())
+	require.NotNil(t, plan)
+	require.True(t, plan.keys.Group().IsZero(), "booted in mesh scope")
+
+	last := reloadGroup(fakeGroupLoader{rec: rec}, plan.keys, now, "", zerolog.Nop())
+	assert.Empty(t, last)
+	assert.Equal(t, alpha, plan.keys.Group(), "group added after start")
+
+	last = reloadGroup(fakeGroupLoader{err: meshgroup.ErrCorrupt}, plan.keys, now, last, zerolog.Nop())
+	assert.NotEmpty(t, last)
+	assert.Equal(t, last, reloadGroup(fakeGroupLoader{err: meshgroup.ErrCorrupt}, plan.keys, now, last, zerolog.Nop()), "same error reported once")
+	assert.Equal(t, alpha, plan.keys.Group(), "unreadable store keeps the group")
+
+	last = reloadGroup(fakeGroupLoader{err: meshgroup.ErrNotFound}, plan.keys, now, last, zerolog.Nop())
+	assert.Empty(t, last)
+	assert.True(t, plan.keys.Group().IsZero(), "group deleted")
+}
+
+// TestWatchGroup runs the watcher on a short poll and checks it picks up a
+// group written to a real store after start, then stops with ctx.
+func TestWatchGroup(t *testing.T) {
+	store := meshgroup.NewStore(t.TempDir())
+
+	keys, err := mind.LoadKeyring(store, time.Now())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		watchGroup(ctx, store, keys, 10*time.Millisecond, zerolog.Nop())
+		close(done)
+	}()
+
+	require.NoError(t, store.Save(meshgroup.Record{Name: "alpha", CAK: testCAK(t), Enabled: true}))
+
+	alpha, err := meshgroup.DeriveID("alpha")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return keys.Group() == alpha }, 5*time.Second, 10*time.Millisecond)
+
+	cancel()
+	<-done
+}

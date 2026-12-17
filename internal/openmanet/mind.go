@@ -22,6 +22,11 @@ import (
 // for its primary hard interface again (bat0 may not exist yet at boot).
 const mindBootRetry = 10 * time.Second
 
+// mindGroupPoll is how often a running MIND re-reads the group key store,
+// so a group added, changed, disabled or deleted while openmanetd runs
+// moves MIND to the new scope without a restart. A read is one small file.
+const mindGroupPoll = 5 * time.Second
+
 // alfredWorkerEnabled reports whether an ALFRED worker that MIND replaces
 // runs: the gateway workers (type 100 send and receive), replaced by
 // MIND's gateway lookup; the address reservation worker (type 102),
@@ -40,6 +45,7 @@ func alfredWorkerEnabled(dataType, mindRunning bool) bool {
 // "does MIND run".
 type mindPlan struct {
 	keys   *mind.Keyring
+	groups mind.GroupLoader
 	subnet mind.Subnet
 }
 
@@ -93,7 +99,7 @@ func readMindPlan(cfg *config.Config, groups mind.GroupLoader, now time.Time) (*
 		return nil, fmt.Errorf("mind: group key store: %w", err)
 	}
 
-	return &mindPlan{keys: keys, subnet: subnet}, nil
+	return &mindPlan{keys: keys, groups: groups, subnet: subnet}, nil
 }
 
 // startMind starts the MIND manager from plan on its own goroutine, and
@@ -165,8 +171,56 @@ func startMind(
 	}
 
 	go boot.run(ctx)
+	go watchGroup(ctx, plan.groups, plan.keys, mindGroupPoll, log)
 
 	return true
+}
+
+// watchGroup re-reads the group key store into keys every poll until ctx
+// ends, and logs the new scope when the group changes. MIND's roles read
+// the keyring live, so the next frame goes out in the new scope. A store
+// that cannot be read, or a group that cannot be keyed, is logged once per
+// distinct error and leaves keys as they were.
+func watchGroup(ctx context.Context, groups mind.GroupLoader, keys *mind.Keyring, poll time.Duration, log zerolog.Logger) {
+	t := time.NewTicker(poll)
+	defer t.Stop()
+
+	var lastErr string
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+
+		lastErr = reloadGroup(groups, keys, time.Now(), lastErr, log)
+	}
+}
+
+// reloadGroup is one watchGroup read. lastErr is the previous read's error
+// text, so a lasting failure is logged once; it returns this read's.
+func reloadGroup(groups mind.GroupLoader, keys *mind.Keyring, now time.Time, lastErr string, log zerolog.Logger) string {
+	changed, err := keys.Reload(groups, now)
+	if err != nil {
+		if msg := err.Error(); msg != lastErr {
+			log.Error().Err(err).Msg("mind: group key store unreadable; keeping the current scope")
+
+			return msg
+		}
+
+		return lastErr
+	}
+
+	if changed {
+		if gid := keys.Group(); !gid.IsZero() {
+			log.Info().Str("group", gid.String()).Msg("mind: group changed; group scope")
+		} else {
+			log.Info().Msg("mind: group removed; mesh scope")
+		}
+	}
+
+	return ""
 }
 
 // mindGateways converts batctl gwj rows to the follower's copy of them,

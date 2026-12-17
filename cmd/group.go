@@ -28,7 +28,7 @@ func init() {
 // NewGroupCommand builds the `group` command tree. It puts a group on a
 // node from the shell, for testing ESP group keying and MIND before the
 // web UI has a group page. It works on the group key store directly; a
-// running openmanetd picks the change up on restart. No subcommand
+// running openmanetd's MIND picks the change up within five seconds. No subcommand
 // prints the CAK: create prints the share code once, and the code is the
 // only way to copy the key to another node.
 func NewGroupCommand() *cobra.Command {
@@ -38,12 +38,11 @@ func NewGroupCommand() *cobra.Command {
 		Long: `Manage the node's group key in ` + meshgroup.DefaultStoreDir + `/group.json.
 
 A node holds at most one group. A node with no group is in the mesh-wide
-default. Restart openmanetd after a change:
-
-  /etc/init.d/openmanetd restart
+default. A running openmanetd's MIND picks a change up within five seconds;
+no restart is needed.
 
 To change a group's key, run 'group clear' and then 'group import' (or
-'group create') on each member and restart it. The cleared record is kept
+'group create') on each member. The cleared record is kept
 in previous.json, and MIND opens frames sealed with it for 21 minutes after
 the clear, so members can change over one at a time.`,
 	}
@@ -198,7 +197,7 @@ func runGroupCreate(c *cobra.Command, store *meshgroup.Store, name string) error
 	fmt.Fprintln(out, "On each other node, save the code to a file and run:")
 	fmt.Fprintln(out, "  openmanetd group import < code.txt")
 	fmt.Fprintln(out, "or run 'openmanetd group import', paste the code and press Ctrl-D.")
-	fmt.Fprintln(out, "Restart openmanetd to use the group: /etc/init.d/openmanetd restart")
+	fmt.Fprintln(out, "MIND moves to the group within five seconds; no restart is needed.")
 
 	return nil
 }
@@ -225,7 +224,7 @@ func runGroupImport(c *cobra.Command, store *meshgroup.Store, code string) error
 		fmt.Fprintf(out, "From:        %s\n", p.SourceHostname)
 	}
 
-	fmt.Fprintln(out, "Restart openmanetd to use the group: /etc/init.d/openmanetd restart")
+	fmt.Fprintln(out, "MIND moves to the group within five seconds; no restart is needed.")
 
 	return nil
 }
@@ -253,7 +252,7 @@ func runGroupClear(c *cobra.Command, store *meshgroup.Store) error {
 	}
 
 	fmt.Fprintln(c.OutOrStdout(), "Group cleared; this node is in the mesh-wide default.")
-	fmt.Fprintln(c.OutOrStdout(), "Restart openmanetd to apply: /etc/init.d/openmanetd restart")
+	fmt.Fprintln(c.OutOrStdout(), "MIND moves to mesh scope within five seconds; no restart is needed.")
 	fmt.Fprintln(c.OutOrStdout(), "MIND keeps opening the old key's frames for 21 minutes after the clear, so members can change over one at a time.")
 
 	return nil
